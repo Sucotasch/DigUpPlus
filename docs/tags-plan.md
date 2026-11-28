@@ -46,6 +46,28 @@ CREATE INDEX file_tags_tag ON file_tags(tag);
   чипы в панели, add/remove, `Tag…` на batch, менеджер, клик по тегу как фильтр.
 - MCP: `search.tag`, tool `tags` (read-only); CLI: `digup tags`, `digup search --tag`.
 
+## Favorites и recent
+
+`favoriteTags` и `recentTags` — оконные предпочтения в `localStorage` (как `frameFolder`), не данные индекса:
+избранные теги сортируют автодополнение и показываются строкой в боковой панели; recent двигается при
+фильтре/добавлении. Они переживают перезапуск окна; при удалении тега из индекса просто перестают находиться.
+Клик по строке Favorites/Recent добавляет тег файлу, а не только фильтрует.
+
+## Подсказки из имён папок/файлов (следующий PR)
+
+Имена — только **подсказки**, никогда не авто-теги. Отсечение:
+
+1. Нормализация: extension, ` (n)`, ` - Copy`, даты, UUID, длинные числа, `IMG_/DSC_/PXL_`, YouTube-шаблоны
+   `maxresdefault`/`hqdefault`/`sddefault`/`mqdefault`, `thumbnail`, `image`, `img`, `photo`, `pic`,
+   `screenshot`, `download`, `untitled`, `default`, `cover`, `wallpaper`, `sample`, `final`, `edit`.
+2. **Document frequency** по всему индексу: токен, встречающийся более чем в ~2% файлов (или >200), не
+   предлагается. Это убивает `maxresdefault` даже без deny-list и ловит новые шаблоны.
+3. IDF по выделению: вес = частота в выбранных × `log(N/df)`; для batch токен должен быть хотя бы в двух
+   выбранных файлах. Borrowed folder name — только ближайший осмысленный сегмент, не весь путь и не `Youtube`.
+4. Лексика: 3–40 символов, ≥2 буквы, доля букв ≥0.6, не хеш/ID, не одно повторяющееся слово; case-insensitive
+   дедуп; если токен уже есть в тегах — показывать как существующий тег, а не создавать дубль.
+5. Показывать источник («folder», «file», «prompt») и не больше 8–12 подсказок; пользователь принимает каждую.
+
 ## Проверки
 
 - Swift: 257 тестов, только известный Windows symlink-тест падает; `TagsTests` (schema/CRUD/фильтр/tag-only),

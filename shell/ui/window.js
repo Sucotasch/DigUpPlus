@@ -65,6 +65,8 @@ const state = {
   tag: null,            // the exact tag filter a chip or the side pane set; an empty query may still have this
   sideToken: 0,         // the side pane's tag request, so a late answer for another file is dropped
   tagCounts: null,      // the autocomplete list, fetched once and after a tag change
+  favoriteTags: new Set(loadTagPreference("favoriteTags")),
+  recentTags: loadTagPreference("recentTags"),
   filter: "images",     // the window opens on Images (this fork's home ground); null is All files
   text: "",             // what was searched (without "code:")
   ranked: [],           // the strong results, best first
@@ -571,6 +573,7 @@ function setTag(name) {
   state.like = null;
   state.filter = null;   // the tag is the filter: show every kind that carries it
   $query.value = "";
+  rememberTag(name);
   run(true);
 }
 
@@ -5166,7 +5169,11 @@ function tagsBlock(hit) {
       const chip = element("button", "tag-chip" + (tag.source === "embedded" ? " embedded" : ""), tag.name);
       chip.title = tag.source === "embedded" ? "From the file's metadata" : "Your tag";
       chip.onclick = () => setTag(tag.name);
-      wrap.append(chip);
+      const favorite = isFavoriteTag(tag.name);
+      const star = element("button", "tag-star" + (favorite ? " on" : ""), favorite ? "\u2605" : "\u2606");
+      star.title = favorite ? "Remove from favorites" : "Add to favorites";
+      star.onclick = (event) => { event.stopPropagation(); toggleFavoriteTag(tag.name); };
+      wrap.append(chip, star);
       if (tag.source === "user") {
         const remove = element("button", "tag-remove", "Remove");
         remove.title = "Remove this tag from the file";
@@ -5176,6 +5183,24 @@ function tagsBlock(hit) {
       list.append(wrap);
     }
     if (!(reply.tags || []).length) list.append(element("span", "tag-empty", "No tags yet"));
+    const onFile = new Set((reply.tags || []).map((tag) => tag.name.toLowerCase()));
+    const favorites = [...state.favoriteTags].filter((name) => !onFile.has(name.toLowerCase()));
+    const recent = state.recentTags.filter((name) => !onFile.has(name.toLowerCase())
+      && !favorites.some((favorite) => sameTagName(favorite, name)));
+    const shortcut = (title, names) => {
+      if (!names.length) return;
+      const line = element("div", "tag-shortcut-row");
+      line.append(element("span", "tag-shortcut-title", title));
+      for (const name of names) {
+        const chip = element("button", "tag-chip shortcut", name);
+        chip.title = "Add this tag to the file";
+        chip.onclick = () => addTagTo(hit.path, name);
+        line.append(chip);
+      }
+      box.append(line);
+    };
+    shortcut("Favorites", favorites);
+    shortcut("Recent", recent);
     const suggested = (reply.suggested || []).filter((name) => !(reply.tags || []).some((tag) => tag.name === name));
     if (suggested.length) {
       const line = element("div", "tag-suggested");
@@ -5217,19 +5242,27 @@ function loadTagCounts(force = false) {
 
 function fillTagDatalist() {
   const list = document.getElementById("tag-suggestions");
-  if (!list || !state.tagCounts) return;
+  if (!list) return;
   list.replaceChildren();
-  for (const tag of state.tagCounts) {
+  const seen = new Set();
+  const add = (name, label) => {
+    const key = name.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
     const option = element("option");
-    option.value = tag.name;
-    option.label = String(tag.count);
+    option.value = name;
+    option.label = label;
     list.append(option);
-  }
+  };
+  for (const name of state.favoriteTags) add(name, "favorite");
+  for (const name of state.recentTags) add(name, "recent");
+  for (const tag of state.tagCounts || []) add(tag.name, String(tag.count));
 }
 
 async function addTagTo(path, name) {
   try {
     await invoke("file_operation", { request: { kind: "tags", items: [{ path, add: [name] }] } });
+    rememberTag(name);
     state.tagCounts = null;
     loadTagCounts(true);
     if (state.tag && state.tag.toLowerCase() === name.toLowerCase()) run(true);
@@ -5274,6 +5307,7 @@ async function tagSelected() {
       await invoke("file_operation", {
         request: { kind: "tags", items: chosen.map((hit) => ({ path: hit.path, add: [name] })) },
       });
+      rememberTag(name);
       hideModal();
       state.tagCounts = null;
       loadTagCounts(true);
@@ -5298,8 +5332,14 @@ async function tagManager() {
   const fill = () => {
     list.replaceChildren();
     if (!tags.length) list.append(element("div", "tag-empty", "No tags yet"));
-    for (const tag of tags) {
+    const ordered = [...tags].sort((left, right) =>
+      (Number(isFavoriteTag(right.name)) - Number(isFavoriteTag(left.name))) || (right.count - left.count));
+    for (const tag of ordered) {
       const row = element("div", "tag-manager-row");
+      const favorite = isFavoriteTag(tag.name);
+      const star = element("button", "tag-star" + (favorite ? " on" : ""), favorite ? "\u2605" : "\u2606");
+      star.title = favorite ? "Remove from favorites" : "Add to favorites";
+      star.onclick = () => { toggleFavoriteTag(tag.name); fill(); };
       const name = element("span", "tag-manager-name", tag.name);
       const count = element("span", "tag-manager-count", String(tag.count));
       const rename = element("button", "link", "Rename");
@@ -5339,7 +5379,7 @@ async function tagManager() {
           renderBar();
         } catch (error) { failed(error); }
       };
-      row.append(name, count, rename, remove);
+      row.append(star, name, count, rename, remove);
       list.append(row);
     }
   };
@@ -5350,4 +5390,44 @@ async function tagManager() {
   actions.append(close);
   box.append(list, actions);
   showModal(box);
+}
+
+/// The tags a person uses most: favorites are chosen explicitly, recent ones move to the front when used. They are a
+/// window preference, like the frame folder, not index data.
+function loadTagPreference(key) {
+  try {
+    const value = JSON.parse(localStorage.getItem(key) || "[]");
+    return Array.isArray(value) ? value.filter((name) => typeof name === "string" && name.trim()) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveTagPreferences() {
+  localStorage.setItem("favoriteTags", JSON.stringify([...state.favoriteTags]));
+  localStorage.setItem("recentTags", JSON.stringify(state.recentTags));
+}
+
+function sameTagName(left, right) {
+  return left.toLowerCase() === right.toLowerCase();
+}
+
+function isFavoriteTag(name) {
+  return [...state.favoriteTags].some((tag) => sameTagName(tag, name));
+}
+
+function toggleFavoriteTag(name) {
+  if (isFavoriteTag(name)) state.favoriteTags = new Set([...state.favoriteTags].filter((tag) => !sameTagName(tag, name)));
+  else state.favoriteTags.add(name);
+  saveTagPreferences();
+  fillTagDatalist();
+  renderSide();
+}
+
+function rememberTag(name) {
+  const clean = name.trim();
+  if (!clean) return;
+  state.recentTags = [clean, ...state.recentTags.filter((tag) => !sameTagName(tag, clean))].slice(0, 16);
+  saveTagPreferences();
+  fillTagDatalist();
 }

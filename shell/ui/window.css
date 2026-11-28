@@ -1320,3 +1320,12 @@ svg { display: block; }
 .tag-manager-row { display: flex; align-items: center; gap: 8px; }
 .tag-manager-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tag-manager-count { opacity: .6; font-size: 12px; }
+
+.tag-star { border: 0; background: none; color: inherit; opacity: .45; font-size: 12px; cursor: pointer;
+  padding: 0 1px; }
+.tag-star.on { opacity: 1; color: #b8860b; }
+.tag-star:hover { opacity: 1; }
+.tag-shortcut-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 5px; }
+.tag-shortcut-title { font-size: 11px; opacity: .6; width: 100%; }
+.tag-chip.shortcut { border-style: dotted; }
+.tag-manager-row .tag-star { font-size: 15px; }
