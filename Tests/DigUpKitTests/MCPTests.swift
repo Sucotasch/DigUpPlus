@@ -64,7 +64,7 @@ import Testing
         #expect((result["instructions"] as? String)?.isEmpty == false)
         let tools = call(server, "tools/list")["result"] as? [String: Any]
         let listed = try #require(tools?["tools"] as? [[String: Any]])
-        #expect(listed.compactMap { $0["name"] as? String } == ["search", "read_snippet", "index_state"])
+        #expect(listed.compactMap { $0["name"] as? String } == ["search", "read_snippet", "tags", "index_state"])
         // The schemas refuse unknown arguments rather than silently ignoring them.
         let schemas = listed.compactMap { $0["inputSchema"] as? [String: Any] }
         #expect(schemas.count == listed.count)
@@ -75,6 +75,31 @@ import Testing
         let empty = try tool(server, "search", ["query": "anything"])
         #expect(empty.failed)
         #expect((empty.answer["message"] as? String ?? empty.answer["text"] as? String ?? "").contains("no index"))
+    }
+
+    @Test func tagsAreListedAndFilterWithoutMeaning() throws {
+        let store = try index(count: 3)
+        let files = try store.files(under: [folder.path])
+        try store.addTags(["alpha"], toFile: files[0].id)
+        try store.addTags(["alpha"], toFile: files[1].id)
+        let server = MCPServer(index: folder)
+
+        let listed = call(server, "tools/call", ["name": "tags", "arguments": [:]])
+        let listedAnswer = (listed["result"] as? [String: Any])?["structuredContent"] as? [String: Any]
+        #expect(listedAnswer?["total"] as? Int == 1)
+        let rows = listedAnswer?["tags"] as? [[String: Any]]
+        #expect(rows?.first?["name"] as? String == "alpha")
+        #expect(rows?.first?["count"] as? Int == 2)
+
+        let page = call(server, "tools/call", ["name": "search", "arguments": ["tag": "alpha"]])
+        let pageAnswer = (page["result"] as? [String: Any])?["structuredContent"] as? [String: Any]
+        #expect(pageAnswer?["total"] as? Int == 2)
+        #expect(pageAnswer?["meaning"] as? Bool == false)
+        #expect((pageAnswer?["results"] as? [[String: Any]])?.allSatisfy { $0["tag"] as? String == "alpha" } == true)
+
+        let narrowed = call(server, "tools/call", ["name": "search", "arguments": ["query": "budgetword", "tag": "alpha"]])
+        let narrowedAnswer = (narrowed["result"] as? [String: Any])?["structuredContent"] as? [String: Any]
+        #expect(narrowedAnswer?["total"] as? Int == 2)
     }
 
     @Test func notificationsUnknownMethodsAndBadJSON() throws {
@@ -212,7 +237,7 @@ import Testing
         let first = try #require(segmentID)
         let read = try tool(server, "read_snippet", ["path": path, "segment_id": first, "max_tokens": 32])
         #expect(!read.failed)
-        #expect((read.answer["text"] as? String)?.count == 128)   // 32 tokens ≈ 4 characters each
+        #expect((read.answer["text"] as? String)?.count == 128)   // 32 tokens в‰€ 4 characters each
         #expect(read.answer["truncated"] as? Bool == true)
         // A segment of another file, an unindexed path and a path outside the scope are refused.
         let otherSegment = try #require(otherFileSegment)

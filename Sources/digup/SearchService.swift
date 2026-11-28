@@ -216,6 +216,7 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
         case "search":
             let text = request["q"] as? String ?? ""
             let code = request["code"] as? Bool ?? false
+            let tag = (request["tag"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let kinds = (request["kinds"] as? [String]).map { Set($0.compactMap(FileKind.init(rawValue:))) }
             let limit = request["limit"] as? Int ?? 40
             let offset = request["offset"] as? Int ?? 0
@@ -279,13 +280,16 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                 }
                 page = try codeSearcher.page(text, queryVector: vector, limit: limit, offset: offset,
                                              zGate: zGate, prefixLast: prefixLast)
+            } else if text.isEmpty, let tag, likeFile == nil {
+                // A tag click is a filter, not a query: no encoder, no vectors, newest first.
+                page = try searcher.tagged(tag, kinds: kinds, section: section, limit: limit, offset: offset)
             } else {
                 page = try searcher.page(likeFile != nil ? "" : text, queryVector: vector, kinds: kinds,
                                          section: section, limit: limit, offset: offset, zGate: zGate,
                                          prefixLast: prefixLast, cosineFloor: cosineFloor,
                                          cosineCeiling: cosineCeiling,
                                          byCosine: byCosine || likeFile != nil, tierThresholds: tierThresholds,
-                                         totalsAll: request["totals"] as? String == "all")
+                                         totalsAll: request["totals"] as? String == "all", tag: tag)
             }
             let hits = page.hits.filter {
                 if code {
@@ -338,7 +342,36 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
         case "file_op":
             guard request["code"] as? Bool != true else { throw CLIError("file operations are for the main index") }
             let kind = request["kind"] as? String ?? ""
-            guard kind == "move" || kind == "delete" else { throw CLIError("unknown file_op kind \(kind)") }
+            guard kind == "move" || kind == "delete" || kind == "tags" else {
+                throw CLIError("unknown file_op kind \(kind)")
+            }
+            if kind == "tags" {
+                let action = request["action"] as? String ?? "edit"
+                if action == "rename" {
+                    guard let from = request["from"] as? String, let to = request["to"] as? String else {
+                        throw CLIError("a rename needs from and to")
+                    }
+                    try store.renameTag(from, to: to)
+                    return ["ok": true, "kind": "tags", "results": [["from": from, "to": to, "ok": true]]]
+                }
+                if action == "delete" {
+                    guard let name = request["name"] as? String else { throw CLIError("a delete needs a name") }
+                    try store.deleteTag(name)
+                    return ["ok": true, "kind": "tags", "results": [["name": name, "ok": true]]]
+                }
+                var results: [[String: Any]] = []
+                for item in request["items"] as? [[String: Any]] ?? [] {
+                    let path = item["path"] as? String ?? ""
+                    guard let row = try store.file(at: path) else {
+                        results.append(["path": path, "ok": true, "index": "missing"])
+                        continue
+                    }
+                    if let add = item["add"] as? [String] { try store.addTags(add, toFile: row.id) }
+                    if let remove = item["remove"] as? [String] { try store.removeTags(remove, fromFile: row.id) }
+                    results.append(["path": path, "ok": true])
+                }
+                return ["ok": true, "kind": "tags", "results": results]
+            }
             var changed = false
             var results: [[String: Any]] = []
             // A destination folder is judged once per request, not once per file: a batch lands in a handful of them.
@@ -399,6 +432,23 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
         case "summaries":
             let code = request["code"] as? Bool ?? false
             return ["roots": (code ? codeRoots : roots).map { summary(of: $0, in: code ? codeStore : store) }]
+        case "tags":
+            guard let path = request["path"] as? String, !path.isEmpty else { throw CLIError("which file?") }
+            let tags = try store.tags(ofFileAt: path)
+            var info: [String: String] = [:]
+            try store.db.query("SELECT info FROM files WHERE path = ?", [.text(path)]) {
+                if let json = $0.text(0)?.data(using: .utf8) {
+                    info = (try? JSONSerialization.jsonObject(with: json) as? [String: String]) ?? [:]
+                }
+            }
+            var ai: [String: String] = [:]
+            for key in ["ai_source", "ai_positive", "ai_negative", "ai_params"] {
+                if let value = info[key] { ai[String(key.dropFirst(3))] = value }
+            }
+            return ["tags": tags.map { ["name": $0.name, "source": $0.source] },
+                    "suggested": suggestedTags(info["ai_positive"]), "ai": ai]
+        case "tag_counts":
+            return ["tags": try store.tagCounts().map { ["name": $0.name, "count": $0.count] }]
         case "folders":
             if let value = request["roots"] as? [String] { roots = value.map { Arguments.folderURL($0).path } }
             if let value = request["skipped"] as? [String] { skipped = value.map { Arguments.folderURL($0).path } }
@@ -812,6 +862,7 @@ func hitFields(_ hit: SearchHit) -> [String: Any] {
     var row: [String: Any] = ["path": hit.path, "kind": hit.kind.rawValue, "segment": hit.segment.rawValue,
                               "segment_id": hit.segmentID, "score": hit.score, "modified": hit.modified,
                               "size": hit.size, "info": hit.info]
+    if let tag = hit.tag { row["tag"] = tag }
     if let z = hit.z { row["z"] = z }
     if let cosine = hit.cosine { row["cosine"] = cosine }
     if let rank = hit.keywordRank { row["keyword_rank"] = rank }
@@ -833,4 +884,26 @@ func searchService(_ args: Arguments) throws -> Int32 {
         idleSeconds: args.values["--encoder-idle"].flatMap(Double.init) ?? 300)
     emit(["event": "ready", "index": args.indexFolder.path])
     return service.serve()
+}
+func suggestedTags(_ prompt: String?) -> [String] {
+    guard let prompt, !prompt.isEmpty else { return [] }
+    let quality: Set<String> = ["masterpiece", "best quality", "highres", "absurdres", "high quality",
+                                "worst quality", "low quality", "lowres", "very awa", "newest", "amazing quality",
+                                "perfect quality", "ultra detailed", "highly detailed", "detailed"]
+    var seen = Set<String>(), out: [String] = []
+    for raw in prompt.split(whereSeparator: { $0 == "," || $0 == "\n" }) {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("<") && text.contains(":") { continue }          // lora, embedding, hypernet
+        while text.hasPrefix("(") || text.hasPrefix("[") { text.removeFirst() }
+        while text.hasSuffix(")") || text.hasSuffix("]") { text.removeLast() }
+        if let colon = text.lastIndex(of: ":"), let value = Double(text[text.index(after: colon)...]) {
+            text = String(text[..<colon])
+        }
+        text = text.trimmingCharacters(in: CharacterSet(charactersIn: " ()[]")).trimmingCharacters(in: .whitespaces)
+        guard text.count >= 2, text.count <= 80, !quality.contains(text.lowercased()) else { continue }
+        guard seen.insert(text.lowercased()).inserted else { continue }
+        out.append(text)
+        if out.count == 12 { break }
+    }
+    return out
 }

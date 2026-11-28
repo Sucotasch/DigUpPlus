@@ -521,8 +521,8 @@ fn inside(path: &str, folder: &str) -> bool {
 /// What the window may ask the search service: reading and rendering, never a write to the index. File changes go
 /// through `file_operation`, which takes `index_move` and tells the watcher its echo; `file_op` here was a second,
 /// unguarded way to move or delete rows.
-const ASK_OPS: [&str; 8] = ["search", "embed_ahead", "text", "render", "prewarm", "status", "summaries",
-                            "visual_groups"];
+const ASK_OPS: [&str; 10] = ["search", "embed_ahead", "text", "render", "prewarm", "status", "summaries",
+                             "visual_groups", "tags", "tag_counts"];
 
 /// The panel's and the window's questions for `search-service`.
 #[tauri::command]
@@ -543,6 +543,18 @@ async fn ask(shell: State<'_, Arc<Shell>>, request: Value) -> Result<Value, Stri
 #[tauri::command]
 async fn file_operation(app: AppHandle, shell: State<'_, Arc<Shell>>, request: Value) -> Result<Value, String> {
     let shell = shell.inner().clone();
+    // Tags are a write to the index's rows, so they take the same guarded path as a move or a delete. Nothing touches
+    // the files, so there is no watcher echo to suppress and no reload: the filters read the rows live.
+    if request.get("kind").and_then(Value::as_str) == Some("tags") {
+        if shell.index_busy.load(Ordering::SeqCst) {
+            return Err("The index is being moved; try the tag again in a moment.".into());
+        }
+        let mut op = request.clone();
+        if let Some(object) = op.as_object_mut() {
+            object.insert("op".into(), Value::String("file_op".into()));
+        }
+        return shell.search.ask(op).await;
+    }
     let worker = app.clone();
     let (report, index_failed) = tauri::async_runtime::spawn_blocking(move || {
         file_ops::run(&worker, &shell, request).map(|report| {

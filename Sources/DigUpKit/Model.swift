@@ -25,6 +25,7 @@ public enum SegmentKind: String, Sendable {
     case frame            // a video keyframe
     case lines            // a stretch of a code file: loc to loc_end are its first and last lines
     case cells            // a stretch of a notebook: loc to loc_end are its first and last cells, from 1
+    case prompt           // the positive prompt saved by an AI picture generator (keyword search only)
 }
 
 /// What produced a segment's vector. Scores are normalized per modality because text vectors score higher than

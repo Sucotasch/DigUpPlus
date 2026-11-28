@@ -33,7 +33,7 @@ public struct FileRecord: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 11
+    static let schemaVersion: Int64 = 12
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -151,6 +151,7 @@ public final class IndexStore {
             if (1...8).contains(version) { try migratePictureLook() }
             if (1...9).contains(version) { try migrateDocumentResult() }
             if (1...10).contains(version) { try migrateSearchIndexes() }
+            if (1...11).contains(version) { try migrateTags() }
         }
         try checkPhashRecipe()
     }
@@ -195,6 +196,18 @@ public final class IndexStore {
             CREATE INDEX segments_ocr_file ON segments(file) WHERE kind = 'ocr';
             CREATE INDEX segments_page_file ON segments(file) WHERE kind = 'page_image';
             CREATE INDEX files_ocr_scans ON files(ocr_scans) WHERE ocr_scans = 1;
+            CREATE TABLE tags(
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                key TEXT NOT NULL UNIQUE
+            );
+            CREATE TABLE file_tags(
+                file INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+                tag INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+                source TEXT NOT NULL DEFAULT 'user',
+                PRIMARY KEY(file, tag)
+            );
+            CREATE INDEX file_tags_tag ON file_tags(tag);
             CREATE VIRTUAL TABLE fts USING fts5(\(Self.ftsColumns));
             INSERT INTO meta(key, value) VALUES('phash_recipe', '\(Phash256.recipe)');
             PRAGMA user_version = \(Self.schemaVersion);
@@ -361,6 +374,28 @@ public final class IndexStore {
         }
     }
 
+    /// Schema 11 → 12: tags. The index is still derived data, but a person's own tags are not: they live in their own
+    /// tables, survive `resetAll` (a `--reindex` keeps the rows), and are removed only with the files they belong to.
+    private func migrateTags() throws {
+        try db.transaction {
+            try db.execute("""
+                CREATE TABLE IF NOT EXISTS tags(
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    key TEXT NOT NULL UNIQUE
+                );
+                CREATE TABLE IF NOT EXISTS file_tags(
+                    file INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+                    tag INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+                    source TEXT NOT NULL DEFAULT 'user',
+                    PRIMARY KEY(file, tag)
+                );
+                CREATE INDEX IF NOT EXISTS file_tags_tag ON file_tags(tag);
+                PRAGMA user_version = 12;
+                """)
+        }
+    }
+
     /// The fingerprint recipe changed: every stored hash was made the old way, and two recipes together would group
     /// nothing. They go, to be computed again; the pictures and their vectors are untouched.
     private func checkPhashRecipe() throws {
@@ -431,6 +466,157 @@ public final class IndexStore {
         var found: FileRecord?
         try db.query("SELECT \(Self.fileColumns) FROM files WHERE id = ?", [.int(id)]) { found = Self.record($0) }
         return found
+    }
+
+    // MARK: Tags
+
+    /// A tag on one file, with where it came from: `user`, or the file's own metadata (`embedded`).
+    public struct FileTag: Sendable, Equatable {
+        public let name: String
+        public let source: String
+    }
+
+    /// One tag and how many files carry it.
+    public struct TagCount: Sendable, Equatable {
+        public let name: String
+        public let count: Int
+    }
+
+    /// A tag's display name and its case-insensitive key. Whitespace is collapsed and control characters go; a name
+    /// longer than 200 characters is not a tag. Nil for an empty result.
+    public static func tagName(_ raw: String) -> (name: String, key: String)? {
+        let collapsed = raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let name = collapsed.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0)
+        }.map(String.init).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 200 else { return nil }
+        return (name, name.lowercased())
+    }
+
+    /// Creates the tag if it is new and returns its id.
+    private func tagID(name: String, key: String) throws -> Int64 {
+        try db.run("INSERT OR IGNORE INTO tags(name, key) VALUES(?, ?)", [.text(name), .text(key)])
+        var id: Int64 = 0
+        try db.query("SELECT id FROM tags WHERE key = ?", [.text(key)]) { id = $0.int(0) }
+        return id
+    }
+
+    /// The tags on a file, embedded ones included.
+    public func tags(ofFile id: Int64) throws -> [FileTag] {
+        var out: [FileTag] = []
+        try db.query("""
+            SELECT t.name, ft.source FROM file_tags ft JOIN tags t ON t.id = ft.tag
+            WHERE ft.file = ? ORDER BY t.key
+            """, [.int(id)]) { out.append(FileTag(name: $0.text(0) ?? "", source: $0.text(1) ?? "user")) }
+        return out
+    }
+
+    public func tags(ofFileAt path: String) throws -> [FileTag] {
+        guard let file = try file(at: path) else { return [] }
+        return try tags(ofFile: file.id)
+    }
+
+    /// Every tag with the number of files that carry it, most used first. The scope (`--root` in the MCP server, a
+    /// connected drive in the app) applies: a tag used only outside it isn't offered.
+    public func tagCounts() throws -> [TagCount] {
+        let join = try scopeJoin()
+        var out: [TagCount] = []
+        try db.query("""
+            SELECT t.name, COUNT(*) FROM tags t JOIN file_tags ft ON ft.tag = t.id
+            JOIN files ON files.id = ft.file\(join)
+            GROUP BY t.id ORDER BY COUNT(*) DESC, t.key
+            """) { out.append(TagCount(name: $0.text(0) ?? "", count: Int($0.int(1)))) }
+        return out
+    }
+
+    /// The files carrying a tag, newest first: the tag-only list and the engine's tag filter both start here.
+    public func taggedIDs(_ name: String) throws -> [Int64] {
+        guard let (_, key) = Self.tagName(name) else { return [] }
+        var out: [Int64] = []
+        try db.query("""
+            SELECT f.id FROM files f JOIN file_tags ft ON ft.file = f.id JOIN tags t ON t.id = ft.tag
+            WHERE t.key = ? ORDER BY f.mtime DESC, f.path
+            """, [.text(key)]) { out.append($0.int(0)) }
+        return out
+    }
+
+    /// Adds tags to a file. A user tag over an embedded one takes it over (`source` becomes `user`), so the person can
+    /// later remove what they added; embedded tags never overwrite a user tag.
+    public func addTags(_ names: [String], toFile id: Int64, source: String = "user") throws {
+        try db.transaction {
+            for raw in names {
+                guard let (name, key) = Self.tagName(raw) else { continue }
+                let tag = try tagID(name: name, key: key)
+                if source == "user" {
+                    try db.run("""
+                        INSERT INTO file_tags(file, tag, source) VALUES(?, ?, 'user')
+                        ON CONFLICT(file, tag) DO UPDATE SET source = 'user'
+                        """, [.int(id), .int(tag)])
+                } else {
+                    try db.run("INSERT OR IGNORE INTO file_tags(file, tag, source) VALUES(?, ?, ?)",
+                               [.int(id), .int(tag), .text(source)])
+                }
+            }
+        }
+    }
+
+    /// Removes the person's own tags; embedded tags are read-only in this version.
+    public func removeTags(_ names: [String], fromFile id: Int64) throws {
+        try db.transaction {
+            for raw in names {
+                guard let (_, key) = Self.tagName(raw) else { continue }
+                try db.run("""
+                    DELETE FROM file_tags WHERE file = ? AND source = 'user'
+                    AND tag = (SELECT id FROM tags WHERE key = ?)
+                    """, [.int(id), .text(key)])
+            }
+        }
+    }
+
+    /// Replaces what the file's metadata says, leaving the person's tags alone. The indexer calls this on every read:
+    /// an external editor's change shows up, and a user's own tag is never rewritten.
+    public func replaceEmbeddedTags(_ names: [String], forFile id: Int64) throws {
+        try db.transaction {
+            try db.run("DELETE FROM file_tags WHERE file = ? AND source = 'embedded'", [.int(id)])
+            for raw in names {
+                guard let (name, key) = Self.tagName(raw) else { continue }
+                let tag = try tagID(name: name, key: key)
+                try db.run("INSERT OR IGNORE INTO file_tags(file, tag, source) VALUES(?, ?, 'embedded')",
+                           [.int(id), .int(tag)])
+            }
+        }
+    }
+
+    /// Renames a tag everywhere. If the new name already exists, its files are merged into it.
+    public func renameTag(_ old: String, to new: String) throws {
+        guard let (_, oldKey) = Self.tagName(old), let (newName, newKey) = Self.tagName(new) else { return }
+        guard let oldID = try tagIDIfExists(key: oldKey) else { return }
+        if oldKey == newKey {
+            try db.run("UPDATE tags SET name = ? WHERE id = ?", [.text(newName), .int(oldID)])
+            return
+        }
+        let newID = try tagID(name: newName, key: newKey)
+        try db.transaction {
+            try db.run("""
+                INSERT OR IGNORE INTO file_tags(file, tag, source)
+                SELECT file, ?, source FROM file_tags WHERE tag = ?
+                """, [.int(newID), .int(oldID)])
+            try db.run("DELETE FROM file_tags WHERE tag = ?", [.int(oldID)])
+            try db.run("DELETE FROM tags WHERE id = ?", [.int(oldID)])
+            try db.run("UPDATE tags SET name = ? WHERE id = ?", [.text(newName), .int(newID)])
+        }
+    }
+
+    /// Deletes a tag and its links.
+    public func deleteTag(_ name: String) throws {
+        guard let (_, key) = Self.tagName(name) else { return }
+        try db.run("DELETE FROM tags WHERE key = ?", [.text(key)])
+    }
+
+    private func tagIDIfExists(key: String) throws -> Int64? {
+        var id: Int64?
+        try db.query("SELECT id FROM tags WHERE key = ?", [.text(key)]) { id = $0.int(0) }
+        return id
     }
 
     /// The fingerprints of these pictures, by path: what Find similar's groups are made from. A path without one (a

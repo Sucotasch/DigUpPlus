@@ -54,6 +54,8 @@ public struct SearchHit: Sendable {
     /// Code: the line to open at, in the stretch (`loc`…`locEnd`): where the name looked up is defined, or the first
     /// line with the query's words. Nil: the stretch's first line.
     public var focus: Double? = nil
+    /// The tag a tag-only result or a tag-filtered page was found by: the side pane says why it is here.
+    public var tag: String? = nil
 }
 
 /// Hybrid search: meaning (EmbeddingGemma's vectors) + words (FTS5).
@@ -185,9 +187,70 @@ public final class Searcher {
 
     public func search(_ text: String, queryVector: [Float]?, kinds: Set<FileKind>? = nil,
                        section: SearchSection = .none, limit: Int = 20,
-                       zGate: Double = 2.0, wordWeight: Double? = nil, prefixLast: Bool = false) throws -> [SearchHit] {
+                       zGate: Double = 2.0, wordWeight: Double? = nil, prefixLast: Bool = false,
+                       tag: String? = nil) throws -> [SearchHit] {
         try page(text, queryVector: queryVector, kinds: kinds, section: section, limit: limit, offset: 0, zGate: zGate,
-                 wordWeight: wordWeight, prefixLast: prefixLast).hits
+                 wordWeight: wordWeight, prefixLast: prefixLast, tag: tag).hits
+    }
+
+    /// A tag-only page: every file carrying the tag, newest first, with no query and no model. `section_totals` describe
+    /// the whole tagged set, so the window's chips don't change with the filter that is showing.
+    public func tagged(_ tag: String, kinds: Set<FileKind>? = nil, section: SearchSection = .none,
+                       limit: Int = 20, offset: Int = 0) throws -> SearchPage {
+        let scope = store.scope
+        let inScope = { (file: Int64) -> Bool in
+            guard let scope, let path = self.filePath[file] else { return true }
+            return FolderSelection.isSearched(path, folders: scope, skipped: [])
+        }
+        let ids = try store.taggedIDs(tag).filter { inScope($0) && self.fileKind[$0] != nil }
+        let sectionTotalsFor = { (wanted: SearchSection, file: Int64) -> Bool in
+            guard let kind = self.fileKind[file] else { return false }
+            switch wanted {
+            case .images: return (kind == .image || kind == .screenshot) && (self.fileLooks[file] ?? true)
+            case .ocr: return self.fileHasOCR.contains(file)
+            case .documents: return (kind == .pdf || kind == .doc) && (self.fileAsDocument[file] ?? true)
+            case .none: return kinds == nil || kinds!.contains(kind)
+            }
+        }
+        var kindTotals: [FileKind: Int] = [:]
+        var sectionTotals: [String: Int] = ["all": ids.count, "documents": 0, "images": 0, "ocr": 0,
+                                            "video": 0, "audio": 0]
+        for file in ids {
+            guard let kind = self.fileKind[file] else { continue }
+            kindTotals[kind, default: 0] += 1
+            switch kind {
+            case .pdf, .doc: if self.fileAsDocument[file] ?? true { sectionTotals["documents", default: 0] += 1 }
+            case .image, .screenshot: if self.fileLooks[file] ?? true { sectionTotals["images", default: 0] += 1 }
+            case .video: sectionTotals["video", default: 0] += 1
+            case .audio: sectionTotals["audio", default: 0] += 1
+            case .code: break
+            }
+        }
+        sectionTotals["ocr"] = ids.filter { self.fileHasOCR.contains($0) }.count
+        let filtered = ids.filter { sectionTotalsFor(section, $0) }
+        let total = filtered.count
+        let start = min(max(0, offset), total)
+        let count = min(max(0, limit), total - start)
+        let slice = filtered[start ..< start + count]
+        var hits: [SearchHit] = []
+        for file in slice {
+            var path = "", kind = FileKind.doc, modified = 0.0, size: Int64 = 0, info: [String: String] = [:]
+            try store.db.query("SELECT path, kind, mtime, size, info FROM files WHERE id = ?", [.int(file)]) {
+                path = $0.text(0) ?? ""
+                kind = FileKind(rawValue: $0.text(1) ?? "") ?? .doc
+                modified = $0.double(2)
+                size = $0.int(3)
+                if let json = $0.text(4)?.data(using: .utf8) {
+                    info = (try? JSONSerialization.jsonObject(with: json) as? [String: String]) ?? [:]
+                }
+            }
+            hits.append(SearchHit(path: path, kind: kind, score: 0, z: nil, cosine: nil, keywordRank: nil,
+                                  segment: .name, segmentID: 0, loc: nil, locEnd: nil, excerpt: nil,
+                                  modified: modified, size: size, info: info, focus: nil, tag: tag))
+        }
+        return SearchPage(hits: hits, total: total, strong: total, topScore: 0, offset: start,
+                          consumed: count, kindCounts: kindTotals, kindTotals: kindTotals,
+                          sectionTotals: sectionTotals, tierCounts: nil, tierCutoffs: nil)
     }
 
     /// `search`, but for the page starting at `offset`, with the size of the whole ranking.
@@ -199,10 +262,12 @@ public final class Searcher {
                      limit: Int = 20, offset: Int = 0, zGate: Double = 2.0, wordWeight: Double? = nil,
                      prefixLast: Bool = false, cosineFloor: Double? = nil, cosineCeiling: Double? = nil,
                      byCosine: Bool = false, tierThresholds: [Double] = [], totalsAll: Bool = false,
-                     excluding: Int64? = nil) throws -> SearchPage {
+                     excluding: Int64? = nil, tag: String? = nil) throws -> SearchPage {
 
         let wordWeight = wordWeight ?? (isCode ? Self.codeWordWeight : Self.wordWeight)
         if queryVector != nil, !vectorsLoaded { try reload() }
+        let tagged: Set<Int64>? = try tag.map { Set(try store.taggedIDs($0)) }
+        let tagOK = { (file: Int64) -> Bool in tagged?.contains(file) ?? true }
         let fileKind = self.fileKind
         let filePath = self.filePath
         let fileLooks = self.fileLooks
@@ -216,7 +281,7 @@ public final class Searcher {
             return FolderSelection.isSearched(path, folders: scope, skipped: [])
         }
         let allowed = { (file: Int64) -> Bool in
-            guard inScope(file), let kind = fileKind[file] else { return false }
+            guard inScope(file), tagOK(file), let kind = fileKind[file] else { return false }
             switch section {
             case .images:
                 // The look: a picture with an image vector, whatever the folder also did with its words.
@@ -255,7 +320,7 @@ public final class Searcher {
         if tierThresholds.count >= 2 {
             func layers(_ cut: (visible: Double, weak: Double)) -> [String: Int] {
                 var counts = ["visible": 0, "weak": 0, "hidden": 0]
-                for (file, semantic) in best where inScope(file) && isPicture(file) {
+                for (file, semantic) in best where inScope(file) && tagOK(file) && isPicture(file) {
                     if semantic.cosine >= cut.visible { counts["visible", default: 0] += 1 }
                     else if semantic.cosine >= cut.weak { counts["weak", default: 0] += 1 }
                     else { counts["hidden", default: 0] += 1 }
@@ -264,7 +329,7 @@ public final class Searcher {
             }
             var cut = (visible: tierThresholds[0], weak: tierThresholds[1])
             var counts = layers(cut)
-            let top = best.filter { inScope($0.key) && isPicture($0.key) }.map(\.value.cosine).max()
+            let top = best.filter { inScope($0.key) && tagOK($0.key) && isPicture($0.key) }.map(\.value.cosine).max()
             if counts["visible"] ?? 0 < Self.tierMinVisible, let top {
                 cut = (visible: max(0, top - Self.tierFall),
                        weak: max(0, top - Self.tierFall - (tierThresholds[0] - tierThresholds[1])))
@@ -358,17 +423,17 @@ public final class Searcher {
         // numbers. The OCR filter lists words alone: its page never takes a meaning match, though the vector may still
         // be there for the counts.
         let gated = Set(best.filter {
-            $0.key != excluding
+            $0.key != excluding && tagOK($0.key)
                 && ($0.value.z >= zGate
                     || (scaleCounts[rowModality[$0.value.row], default: 0] < Self.smallCorpusVectors
                         && $0.value.cosine >= Self.smallCorpusFloor))
         }.keys)
         var admitted = gated
-        for (file, share) in coverage where share >= 0.5 { admitted.insert(file) }
+        for (file, share) in coverage where share >= 0.5 && tagOK(file) { admitted.insert(file) }
         var candidates: Set<Int64> = byCosine
-            ? Set(best.keys.filter { withinCosine($0) && $0 != excluding })
+            ? Set(best.keys.filter { withinCosine($0) && $0 != excluding && tagOK($0) })
             : (section == .ocr ? [] : gated)
-        for (file, share) in coverage where share >= 0.5 { candidates.insert(file) }
+        for (file, share) in coverage where share >= 0.5 && tagOK(file) { candidates.insert(file) }
         var scored: [Int64: Double] = [:]
         for file in candidates {
             var score = meaningWeight * max(best[file]?.z ?? 0, 0) + wordsWeight * pow(coverage[file] ?? 0, 1.5)
@@ -439,7 +504,7 @@ public final class Searcher {
             sectionTotals["images"] = (tierCounts?["visible"] ?? 0) + (tierCounts?["weak"] ?? 0)
         }
         sectionTotals["ocr"] = coverage.reduce(0) {
-            $0 + ($1.value >= 0.5 && fileHasOCR.contains($1.key) && inScope($1.key) ? 1 : 0)
+            $0 + ($1.value >= 0.5 && tagOK($1.key) && fileHasOCR.contains($1.key) && inScope($1.key) ? 1 : 0)
         }
         let start = min(max(0, offset), total)
         let count = min(max(0, limit), total - start)
@@ -495,7 +560,7 @@ public final class Searcher {
                                   keywordRank: keyword?.0, segment: segment, segmentID: segmentID, loc: loc,
                                   locEnd: locEnd,
                                   excerpt: snippet ?? storedExcerpt, modified: modified, size: size, info: info,
-                                  focus: focus))
+                                  focus: focus, tag: tag))
         }
         return SearchPage(hits: hits, total: total, strong: strong, topScore: topScore, offset: start,
                           consumed: count, kindCounts: kindCounts, kindTotals: kindTotals, sectionTotals: sectionTotals,

@@ -105,6 +105,7 @@ function matchedMeaning(hit) {
 
 /// Why it's here, in a few words: "Matches the picture", "Matches the frame at 0:06".
 function reasonOf(hit) {
+  if (hit.tag) return `Has the tag “${hit.tag}”`;
   const words = hit.keyword_rank != null;
   if (!matchedMeaning(hit)) return words ? "Has your words" : "Matches its name";
   const at = hit.loc != null ? clock(hit.loc) : "";
@@ -117,6 +118,7 @@ function reasonOf(hit) {
     case "page": return `Matches the text on ${page}`;
     case "page_image": return `Matches ${page}`;
     case "chunk": return "Matches its text";
+    case "prompt": return "Matches its prompt";
     case "lines":
     case "cells": return `Matches ${span(hit) ?? "the code"}`;
     default: return "Matches its name";

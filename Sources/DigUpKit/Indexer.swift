@@ -373,10 +373,10 @@ public final class Indexer {
         switch prepared.payload {
         case .images(let screenshot, let ready):
             measured.add(screenshot ? "screenshot" : "image", units: Double(ready.count), seconds: seconds)
-        case .pictureText(let texts):
+        case .pictureText(let items):
             // The look isn't read; the words are (the OCR cost the estimate already charges a picture).
             measured.add(prepared.batch.first?.kind == .screenshot ? "screenshot" : "image",
-                         units: Double(texts.filter { !$0.isEmpty }.count), seconds: seconds)
+                         units: Double(items.filter { !$0.text.isEmpty }.count), seconds: seconds)
         case .pdf(let pages, _, _, _): measured.add("pdfPage", units: Double(pages.count), seconds: seconds)
         case .doc(let chunks, _, _, _):
             // Chunks with a vector: a data dump's go to keyword search only and take next to nothing, which isn't
@@ -474,8 +474,8 @@ public final class Indexer {
     enum Payload: Sendable {
         case nothing
         case images(screenshot: Bool, ready: [ReadyImage])
-        /// A picture whose folder reads its words without its look: the text for each file of the batch.
-        case pictureText([String])
+        /// A picture whose folder reads its words without its look: text, tags and prompt for each file of the batch.
+        case pictureText([PictureTextItem])
         /// `read`: the pages read (from 0) of the PDF's `total`.
         case pdf(pages: [PDFExtractor.Page], read: Range<Int>, total: Int, title: String?)
         /// `chunks`: the ones in `read` (from 0) of the document's `total` (counted up to `IndexOptions.maxChunks` + 1).
@@ -485,6 +485,12 @@ public final class Indexer {
         case audioTags([String: String])
         case video(frames: [MediaPiece], sound: [MediaPiece], duration: Double)
         case code(CodeExtractor.File)
+    }
+
+    struct PictureTextItem: Sendable {
+        let text: String
+        let tags: [String]
+        let generation: GenerationMetadata?
     }
 
     struct ReadyImage: Sendable {
@@ -588,16 +594,19 @@ public final class Indexer {
                 if !batch[0].looksPictures {
                     // A folder that keeps the words and not the look: no scaled copy, no vector, no fingerprint — just
                     // the text, straight from the file (the OCR engine decodes it itself).
-                    var texts: [String] = []
+                    var items: [PictureTextItem] = []
                     for file in batch {
                         finishReading(reading)
                         onRead?(file.path)
                         reading = startReading(file.path, kind: file.kind, lowPriority: lowPriority)
                         let reads = file.ocrPictures.readsWords(for: file.kind)
-                        texts.append(reads ? OCR.readings(ofImageAt: URL(fileURLWithPath: file.path))
-                            .joined(separator: "\n\n") : "")
+                        let text = reads ? OCR.readings(ofImageAt: URL(fileURLWithPath: file.path))
+                            .joined(separator: "\n\n") : ""
+                        let metadata = EXIF.read(URL(fileURLWithPath: file.path))
+                        items.append(PictureTextItem(text: text, tags: metadata?.tags ?? [],
+                                                     generation: metadata?.generation))
                     }
-                    prepared.payload = .pictureText(texts)
+                    prepared.payload = .pictureText(items)
                 } else {
                     var ready: [ReadyImage] = []
                     for (slot, file) in batch.enumerated() {
@@ -731,8 +740,8 @@ public final class Indexer {
                 break
             case .images(let screenshot, let ready):
                 try images(batch, screenshot: screenshot, ready: ready.filter { current[$0.slot] }, results: &results)
-            case .pictureText(let texts):
-                try pictureText(batch, texts: texts, current: current, results: &results)
+            case .pictureText(let items):
+                try pictureText(batch, items: items, current: current, results: &results)
             case .pdf(let pages, let read, let total, let title):
                 guard current[0] else { break }
                 results[0] = try pdf(batch[0], pages: pages, read: read, total: total, title: title, later: later)
@@ -789,22 +798,53 @@ public final class Indexer {
     /// Pictures whose folder keeps their words and not their look: the `.ocr` segment only, no image vector and no
     /// look-alike fingerprint. A picture with no words at all is skipped (its name is still searchable).
     /// Words-only pictures. Internal rather than private for the test that deletes one mid-batch.
+    /// Tags and the prompt are stored even for a picture whose look isn't indexed; its OCR text is optional.
+    private func storeMetadata(_ file: FileRecord, tags: [String], generation: GenerationMetadata?,
+                               info: inout [String: String]) throws {
+        try store.replaceEmbeddedTags(tags, forFile: file.id)
+        guard let generation else { return }
+        let positive = String(generation.positive.prefix(4_000))
+        if !positive.isEmpty {
+            try store.addSegment(file: file.id, kind: .prompt, modality: .text, excerpt: excerpt(positive),
+                                 text: positive)
+        }
+        info["ai_source"] = generation.source
+        info["ai_positive"] = String(generation.positive.prefix(2_000))
+        if let negative = generation.negative, !negative.isEmpty {
+            info["ai_negative"] = String(negative.prefix(1_000))
+        }
+        if !generation.params.isEmpty { info["ai_params"] = String(generation.params.prefix(1_000)) }
+    }
+
+    /// The older call shape (tests and a folder that only asks for text): no metadata travels with the words.
     func pictureText(_ batch: [FileRecord], texts: [String], current: [Bool],
-                             results: inout [(String, String?)]) throws {
+                     results: inout [(String, String?)]) throws {
+        try pictureText(batch, items: texts.map { PictureTextItem(text: $0, tags: [], generation: nil) },
+                        current: current, results: &results)
+    }
+
+    func pictureText(_ batch: [FileRecord], items: [PictureTextItem], current: [Bool],
+                     results: inout [(String, String?)]) throws {
         try store.db.transaction {
             // A file moved or deleted while its words were being read: nothing is written for it (a segment for a row
             // that's gone breaks the foreign key, and the whole batch's transaction with it), and its "skipped" result
             // from `commit` stands.
             for (slot, file) in batch.enumerated() where current[slot] {
-                let text = texts[slot]
-                guard !text.isEmpty else {
+                let item = items[slot]
+                var info: [String: String] = [:]
+                try storeMetadata(file, tags: item.tags, generation: item.generation, info: &info)
+                if !item.text.isEmpty {
+                    try store.addSegment(file: file.id, kind: .ocr, modality: .text, excerpt: excerpt(item.text),
+                                         text: item.text)
+                    info["ocr_chars"] = "\(item.text.count)"
+                }
+                if item.text.isEmpty && item.tags.isEmpty && item.generation == nil {
                     try store.finish(file.id, state: "skipped", detail: "no text on it")
                     results[slot] = ("skipped", "no text on it")
-                    continue
+                } else {
+                    try store.finish(file.id, state: "done", info: info)
+                    results[slot] = ("done", item.text.isEmpty ? nil : "ocr \(item.text.count) chars")
                 }
-                try store.addSegment(file: file.id, kind: .ocr, modality: .text, excerpt: excerpt(text), text: text)
-                try store.finish(file.id, state: "done", info: ["ocr_chars": "\(text.count)"])
-                results[slot] = ("done", "ocr \(text.count) chars")
             }
         }
     }
@@ -834,6 +874,7 @@ public final class Indexer {
                 var info = ["width": "\(item.image.width)", "height": "\(item.image.height)"]
                 if let taken = item.image.taken { info["taken"] = taken }
                 if !item.ocr.isEmpty { info["ocr_chars"] = "\(item.ocr.count)" }
+                try storeMetadata(file, tags: item.image.tags, generation: item.image.generation, info: &info)
                 try store.finish(file.id, state: "done", info: info)
                 results[item.slot] = ("done", item.ocr.isEmpty ? nil : "ocr \(item.ocr.count) chars")
             }

@@ -62,6 +62,9 @@ let painted = null;
 
 const state = {
   query: "",
+  tag: null,            // the exact tag filter a chip or the side pane set; an empty query may still have this
+  sideToken: 0,         // the side pane's tag request, so a late answer for another file is dropped
+  tagCounts: null,      // the autocomplete list, fetched once and after a tag change
   filter: "images",     // the window opens on Images (this fork's home ground); null is All files
   text: "",             // what was searched (without "code:")
   ranked: [],           // the strong results, best first
@@ -151,8 +154,9 @@ function run(immediate = false) {
   const typed = state.query.trim();
   const code = isCode();
   const text = /^code:/i.test(typed) ? typed.slice(5).trim() : typed;
+  const tag = state.tag;
   state.codePhase = null;
-  if (!typed || (code && (!state.info.hasCode || !text))) {
+  if ((!typed && !tag) || (code && (!state.info.hasCode || !text))) {
     Object.assign(state, { ranked: [], weaker: [], counts: {}, hasResults: false, selection: null, like: null,
                            total: 0, strongTotal: 0, nextOffset: 0, matchesGeneration: null,
                            tiered: false, tierCutoffs: null, hidden: [], hiddenTotal: 0, hiddenOffset: 0,
@@ -165,7 +169,7 @@ function run(immediate = false) {
   }
   // A stale page from an earlier query must never be asked for: reset the paging while the old results stay on screen.
   Object.assign(state, { total: 0, strongTotal: 0, nextOffset: 0, matchesGeneration: null });
-  ask({ op: "embed_ahead", q: text, code }).catch(() => {});
+  if (text) ask({ op: "embed_ahead", q: text, code }).catch(() => {});
   // Results of an earlier query stay until these are in; with none to show, a spinner.
   renderBar();
   renderPagination();
@@ -175,7 +179,7 @@ function run(immediate = false) {
     // An encoder that idled out reloads on the first meaning search (1–5 s, measured): say so instead of showing
     // nothing. Every filter now embeds the query: the chips' numbers come from the ordinary ranking, OCR's page alone
     // stays a words search (the engine keeps its section words-only).
-    const usesMeaning = !state.like;
+    const usesMeaning = Boolean(text) && !state.like;
     const preparing = usesMeaning ? setTimeout(() => setNote("Preparing the model…"), 600) : null;
     try {
       const filtered = Boolean(filter) && !code;
@@ -188,7 +192,8 @@ function run(immediate = false) {
       // is words-only (the engine's rule for that section), but the query is still embedded, because the other chips'
       // numbers come from the ordinary ranking.
       const readyAt = state.ready;
-      const all = await ask({ op: "search", q: text, code, meaning: !state.like,
+      const all = await ask({ op: "search", q: text, code, meaning: Boolean(text) && !state.like,
+                              ...(tag ? { tag } : {}),
                               limit: LIMIT, tier_cutoffs: [base.visible, base.weak],
                               ...(filter?.kinds ? { kinds: filter.kinds } : {}),
                               ...(filter?.section ? { section: filter.section } : {}),
@@ -205,12 +210,12 @@ function run(immediate = false) {
       const counts = countsOfReply(all, all.hits.slice(0, all.strong));
       // A rerun of the same query (the index moved under the list) keeps the person on the file they were on; a
       // new query starts at the top.
-      const sameQuery = text === state.text;
+      const sameQuery = text === state.text && tag === state.tag;
       const previous = state.selection;
       const visible = [], weak = [];
       for (const hit of shown.hits) (tierOf(hit, layered ? cutoffs : null) === "visible" ? visible : weak).push(hit);
       const layers = layered && tiers != null;
-      Object.assign(state, { counts, text, meaning: shown.meaning, warming: shown.warming === true,
+      Object.assign(state, { counts, text, tag, meaning: shown.meaning, warming: shown.warming === true,
                              hasResults: true,
                              // A kind filter asks for every result of that kind, so its weaker tail starts open. The
                              // All view keeps the fold: there the weak results are noise around unrelated kinds.
@@ -292,7 +297,7 @@ function remainingStrong() {
 /// The footer's page control: shown only while there is something to fetch, and never says "300 more" when fewer
 /// than 300 remain. `weaker` results are fetched only after the strong ones, by the button or by unfolding them.
 function renderPagination() {
-  const active = state.hasResults && state.query.trim() && !state.error;
+  const active = state.hasResults && (state.query.trim() || state.tag) && !state.error;
   const remaining = active ? remainingResults() : 0;
   const strongRemaining = active ? remainingStrong() : 0;
   const total = state.total;
@@ -326,7 +331,7 @@ function renderPagination() {
 /// Asks for the next page. A scroll near the end asks only while strong results remain; the button also opens the
 /// weaker tail, so a click never loads rows the user cannot see.
 function loadMore(auto = false) {
-  if (state.loadingMore || !state.hasResults || !state.query.trim()) return;
+  if (state.loadingMore || !state.hasResults || (!state.query.trim() && !state.tag)) return;
   const strongRemaining = remainingStrong();
   const remaining = remainingResults();
   if (remaining <= 0) return;
@@ -345,6 +350,7 @@ function loadMore(auto = false) {
   // The same mode the first page was ranked in: if the encoder wasn't ready then, later pages must not suddenly
   // switch to meaning and mix two different rankings.
   ask({ op: "search", q: text, code, meaning: state.meaning, limit, offset,
+        ...(state.tag ? { tag: state.tag } : {}),
         ...(state.like && !code ? { like: state.like } : {}),
         ...(filter?.kinds ? { kinds: filter.kinds } : {}),
         ...(filter?.section ? { section: filter.section } : {}),
@@ -522,7 +528,7 @@ function updateWeakerToggle() {
 
 /// The scroll listener: only strong pages load by themselves; the weaker tail waits for its fold or the button.
 function maybeLoadMore() {
-  if (!state.hasResults || state.loadingMore || !state.query.trim()) return;
+  if (!state.hasResults || state.loadingMore || (!state.query.trim() && !state.tag)) return;
   if ($content.scrollTop + $content.clientHeight < $content.scrollHeight - MORE_MARGIN) return;
   if (remainingStrong() > 0) loadMore(true);
 }
@@ -554,6 +560,23 @@ function setFilter(key) {
     $query.value = state.query.trim().slice(5).trim();
     state.query = $query.value;
   }
+  run(true);
+}
+
+/// A tag chip in the side pane: an exact filter over the whole index, with no query of its own. The field is cleared
+/// because a tag is not a meaning search, and the user can type words after it to narrow further.
+function setTag(name) {
+  state.tag = name;
+  state.query = "";
+  state.like = null;
+  state.filter = null;   // the tag is the filter: show every kind that carries it
+  $query.value = "";
+  run(true);
+}
+
+function clearTag() {
+  if (!state.tag) return;
+  state.tag = null;
   run(true);
 }
 
@@ -856,6 +879,13 @@ function renderBar() {
     $kinds.append(chip("Code", "code", code ? state.counts.code : null, code,
                        () => setFilter(state.filter === "code" ? null : "code"), FILTERS.length + 2));
   }
+  if (state.tag) {
+    const tag = element("button", "chip tag-chip selected", `Tag: ${state.tag}  ×`);
+    tag.title = "Remove the tag filter";
+    tag.setAttribute("aria-pressed", "true");
+    tag.onclick = clearTag;
+    $kinds.append(tag);
+  }
   $("toggle-view").hidden = code;
   updateViewButton();
 }
@@ -865,7 +895,7 @@ function chip(title, icon, count, selected, action, number) {
   const button = element("button", "chip" + (selected ? " selected" : ""));
   if (icon) button.insertAdjacentHTML("beforeend", ICONS[icon]);
   button.append(title);
-  if (count != null && state.query.trim()) button.append(element("span", "number", count.toLocaleString()));
+  if (count != null && (state.query.trim() || state.tag)) button.append(element("span", "number", count.toLocaleString()));
   button.title = `${title} (${MOD}${number})`;
   button.setAttribute("aria-pressed", String(selected));
   button.onclick = action;
@@ -916,7 +946,7 @@ function renderContent() {
   $content.replaceChildren();
   $content.scrollTop = 0;
   if (!state.info.folders.length) $content.append(chooseFolders());
-  else if (!state.query.trim()) $content.append(home());
+  else if (!state.query.trim() && !state.tag) $content.append(home());
   else if (state.codePhase) $content.append(codeHintOrOff());
   else if (!state.hasResults) $content.append(spinnerWithNote());
   // Words found nothing while the model loads: "Nothing found" would be a lie, and the answer is on its way.
@@ -1745,7 +1775,7 @@ const TC_MIN = 2;
 /// the order the window shows them. The panel holds the real files, so operations there are the usual ones and the
 /// watcher takes the changes.
 async function toTotalCommander(every) {
-  if (!state.tc || !state.query.trim()) return;
+  if (!state.tc || (!state.query.trim() && !state.tag)) return;
   let paths;
   if (!every) {
     const chosen = selectedHits();
@@ -1755,7 +1785,7 @@ async function toTotalCommander(every) {
     const filter = pageFilter();
     try {
       const reply = await ask({ op: "search", q: state.text, code: isCode(),
-                                meaning: state.meaning,
+                                meaning: state.meaning, ...(state.tag ? { tag: state.tag } : {}),
                                 limit: 20000,
                                 ...(state.like && !isCode() ? { like: state.like } : {}),
                                 ...(filter?.kinds ? { kinds: filter.kinds } : {}),
@@ -1845,7 +1875,7 @@ function renderBatch() {
   $batchToggle.textContent = any ? "Deselect All" : "Select All";
   $batchToggle.title = any ? "Deselect All (Ctrl+Shift+A)" : "Select All (Ctrl+A)";
   $batchToggle.setAttribute("aria-keyshortcuts", any ? "Control+Shift+A" : "Control+A");
-  for (const id of ["batch-paths", "batch-copy", "batch-move", "batch-delete"]) {
+  for (const id of ["batch-paths", "batch-tag", "batch-copy", "batch-move", "batch-delete"]) {
     $(id).hidden = !items.length;
     $(id).disabled = !chosen.length;
   }
@@ -2440,7 +2470,9 @@ function nothingFound() {
   icon.innerHTML = isCode() ? ICONS.code : SEARCH_ICON;
   // The window opens on Images: when that filter has nothing but other views do, say where the results went.
   const elsewhere = FILTERS.filter((f) => f.key !== state.filter && (state.counts[f.key] || 0) > 0);
-  const parts = [icon, element("h3", "", `No good matches for “${state.query.trim()}”`),
+  const parts = [icon, element("h3", "", state.tag
+    ? `No files with the tag “${state.tag}”`
+    : `No good matches for “${state.query.trim()}”`),
                  element("p", "", isCode() ? "Try saying what the code does, or a name that's in it."
                    : "Try describing what's in it: what you'd see or hear, or words you remember.")];
   if (!isCode() && elsewhere.length) {
@@ -2484,13 +2516,13 @@ let playing = null;   // the audio of the selected result, while it plays
 
 function renderSide() {
   stopPlaying();
-  const shown = state.hasResults && !state.codePhase && state.query.trim();
+  const shown = state.hasResults && !state.codePhase && (state.query.trim() || state.tag);
   const hit = shown ? selectedHit() : null;
   $side.hidden = !state.showsPreview || !hit;
   $splitter.hidden = $side.hidden;
   $side.replaceChildren();
   if (!hit) return;
-  $side.append(previewPicture(hit), facts(hit));
+  $side.append(previewPicture(hit), facts(hit), tagsBlock(hit));
   // The words OCR read on the picture (or the scanned page), under the facts: open in the OCR filter, behind a
   // one-line "show" everywhere else. Nothing for a file whose folder didn't ask for them.
   const words = ocrBlock(hit, state.filter === "ocr");
@@ -3024,7 +3056,7 @@ function bigKey(event) {
 }
 
 function renderBig() {
-  const hit = bigOverride ?? (state.hasResults && state.query.trim() ? selectedHit() : null);
+  const hit = bigOverride ?? (state.hasResults && (state.query.trim() || state.tag) ? selectedHit() : null);
   if (!hit) return closeBig();
   // The index catching up, a watcher redraw or a click on the same result must not rebuild the sheet under the hands
   // of someone with unsaved changes or a crop box open.
@@ -4472,11 +4504,11 @@ function renderStatus() {
       + `cy="6" r="4.6" stroke-dasharray="${(length * Math.max(0.02, app.progress)).toFixed(2)} ${length.toFixed(2)}"/></svg>`;
   }
   let count = "";
-  const chosen = isWindows && state.hasResults && state.query.trim() ? selectedHits() : [];
+  const chosen = isWindows && state.hasResults && (state.query.trim() || state.tag) ? selectedHits() : [];
   if (state.error) count = `DigUp Plus's helper: ${state.error}`;
   else if (state.note) count = state.note;
   else if (chosen.length) count = `${chosen.length.toLocaleString()} selected · ${bytes(selectedSize(chosen))}`;
-  else if (state.hasResults && state.query.trim()) {
+  else if (state.hasResults && (state.query.trim() || state.tag)) {
     const strong = state.ranked.length, weaker = state.weaker.length;
     const remaining = remainingResults();
     if (state.total > strong + weaker && remaining > 0) {
@@ -4587,6 +4619,7 @@ $("batch-paths").onclick = () => copyPaths();
 $("batch-copy").onclick = () => moveOrCopy("copy");
 $("batch-move").onclick = () => moveOrCopy("move");
 $("batch-delete").onclick = () => confirmDelete();
+$("batch-tag").onclick = () => tagSelected();
 $("batch-tc").onclick = () => toTotalCommander(false);
 $("batch-tc-all").onclick = () => toTotalCommander(true);
 
@@ -4719,7 +4752,7 @@ document.addEventListener("keydown", (event) => {
         // A selection in the pane (the recognized text of a picture) is what Ctrl+C copies; the file copies only when
         // nothing is selected.
         if (window.getSelection()?.toString()) return;
-        copyResult(event, state.hasResults && state.query.trim() ? selectedHit() : null, state.navigated);
+        copyResult(event, state.hasResults && (state.query.trim() || state.tag) ? selectedHit() : null, state.navigated);
         return;
       case "f":
       case "l":
@@ -4757,7 +4790,7 @@ document.addEventListener("keydown", (event) => {
     case " ":
       // After the arrows, a click, or Tab into the results: the big preview. In the field: a space.
       if (!plain || document.activeElement === $query || !(state.navigated || !$big.hidden || onResult())
-          || !state.hasResults || !state.query.trim() || !selectedHit()) return;
+          || !state.hasResults || (!state.query.trim() && !state.tag) || !selectedHit()) return;
       event.preventDefault();
       toggleBig();
       return;
@@ -4773,7 +4806,7 @@ document.addEventListener("keydown", (event) => {
         return;
       }
       if (event.ctrlKey || event.altKey || event.metaKey) return;
-      const hit = state.hasResults && state.query.trim() ? selectedHit() : null;
+      const hit = state.hasResults && (state.query.trim() || state.tag) ? selectedHit() : null;
       const group = hit ? groupOf(hit.path) : null;
       if (!group) return;
       event.preventDefault();
@@ -4803,7 +4836,7 @@ document.addEventListener("keydown", (event) => {
     case "Insert": {
       // Add the one under the cursor to what's chosen (or take it away) and move on.
       const wasTyping = document.activeElement === $query;
-      const hit = state.hasResults && state.query.trim() ? selectedHit() : null;
+      const hit = state.hasResults && (state.query.trim() || state.tag) ? selectedHit() : null;
       if (!hit || !isWindows || !MEDIA.has(hit.kind)) return;
       event.preventDefault();
       toggleSelected(hit.path);
@@ -4851,7 +4884,7 @@ document.addEventListener("keydown", (event) => {
       return;
     }
     case "Enter": {
-      const hit = state.hasResults && state.query.trim() ? selectedHit() : null;
+      const hit = state.hasResults && (state.query.trim() || state.tag) ? selectedHit() : null;
       if (!hit) return;
       if (modifier && !event.altKey && !event.shiftKey) reveal(hit);
       else if (plain) open(hit);
@@ -4997,7 +5030,7 @@ function loadIndexed() {
         for (const [kind, count] of Object.entries(root.kinds || {})) kinds[kind] = (kinds[kind] || 0) + count;
       }
       state.indexed = kinds;
-      if (!state.query.trim() && state.info.folders.length) {
+      if (!state.query.trim() && !state.tag && state.info.folders.length) {
         $content.querySelector(".about")?.replaceWith(about());
       }
     } catch {
@@ -5088,3 +5121,233 @@ function report() {
 }
 
 start();
+
+// MARK: Tags
+
+/// The tags on the selected file: the exact filters (a click), the person's own (removable), the file's own metadata
+/// (read-only), the prompt's suggestions, and the prompt itself. One request per rendered side pane; a late answer for
+/// another file is dropped by the token.
+function tagsBlock(hit) {
+  const box = element("div", "tags");
+  const head = element("div", "tags-head");
+  head.append(element("span", "tags-title", "Tags"));
+  const manage = element("button", "link", "Manage");
+  manage.title = "Rename or delete tags";
+  manage.onclick = () => tagManager();
+  head.append(manage);
+  const list = element("div", "tag-list", "Loading…");
+  const row = element("div", "tag-add-row");
+  const input = element("input", "tag-input");
+  input.placeholder = "Add a tag";
+  input.setAttribute("list", "tag-suggestions");
+  input.setAttribute("aria-label", "Add a tag");
+  const add = element("button", "tag-add", "Add");
+  const apply = async () => {
+    const name = input.value.trim();
+    if (!name) return;
+    await addTagTo(hit.path, name);
+    input.value = "";
+  };
+  add.onclick = apply;
+  input.onkeydown = (event) => {
+    if (event.key === "Enter") { event.preventDefault(); apply(); }
+  };
+  row.append(input, add);
+  box.append(head, list, row);
+  ensureTagDatalist();
+  loadTagCounts();
+
+  const token = ++state.sideToken;
+  ask({ op: "tags", path: hit.path }).then((reply) => {
+    if (token !== state.sideToken || state.selection !== hit.path) return;
+    list.replaceChildren();
+    for (const tag of reply.tags || []) {
+      const wrap = element("span", "tag");
+      const chip = element("button", "tag-chip" + (tag.source === "embedded" ? " embedded" : ""), tag.name);
+      chip.title = tag.source === "embedded" ? "From the file's metadata" : "Your tag";
+      chip.onclick = () => setTag(tag.name);
+      wrap.append(chip);
+      if (tag.source === "user") {
+        const remove = element("button", "tag-remove", "Remove");
+        remove.title = "Remove this tag from the file";
+        remove.onclick = () => removeTagFrom(hit.path, tag.name);
+        wrap.append(remove);
+      }
+      list.append(wrap);
+    }
+    if (!(reply.tags || []).length) list.append(element("span", "tag-empty", "No tags yet"));
+    const suggested = (reply.suggested || []).filter((name) => !(reply.tags || []).some((tag) => tag.name === name));
+    if (suggested.length) {
+      const line = element("div", "tag-suggested");
+      line.append(element("span", "tag-suggested-title", "From the prompt"));
+      for (const name of suggested) {
+        const chip = element("button", "tag-chip suggested", "+ " + name);
+        chip.title = "Add this tag";
+        chip.onclick = () => addTagTo(hit.path, name);
+        line.append(chip);
+      }
+      box.append(line);
+    }
+    if (reply.ai && reply.ai.positive) {
+      const details = element("details", "ai-prompt");
+      details.append(element("summary", "", "AI prompt (" + (reply.ai.source || "generated") + ")"));
+      details.append(element("div", "ai-prompt-text", reply.ai.positive));
+      if (reply.ai.negative) details.append(element("div", "ai-prompt-text negative", "Negative: " + reply.ai.negative));
+      if (reply.ai.params) details.append(element("div", "ai-prompt-text params", reply.ai.params));
+      box.append(details);
+    }
+  }).catch(() => { list.replaceChildren(element("span", "tag-empty", "Tags are unavailable")); });
+  return box;
+}
+
+function ensureTagDatalist() {
+  if (document.getElementById("tag-suggestions")) return;
+  const list = element("datalist");
+  list.id = "tag-suggestions";
+  document.body.append(list);
+}
+
+function loadTagCounts(force = false) {
+  if (state.tagCounts && !force) { fillTagDatalist(); return; }
+  ask({ op: "tag_counts" }).then((reply) => {
+    state.tagCounts = reply.tags || [];
+    fillTagDatalist();
+  }).catch(() => {});
+}
+
+function fillTagDatalist() {
+  const list = document.getElementById("tag-suggestions");
+  if (!list || !state.tagCounts) return;
+  list.replaceChildren();
+  for (const tag of state.tagCounts) {
+    const option = element("option");
+    option.value = tag.name;
+    option.label = String(tag.count);
+    list.append(option);
+  }
+}
+
+async function addTagTo(path, name) {
+  try {
+    await invoke("file_operation", { request: { kind: "tags", items: [{ path, add: [name] }] } });
+    state.tagCounts = null;
+    loadTagCounts(true);
+    if (state.tag && state.tag.toLowerCase() === name.toLowerCase()) run(true);
+    else renderSide();
+  } catch (error) {
+    failed(error);
+  }
+}
+
+async function removeTagFrom(path, name) {
+  try {
+    await invoke("file_operation", { request: { kind: "tags", items: [{ path, remove: [name] }] } });
+    state.tagCounts = null;
+    loadTagCounts(true);
+    if (state.tag && state.tag.toLowerCase() === name.toLowerCase()) run(true);
+    else renderSide();
+  } catch (error) {
+    failed(error);
+  }
+}
+
+async function tagSelected() {
+  const chosen = selectedHits();
+  if (!chosen.length) return;
+  const box = element("div", "modal-box");
+  box.append(element("h2", "", "Tag " + countOf(chosen.length, "file")));
+  const input = element("input", "tag-input");
+  input.placeholder = "Tag name";
+  input.setAttribute("list", "tag-suggestions");
+  input.setAttribute("aria-label", "Tag name");
+  ensureTagDatalist();
+  loadTagCounts();
+  box.append(input);
+  const actions = element("div", "modal-actions");
+  const cancel = element("button", "", "Cancel");
+  cancel.onclick = hideModal;
+  const go = element("button", "primary", "Add Tag");
+  go.onclick = async () => {
+    const name = input.value.trim();
+    if (!name) { input.focus(); return; }
+    try {
+      await invoke("file_operation", {
+        request: { kind: "tags", items: chosen.map((hit) => ({ path: hit.path, add: [name] })) },
+      });
+      hideModal();
+      state.tagCounts = null;
+      loadTagCounts(true);
+      if (state.tag) run(true); else renderSide();
+    } catch (error) {
+      failed(error);
+    }
+  };
+  input.onkeydown = (event) => { if (event.key === "Enter") { event.preventDefault(); go.onclick(); } };
+  actions.append(cancel, go);
+  box.append(actions);
+  showModal(box);
+  input.focus();
+}
+
+async function tagManager() {
+  let tags = [];
+  try { tags = (await ask({ op: "tag_counts" })).tags || []; } catch (error) { failed(error); return; }
+  const box = element("div", "modal-box tag-manager");
+  box.append(element("h2", "", "Tags"));
+  const list = element("div", "tag-manager-list");
+  const fill = () => {
+    list.replaceChildren();
+    if (!tags.length) list.append(element("div", "tag-empty", "No tags yet"));
+    for (const tag of tags) {
+      const row = element("div", "tag-manager-row");
+      const name = element("span", "tag-manager-name", tag.name);
+      const count = element("span", "tag-manager-count", String(tag.count));
+      const rename = element("button", "link", "Rename");
+      const remove = element("button", "link danger", "Delete");
+      rename.onclick = () => {
+        const input = element("input", "tag-input");
+        input.value = tag.name;
+        const save = element("button", "tag-add", "Save");
+        const cancel = element("button", "link", "Cancel");
+        const commit = async () => {
+          const to = input.value.trim();
+          if (!to || to === tag.name) { fill(); return; }
+          try {
+            await invoke("file_operation", { request: { kind: "tags", action: "rename", from: tag.name, to } });
+            if (state.tag === tag.name) state.tag = to;
+            state.tagCounts = null;
+            tags = (await ask({ op: "tag_counts" })).tags || [];
+            fill();
+            renderBar();
+            if (state.tag) run(true);
+          } catch (error) { failed(error); }
+        };
+        save.onclick = commit;
+        input.onkeydown = (event) => { if (event.key === "Enter") { event.preventDefault(); commit(); } };
+        cancel.onclick = fill;
+        row.replaceChildren(input, save, cancel);
+        input.focus();
+      };
+      remove.onclick = async () => {
+        if (!window.confirm(`Delete the tag "${tag.name}" from every file?`)) return;
+        try {
+          await invoke("file_operation", { request: { kind: "tags", action: "delete", name: tag.name } });
+          if (state.tag === tag.name) { state.tag = null; run(true); }
+          state.tagCounts = null;
+          tags = (await ask({ op: "tag_counts" })).tags || [];
+          fill();
+          renderBar();
+        } catch (error) { failed(error); }
+      };
+      row.append(name, count, rename, remove);
+      list.append(row);
+    }
+  };
+  fill();
+  const actions = element("div", "modal-actions");
+  const close = element("button", "primary", "Close");
+  close.onclick = hideModal;
+  actions.append(close);
+  box.append(list, actions);
+  showModal(box);
+}

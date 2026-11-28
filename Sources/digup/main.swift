@@ -89,7 +89,7 @@ struct Arguments {
                                       "--linger", "--rest-when-idle", "--shot-tokens", "--code-stretch", "--encoder-idle",
                                       "--to", "--memory-limit", "--time-limit", "--start-limit", "--silence-limit",
                                       "--move-limit", "--tries", "--when-quiet", "--print-config",
-                                      "--from", "--threads"]
+                                      "--from", "--threads", "--tag"]
     static let repeated: Set<String> = ["--exclude", "--exclude-ext", "--code-root", "--code-exclude", "--root-rule",
                                         "--tag-type", "--root"]
 
@@ -440,20 +440,25 @@ func queryVectors(_ queries: [String], store: IndexStore, searcher: Searcher,
 
 func search(_ args: Arguments) throws {
     var query = args.positional.joined(separator: " ")
-    guard !query.isEmpty else { throw CLIError("search for what?") }
+    let tag = args.values["--tag"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty || !(tag ?? "").isEmpty else { throw CLIError("search for what?") }
     let code = CodeQuery.text(of: query)
     if let code { query = code }
-    guard !query.isEmpty else { throw CLIError("search the code for what?") }
+    guard !query.isEmpty || !(tag ?? "").isEmpty else { throw CLIError("search the code for what?") }
     let store = try IndexStore(directory: args.indexFolder, file: code == nil ? IndexStore.mainFile : IndexStore.codeFile)
-    let searcher = try Searcher(store: store)
+    let searcher = try Searcher(store: store, loadVectors: !query.isEmpty)
     let started = Date()
-    let vector = try queryVectors([query], store: store, searcher: searcher,
-                                  prompt: code == nil ? Prompts.query : Prompts.codeQuery)?.first
+    let vector = query.isEmpty ? nil : try queryVectors([query], store: store, searcher: searcher,
+                                                         prompt: code == nil ? Prompts.query : Prompts.codeQuery)?.first
     let encoded = Date()
-    let page = try searcher.page(query, queryVector: vector, kinds: try args.kinds(),
-                                 limit: args.values["-n"].flatMap(Int.init) ?? 10,
-                                 offset: args.values["--offset"].flatMap(Int.init) ?? 0, zGate: args.zGate,
-                                 wordWeight: args.wordWeight)
+    let page = query.isEmpty && tag != nil
+        ? try searcher.tagged(tag!, kinds: try args.kinds(),
+                              limit: args.values["-n"].flatMap(Int.init) ?? 10,
+                              offset: args.values["--offset"].flatMap(Int.init) ?? 0)
+        : try searcher.page(query, queryVector: vector, kinds: try args.kinds(),
+                            limit: args.values["-n"].flatMap(Int.init) ?? 10,
+                            offset: args.values["--offset"].flatMap(Int.init) ?? 0, zGate: args.zGate,
+                            wordWeight: args.wordWeight, tag: tag)
     let hits = page.hits
     let searched = Date()
     if args.flags.contains("--json") {
@@ -475,6 +480,13 @@ func search(_ args: Arguments) throws {
     print(String(format: "(%d vectors · %d matches · query encoder %.2f s incl. start-up · search %.0f ms)",
                  searcher.vectorCount, page.total, encoded.timeIntervalSince(started),
                  searched.timeIntervalSince(encoded) * 1000))
+}
+
+func tags(_ args: Arguments) throws {
+    let store = try args.store()
+    let counts = try store.tagCounts()
+    if counts.isEmpty { print("no tags") }
+    for tag in counts { print("\(String(format: "%6d", tag.count))  \(tag.name)") }
 }
 
 func status(_ args: Arguments) throws {
@@ -838,6 +850,7 @@ do {
     case "estimate": try estimate(args)
     case "index": try index(args)
     case "search": try search(args)
+    case "tags": try tags(args)
     case "mcp": exit(try mcpService(args))
     case "repick": exit(try repick(args))
     case "forget": exit(try forget(args))

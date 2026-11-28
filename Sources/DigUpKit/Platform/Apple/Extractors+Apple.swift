@@ -36,6 +36,7 @@ extension ImageExtractor {
         let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
         return Prepared(path: out.path, width: width, height: height,
                         taken: exif?[kCGImagePropertyExifDateTimeOriginal] as? String,
+                        tags: [], generation: nil,
                         fingerprint: Phash256.of(gray: grayPixels(of: thumbnail, side: Phash256.side) ?? []))
     }
 

@@ -4,7 +4,7 @@
 //
 // v1 is read-only on purpose: no tool writes, moves or deletes, and a path can only be read when the index holds it.
 // The numbers are kensaku's (MIT), which were checked against real agent sessions: a page of 10 results (50 at most),
-// a 100-character snippet, a 1500-token (≈6000-character) budget for a whole answer, and 32–1024 tokens (≈4 characters
+// a 100-character snippet, a 1500-token (в‰€6000-character) budget for a whole answer, and 32вЂ“1024 tokens (в‰€4 characters
 // a token) for a read, always a window and never a whole file.
 
 import Foundation
@@ -78,7 +78,7 @@ public final class MCPServer {
 
     /// The version an agent sees. The helper has no bundle of its own to read it from: keep this in step with
     /// `shell/src-tauri/tauri.conf.json` (a test in `MCPTests` checks the two match).
-    static let version = "0.1.26"
+    static let version = "0.1.27"
 
     /// Said once at `initialize`: read-only, what a path means, and how to keep the first call cheap.
     static let instructions = """
@@ -94,11 +94,12 @@ public final class MCPServer {
         ["name": "search",
          "description": "Search the files DigUp Plus has indexed: names, text, OCR and meaning. Returns ranked files "
              + "with a short snippet, the place that matched (PDF page, seconds into a recording) and a segment_id for "
-             + "read_snippet. Read-only.",
+             + "read_snippet. Pass tag for the files carrying that exact tag. Read-only.",
          "inputSchema": [
             "type": "object",
             "properties": [
-                "query": ["type": "string", "description": "What to look for, in words."],
+                "query": ["type": "string", "description": "What to look for, in words. May be empty with tag."],
+                "tag": ["type": "string", "description": "Only files with this exact tag (case-insensitive)."],
                 "kinds": ["type": "array", "items": ["type": "string",
                           "enum": FileKind.allCases.filter { $0 != .code }.map(\.rawValue)],
                           "description": "Only these kinds: screenshots, pictures, PDFs, documents, recordings, videos."],
@@ -108,7 +109,6 @@ public final class MCPServer {
                             "description": "Search by meaning too (needs the model); false is words only."],
                 "code": ["type": "boolean", "default": false, "description": "Search the code index instead."],
             ],
-            "required": ["query"],
             "additionalProperties": false,
          ]],
         ["name": "read_snippet",
@@ -126,6 +126,9 @@ public final class MCPServer {
             "required": ["path"],
             "additionalProperties": false,
          ]],
+        ["name": "tags",
+         "description": "List the tags in the index with how many files carry each. Read-only.",
+         "inputSchema": ["type": "object", "properties": [:], "additionalProperties": false]],
         ["name": "index_state",
          "description": "What the index holds: files by kind and state, what's still waiting, the model, and how old "
              + "the index is (as_of, seconds since 1970).",
@@ -141,6 +144,7 @@ public final class MCPServer {
             switch name {
             case "search": answer = try search(arguments)
             case "read_snippet": answer = try readSnippet(arguments)
+            case "tags": answer = try tags()
             case "index_state": answer = try indexState()
             default: throw Problem("no tool \(name)", invalidParams: true)
             }
@@ -156,15 +160,20 @@ public final class MCPServer {
 
     /// `search`: a page of the ranking, its snippets within the answer's character budget.
     private func search(_ arguments: [String: Any]) throws -> [String: Any] {
-        var query = try text(arguments["query"], "query").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { throw Problem("query is empty", invalidParams: true) }
+        var query = (arguments["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let tag = (arguments["tag"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty || !(tag ?? "").isEmpty else {
+            throw Problem("query or tag is required", invalidParams: true)
+        }
         var code = arguments["code"] as? Bool ?? false
-        if let words = CodeQuery.text(of: query) {   // the CLI's "code: …" prefix works here too
+        if let words = CodeQuery.text(of: query) {   // the CLI's "code: вЂ¦" prefix works here too
             query = words
             code = true
             guard !query.isEmpty else { throw Problem("search the code for what?", invalidParams: true) }
         }
-        guard let kindsValue = arguments["kinds"] else { return try searchPage(query, kinds: nil, code: code, arguments) }
+        guard let kindsValue = arguments["kinds"] else {
+            return try searchPage(query, kinds: nil, code: code, tag: code ? nil : tag, arguments)
+        }
         guard let names = kindsValue as? [String] else { throw Problem("kinds must be a list of kinds", invalidParams: true) }
         var kinds = Set<FileKind>()
         for name in names {
@@ -174,13 +183,14 @@ public final class MCPServer {
             }
             kinds.insert(kind)
         }
-        return try searchPage(query, kinds: kinds.isEmpty ? nil : kinds, code: code, arguments)
+        return try searchPage(query, kinds: kinds.isEmpty ? nil : kinds, code: code, tag: code ? nil : tag, arguments)
     }
 
-    private func searchPage(_ query: String, kinds: Set<FileKind>?, code: Bool, _ arguments: [String: Any]) throws -> [String: Any] {
+    private func searchPage(_ query: String, kinds: Set<FileKind>?, code: Bool, tag: String?,
+                            _ arguments: [String: Any]) throws -> [String: Any] {
         let limit = try number(arguments["limit"], "limit", in: 1...Self.pageLimit) ?? Self.pageDefault
         let offset = try number(arguments["offset"], "offset", in: 0...Self.maxOffset) ?? 0
-        let meaning = arguments["meaning"] as? Bool ?? true
+        let meaning = (arguments["meaning"] as? Bool ?? true) && !query.isEmpty
         let searcher = try searcher(code: code)
         // Vectors from another model would match everything a little and nothing well: words only, and say why.
         var note: String?
@@ -192,12 +202,15 @@ public final class MCPServer {
                 vector = try vectors(query, code)
             }
         }
-        let page = try searcher.page(query, queryVector: vector, kinds: kinds, limit: limit, offset: offset)
+        let page = query.isEmpty && tag != nil
+            ? try searcher.tagged(tag!, kinds: kinds, limit: limit, offset: offset)
+            : try searcher.page(query, queryVector: vector, kinds: kinds, limit: limit, offset: offset, tag: tag)
         var rows: [[String: Any]] = []
         for hit in page.hits {
             var row: [String: Any] = ["path": hit.path, "kind": hit.kind.rawValue, "segment_id": hit.segmentID,
                                       "score": (hit.score * 1000).rounded() / 1000,
                                       "size": hit.size, "modified": hit.modified]
+            if let tag = hit.tag { row["tag"] = tag }
             if let loc = hit.loc { row["loc"] = loc }
             if let end = hit.locEnd { row["loc_end"] = end }
             if let excerpt = hit.excerpt, !excerpt.isEmpty {
@@ -274,6 +287,13 @@ public final class MCPServer {
     }
 
     /// `index_state`: counts, the model, and when the index last changed.
+    private func tags() throws -> [String: Any] {
+        let searcher = try searcher(code: false)
+        let counts = try searcher.store.tagCounts()
+        return ["tags": counts.map { ["name": $0.name, "count": $0.count] }, "total": counts.count,
+                "roots": roots.isEmpty ? NSNull() : roots]
+    }
+
     private func indexState() throws -> [String: Any] {
         let searcher = try searcher(code: false)
         let counts = try searcher.store.counts()
@@ -378,7 +398,7 @@ public final class MCPServer {
     private func number(_ value: Any?, _ name: String, in range: ClosedRange<Int>) throws -> Int? {
         guard let value else { return nil }
         guard let number = value as? Int, range.contains(number) else {
-            throw Problem("\(name) must be an integer in \(range.lowerBound)…\(range.upperBound)", invalidParams: true)
+            throw Problem("\(name) must be an integer in \(range.lowerBound)вЂ¦\(range.upperBound)", invalidParams: true)
         }
         return number
     }
