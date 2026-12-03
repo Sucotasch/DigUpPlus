@@ -170,7 +170,7 @@ extension FaceStore {
         let labelled = try Set(labels(where: "face_id IS NOT NULL").compactMap(\.faceID))
         let pool = try allFaces().filter { isUsable($0, t) && !labelled.contains($0.id) }
         let raw = try FaceClustering.cluster(pool.map { ClusterInput(id: $0.id, path: $0.path, embedding: $0.embedding) },
-                                             threshold: t.clustering, neighbours: t.neighbours, rounds: t.rounds, seed: t.seed, shouldStop: shouldStop)
+                                             threshold: t.clustering, margin: t.clusteringMargin, shouldStop: shouldStop)
         var fresh: [(faces: [FaceRecord], photos: Int)] = []
         for indices in raw {
             // Two faces of one photo are two people: when a group still holds both, the less confident goes back to the pool.
@@ -218,16 +218,28 @@ extension FaceStore {
             }
             try setMeta("next_group_id", String(nextID))
             try setMeta("group_run", String(run + 1))
+            try setMeta("cluster_recipe", FaceClustering.recipe)
         }
         return groups
+    }
+
+    /// Takes a face out of one group without hiding it: the face stays in the pool as a single, and the next grouping
+    /// may place it with the faces it really belongs to. This is the × on a group — "not one of these" — not "ignore"
+    /// (which is kept for a face that is not a person at all). The group is a cache, so a write here is safe.
+    public func exclude(face id: Int64, from group: Int64) throws {
+        try db.run("DELETE FROM grp_face WHERE group_id = ? AND face_id = ?", [.int(group), .int(id)])
     }
 
     public func groups() throws -> [Group] {
         var byGroup: [Int64: [Int64]] = [:]
         try db.query("SELECT group_id, face_id FROM grp_face ORDER BY group_id, face_id") { byGroup[$0.int(0), default: []].append($0.int(1)) }
-        return try byGroup.keys.sorted().map { id in
-            let faces = try faceRecords(ids: byGroup[id]!)
-            return Group(id: id, faceIDs: byGroup[id]!, photos: Set(faces.map(\.photo)).count)
+        // An ignored face is out of its group at once, not at the next regrouping: this cache is what the window reads,
+        // and a face the person left out must not come back when the window redraws.
+        let ignored = try Set(labels(where: "source = 'ignored'").compactMap(\.faceID))
+        return try byGroup.keys.sorted().compactMap { id in
+            let faces = try faceRecords(ids: byGroup[id]!.filter { !ignored.contains($0) })
+            guard !faces.isEmpty else { return nil }
+            return Group(id: id, faceIDs: faces.map(\.id), photos: Set(faces.map(\.photo)).count)
         }
     }
 }

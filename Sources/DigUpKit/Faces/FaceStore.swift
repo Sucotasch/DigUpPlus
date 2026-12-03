@@ -26,6 +26,19 @@ public final class FaceStore {
         self.role = role
         db = try Database(path: directory.appendingPathComponent(Self.file).path)
         try migrate()
+        try dropGroupsFromAnotherRecipe()
+    }
+
+    /// A grouping recipe change (2026-12-04: centroid instead of Chinese Whispers) leaves groups nobody should name.
+    /// They go, and so do stored thresholds that lack the new margin, so the next regroup uses today's defaults. No
+    /// UI has ever changed one of these values, so nothing a person chose is lost.
+    private func dropGroupsFromAnotherRecipe() throws {
+        guard role == .index, try meta("cluster_recipe") != FaceClustering.recipe else { return }
+        try db.transaction {
+            try db.run("DELETE FROM grp_face")
+            try db.run("DELETE FROM grp")
+            try db.run("DELETE FROM meta WHERE key = 'thresholds'")
+        }
     }
 
     func requireOwner(_ owner: Role, _ what: String) throws {

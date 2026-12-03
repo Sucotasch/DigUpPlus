@@ -36,7 +36,9 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
         let id = try int("group")
         guard let group = try store.groups().first(where: { $0.id == id }) else { throw CLIError("there is no group \(id)") }
         let limit = request["limit"] as? Int ?? 80
-        return ["faces": try store.crops(ids: Array(group.faceIDs.prefix(limit))).map(cropJSON), "total": group.faceIDs.count]
+        let offset = max(0, request["offset"] as? Int ?? 0)
+        return ["faces": try store.crops(ids: Array(group.faceIDs.dropFirst(offset).prefix(limit))).map(cropJSON),
+                "total": group.faceIDs.count]
     case "faces_people":
         return ["people": try store.summaries().map { person in
             var row: [String: Any] = ["id": person.id, "name": person.name, "aliases": person.aliases,
@@ -45,6 +47,10 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
             if let face = try store.sampleFaces(ofPerson: person.id, limit: 1).first { row["sample"] = cropJSON(face) }
             return row
         }]
+    case "faces_group_exclude":
+        // The × on a group: the face leaves this guess and stays available (Singles, and another group next time).
+        try store.exclude(face: try int("face"), from: try int("group"))
+        return ["ok": true]
     case "faces_ungrouped":
         return ["faces": try store.ungroupedFaces(limit: request["limit"] as? Int ?? 40).map(cropJSON)]
     case "faces_suggestions":

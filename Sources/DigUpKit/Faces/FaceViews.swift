@@ -75,8 +75,11 @@ extension FaceStore {
     public func unnamedGroups(sample: Int) throws -> [(group: Group, samples: [FaceCrop])] {
         // Only a confirmation takes a group off "To name": a matcher suggestion must not hide the rest of it.
         let named = try confirmedFaceIDs()
+        let t = try thresholds()
         var out: [(Group, [FaceCrop])] = []
-        for group in try groups() where !group.faceIDs.contains(where: named.contains) {
+        // `groups()` already left out ignored faces; a group that fell under the size a group needs goes with them.
+        for group in try groups() where group.faceIDs.count >= t.groupFaces && group.photos >= t.groupPhotos
+            && !group.faceIDs.contains(where: named.contains) {
             let faces = try crops(ids: group.faceIDs).sorted { (min($0.box.w, $0.box.h) * $0.confidence) > (min($1.box.w, $1.box.h) * $1.confidence) }
             // Samples from different photos first, so the picture shows the variety and not one burst.
             var seen = Set<String>(), picked: [FaceCrop] = []

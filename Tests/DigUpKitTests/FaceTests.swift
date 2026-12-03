@@ -287,6 +287,34 @@ import Testing
         #expect(try search.label(forFace: a[5]) == nil)       // the rejected face stays out of the person
     }
 
+    @Test func aFaceTakenOutOfAGroupStaysInThePool() throws {
+        let index = try index()
+        let faces = try photos(index, of: 1, count: 5)
+        let group = try index.recluster()[0]
+        try index.exclude(face: faces[0], from: group.id)
+        #expect(try index.groups().first?.faceIDs.contains(faces[0]) == false)
+        // Not ignored: the face is offered as a single, and a later grouping may place it elsewhere.
+        #expect(try index.label(forFace: faces[0]) == nil)
+        #expect(try index.ungroupedFaces(limit: 20).map(\.id).contains(faces[0]))
+    }
+
+    @Test func anIgnoredFaceLeavesItsGroupBeforeTheNextRegroup() throws {
+        let index = try index(), search = try search()
+        let faces = try photos(index, of: 1, count: 5)
+        let groups = try index.recluster()
+        #expect(groups.count == 1)
+        try search.ignore(faces: [faces[0]])
+        let after = try index.groups()
+        #expect(after.first?.faceIDs.contains(faces[0]) == false)
+        #expect(after.first?.faceIDs.count == 4)
+        // Three left is still a group; two is not, and it stops being offered even before the next regrouping.
+        try search.ignore(faces: [faces[1], faces[2]])
+        #expect(try index.unnamedGroups(sample: 6).isEmpty)
+        try search.ignore(faces: [faces[3]])
+        #expect(try index.groups().first?.faceIDs == [faces[4]])
+        #expect(try index.unnamedGroups(sample: 6).isEmpty)
+    }
+
     @Test func dissolveReturnsFacesToThePoolAndIgnoreKeepsThemOut() throws {
         let index = try index(), search = try search()
         let a = try photos(index, of: 1, count: 4), b = try photos(index, of: 2, count: 4)
@@ -368,16 +396,32 @@ import Testing
     @Test func clusteringIsRepeatableAndSeparatesPeople() throws {
         var inputs: [ClusterInput] = []
         for who in 0..<3 { for i in 0..<10 { inputs.append(ClusterInput(id: Int64(who * 10 + i), path: "/\(who)-\(i)", embedding: vector(who, noise: Float(i) * 0.02))) } }
-        let a = try FaceClustering.cluster(inputs, threshold: 0.45, neighbours: 80, rounds: 20, seed: 7)
-        let b = try FaceClustering.cluster(inputs, threshold: 0.45, neighbours: 80, rounds: 20, seed: 7)
+        let a = try FaceClustering.cluster(inputs, threshold: 0.55, margin: 0.05)
+        let b = try FaceClustering.cluster(inputs, threshold: 0.55, margin: 0.05)
         #expect(a == b)
         #expect(a.count == 3)
         #expect(a.allSatisfy { $0.count == 10 })
     }
 
+    @Test func aChainOfLookalikesDoesNotBecomeOneGroup() throws {
+        // a~b and b~c are above the threshold while a~c is not: linking neighbours would put all three together, and
+        // that is how 1,762 strangers became one group on the real library. A mean cannot grow that way.
+        func unit(_ x: Double, _ y: Double) -> [Float] {
+            let length = (x * x + y * y).squareRoot()
+            return [Float(x / length), Float(y / length)]
+        }
+        let inputs = [
+            ClusterInput(id: 1, path: "/a", embedding: unit(1, 0)),
+            ClusterInput(id: 2, path: "/b", embedding: unit(cos(.pi / 6), sin(.pi / 6))),
+            ClusterInput(id: 3, path: "/c", embedding: unit(cos(.pi / 3), sin(.pi / 3))),
+        ]
+        let groups = try FaceClustering.cluster(inputs, threshold: 0.72, margin: 0.01)
+        #expect(groups.map(\.count) == [2, 1])
+    }
+
     @Test func twoFacesOfOnePhotoAreNeverLinked() throws {
         let inputs = [ClusterInput(id: 1, path: "/same", embedding: vector(1)), ClusterInput(id: 2, path: "/same", embedding: vector(1))]
-        #expect(try FaceClustering.cluster(inputs, threshold: 0.1, neighbours: 5, rounds: 5, seed: 1).count == 2)
+        #expect(try FaceClustering.cluster(inputs, threshold: 0.1, margin: 0).count == 2)
     }
 
     @Test func aCancelledRunChangesNothing() throws {

@@ -117,10 +117,10 @@ public struct FaceThresholds: Codable, Equatable, Sendable {
     public var matching = 0.363
     public var margin = 0.05
     /// Clustering unnamed faces is stricter than matching, and a separate setting.
-    public var clustering = 0.45
-    public var neighbours = 80
-    public var rounds = 20
-    public var seed: UInt64 = 20261117
+    public var clustering = 0.55
+    /// How much closer the best group's centroid must be than the runner-up before a face joins it: a face between
+    /// two people starts a group of its own instead of blurring both.
+    public var clusteringMargin = 0.05
     /// A group is offered only with this many faces from this many different photos (by content key).
     public var groupFaces = 3
     public var groupPhotos = 2

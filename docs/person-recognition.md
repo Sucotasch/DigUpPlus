@@ -268,6 +268,13 @@ Problems an earlier draft had, and the design that fixes them:
     least 2 different photos, **counted by content key, not by path**: three copies of one photo in a backup folder are one photo); smaller groups stay unnamed faces.
   - **Build the neighbour lists efficiently.** Lap re-sorts a candidate list on every insertion. Use a bounded heap, and blocks for cache use.
   The aim is pure groups that the person merges, not one giant group they must split.
+  **Changed 2026-12-04, measured on the real 6,418-face library:** Chinese Whispers over the 0.45 graph did exactly what this
+  paragraph feared — one group of 1,762 faces (median pairwise cosine 0.21: a chain, not a family), two more of 838 and 453,
+  and only 27 single faces. It is replaced by **centroid assignment with a margin**: each face joins the nearest group only when
+  its centroid scores at least 0.55 and beats the runner-up by 0.05, else it starts a group; a group never takes two faces of
+  one photo. On the same vectors that gives 148 groups (the largest 28 faces), 0.55 as the threshold and 0.05 the margin, in
+  15.4 s from a debug build. A mean cannot chain: the recipe is stored as `cluster_recipe` in `meta`, and a change drops the old
+  groups once. The k-nearest-neighbour graph, bounded heap and rounds are gone.
 - **The tablet's threshold (0.363) is for matching a camera probe to enrolled faces.** It is a starting value for matching here and not
   for clustering.
 
