@@ -529,15 +529,41 @@ public final class IndexStore {
         return out
     }
 
+    /// The key a typed tag stands for: its exact key, or the only tag ending in `/name` (so `tag:Helena` finds
+    /// `People/Helena`). An exact key always wins; two people with the same short name resolve to neither.
+    private func resolvedTagKey(_ name: String) throws -> String? {
+        guard let (_, key) = Self.tagName(name) else { return nil }
+        var exact = false
+        var suffix: [String] = []
+        try db.query("SELECT key FROM tags") {
+            let candidate = $0.text(0) ?? ""
+            if candidate == key { exact = true }
+            else if candidate.hasSuffix("/" + key) { suffix.append(candidate) }
+        }
+        if exact { return key }
+        return suffix.count == 1 ? suffix[0] : nil
+    }
+
     /// The files carrying a tag, newest first: the tag-only list and the engine's tag filter both start here.
     public func taggedIDs(_ name: String) throws -> [Int64] {
-        guard let (_, key) = Self.tagName(name) else { return [] }
+        guard let key = try resolvedTagKey(name) else { return [] }
         var out: [Int64] = []
         try db.query("""
             SELECT f.id FROM files f JOIN file_tags ft ON ft.file = f.id JOIN tags t ON t.id = ft.tag
             WHERE t.key = ? ORDER BY f.mtime DESC, f.path
             """, [.text(key)]) { out.append($0.int(0)) }
         return out
+    }
+
+    /// The files carrying every one of these tags, in the first tag's order (several `tag:` words are AND).
+    public func taggedIDs(_ names: [String]) throws -> [Int64] {
+        guard let first = names.first else { return [] }
+        var ids = try taggedIDs(first)
+        for name in names.dropFirst() {
+            let other = Set(try taggedIDs(name))
+            ids = ids.filter { other.contains($0) }
+        }
+        return ids
     }
 
     /// Adds tags to a file. A user tag over an embedded one takes it over (`source` becomes `user`), so the person can
@@ -560,16 +586,41 @@ public final class IndexStore {
         }
     }
 
-    /// Removes the person's own tags; embedded tags are read-only in this version.
-    public func removeTags(_ names: [String], fromFile id: Int64) throws {
+    /// Removes one source's tags from a file: a person's own by default, or a face's `face:<id>` rows.
+    public func removeTags(_ names: [String], fromFile id: Int64, source: String = "user") throws {
         try db.transaction {
             for raw in names {
-                guard let (_, key) = Self.tagName(raw) else { continue }
+                guard let key = try resolvedTagKey(raw) else { continue }
                 try db.run("""
-                    DELETE FROM file_tags WHERE file = ? AND source = 'user'
+                    DELETE FROM file_tags WHERE file = ? AND source = ?
                     AND tag = (SELECT id FROM tags WHERE key = ?)
-                    """, [.int(id), .text(key)])
+                    """, [.int(id), .text(source), .text(key)])
             }
+        }
+    }
+
+    /// Makes `tag` the face-derived tag of `person`: the rows with this person's source are replaced by these files,
+    /// and a tag left with no files at all goes. A manual `user` row on the same file/tag is never touched.
+    public func setFaceTags(person: Int64, tag: String, files: [Int64]) throws {
+        let source = "face:\(person)"
+        try db.transaction {
+            try db.run("DELETE FROM file_tags WHERE source = ?", [.text(source)])
+            if !files.isEmpty, let (name, key) = Self.tagName(tag) {
+                let tagID = try tagID(name: name, key: key)
+                for file in files {
+                    try db.run("INSERT OR IGNORE INTO file_tags(file, tag, source) VALUES(?, ?, ?)",
+                               [.int(file), .int(tagID), .text(source)])
+                }
+            }
+            try db.run("DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag FROM file_tags)")
+        }
+    }
+
+    /// Forgets a person's face-derived tags (the person was deleted or dissolved).
+    public func clearFaceTags(person: Int64) throws {
+        try db.transaction {
+            try db.run("DELETE FROM file_tags WHERE source = ?", [.text("face:\(person)")])
+            try db.run("DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag FROM file_tags)")
         }
     }
 

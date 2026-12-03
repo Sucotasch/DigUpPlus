@@ -54,6 +54,21 @@ public enum SearchText {
         String(text.filter { !quoteMarks.contains($0) })
     }
 
+    /// Splits `tag:Name` words out of a query. The tag is one word after the prefix (`People/Helena` for a
+    /// hierarchical tag); several are ANDed. The rest is the text query. A tag name with spaces is not supported
+    /// here: the click-through chip passes it as a field instead.
+    public static func tagConstraint(_ text: String) -> (tags: [String], text: String) {
+        var tags: [String] = [], words: [String] = []
+        for word in text.split(whereSeparator: { $0.isWhitespace }) {
+            if word.count > 4, word.lowercased().hasPrefix("tag:") {
+                tags.append(String(word.dropFirst(4)))
+            } else {
+                words.append(String(word))
+            }
+        }
+        return (tags, words.joined(separator: " "))
+    }
+
     static let quoteMarks: Set<Character> = ["\"", "\u{201C}", "\u{201D}", "\u{201E}", "\u{00AB}", "\u{00BB}", "\u{FF02}"]
 
     /// A phrase's words as keyword search tokenizes them: every word counts, stopwords and single letters included,

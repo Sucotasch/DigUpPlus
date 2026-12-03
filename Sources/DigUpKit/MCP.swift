@@ -160,9 +160,11 @@ public final class MCPServer {
 
     /// `search`: a page of the ranking, its snippets within the answer's character budget.
     private func search(_ arguments: [String: Any]) throws -> [String: Any] {
-        var query = (arguments["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed = SearchText.tagConstraint((arguments["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+        var query = parsed.text
         let tag = (arguments["tag"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty || !(tag ?? "").isEmpty else {
+        let tags = parsed.tags + (tag.map { [$0] } ?? [])
+        guard !query.isEmpty || !tags.isEmpty else {
             throw Problem("query or tag is required", invalidParams: true)
         }
         var code = arguments["code"] as? Bool ?? false
@@ -172,7 +174,7 @@ public final class MCPServer {
             guard !query.isEmpty else { throw Problem("search the code for what?", invalidParams: true) }
         }
         guard let kindsValue = arguments["kinds"] else {
-            return try searchPage(query, kinds: nil, code: code, tag: code ? nil : tag, arguments)
+            return try searchPage(query, kinds: nil, code: code, tag: code ? nil : tag, tags: code ? [] : tags, arguments)
         }
         guard let names = kindsValue as? [String] else { throw Problem("kinds must be a list of kinds", invalidParams: true) }
         var kinds = Set<FileKind>()
@@ -183,10 +185,11 @@ public final class MCPServer {
             }
             kinds.insert(kind)
         }
-        return try searchPage(query, kinds: kinds.isEmpty ? nil : kinds, code: code, tag: code ? nil : tag, arguments)
+        return try searchPage(query, kinds: kinds.isEmpty ? nil : kinds, code: code, tag: code ? nil : tag,
+                              tags: code ? [] : tags, arguments)
     }
 
-    private func searchPage(_ query: String, kinds: Set<FileKind>?, code: Bool, tag: String?,
+    private func searchPage(_ query: String, kinds: Set<FileKind>?, code: Bool, tag: String?, tags: [String],
                             _ arguments: [String: Any]) throws -> [String: Any] {
         let limit = try number(arguments["limit"], "limit", in: 1...Self.pageLimit) ?? Self.pageDefault
         let offset = try number(arguments["offset"], "offset", in: 0...Self.maxOffset) ?? 0
@@ -202,9 +205,10 @@ public final class MCPServer {
                 vector = try vectors(query, code)
             }
         }
-        let page = query.isEmpty && tag != nil
-            ? try searcher.tagged(tag!, kinds: kinds, limit: limit, offset: offset)
-            : try searcher.page(query, queryVector: vector, kinds: kinds, limit: limit, offset: offset, tag: tag)
+        let page = query.isEmpty && !tags.isEmpty
+            ? try searcher.tagged(tags, kinds: kinds, limit: limit, offset: offset)
+            : try searcher.page(query, queryVector: vector, kinds: kinds, limit: limit, offset: offset,
+                                tag: tag, tags: tags)
         var rows: [[String: Any]] = []
         for hit in page.hits {
             var row: [String: Any] = ["path": hit.path, "kind": hit.kind.rawValue, "segment_id": hit.segmentID,

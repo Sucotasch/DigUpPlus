@@ -85,6 +85,8 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
     /// The face store, opened only when `faces.sqlite` exists: a file move must follow the faces, but must not create
     /// the file for someone who never turned faces on.
     private var faceStore: FaceStore?
+    /// People already turned into `People/…` tags once in this process; the first faces question does the rest.
+    private var faceTagsSynced = false
     private var roots: [String], skipped: [String], types: Set<String>, codeRoots: [String], codeSkipped: [String]
     /// How far a meaning match must stand out (`Searcher.zGate`), as Settings → Search has it: a request may still
     /// override it, which is what the window's and the panel's own requests do when they try a looser gate.
@@ -206,7 +208,24 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                 // The People window's questions: reading groups and names, and the user's confirmations.
                 if op.hasPrefix("faces_") {
                     if faceStore == nil { faceStore = try FaceStore(directory: directory, role: .search) }
+                    if !faceTagsSynced {
+                        syncAllPersonTags()
+                        faceTagsSynced = true
+                    }
                     reply = try lock.withLock { try faceOp(op, request, store: faceStore!) }
+                    // A confirmed person is a `People/…` tag; the change is mirrored after the face store accepted it.
+                    switch op {
+                    case "faces_name":
+                        if let person = (reply["person"] as? NSNumber)?.int64Value { syncPersonTag(person) }
+                    case "faces_rename", "faces_not_person":
+                        if let person = (request["person"] as? NSNumber)?.int64Value { syncPersonTag(person) }
+                    case "faces_merge":
+                        if let from = (request["from"] as? NSNumber)?.int64Value { syncPersonTag(from) }
+                        if let into = (request["into"] as? NSNumber)?.int64Value { syncPersonTag(into) }
+                    case "faces_undo":
+                        syncAllPersonTags()
+                    default: break
+                    }
                 } else {
                     reply = try lock.withLock { try handle(op, request) }
                 }
@@ -218,6 +237,19 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
         }
         lock.withLock { stopEncoder() }
         return 0
+    }
+
+    /// Mirrors one person into `People/<name>`: the files in their album carry the tag with source `face:<id>`, so a
+    /// rename or merge replaces it and a manual `user` row on the same file survives.
+    private func syncPersonTag(_ person: Int64) {
+        guard let faceStore else { return }
+        try? FaceTags.sync(person: person, faces: faceStore, index: store)
+    }
+
+    /// The first faces question brings tags to people named before this version; later changes are mirrored per op.
+    private func syncAllPersonTags() {
+        guard let faceStore else { return }
+        try? FaceTags.syncAll(faces: faceStore, index: store)
     }
 
     /// The face store, if faces have ever been used here; nil otherwise (and no `faces.sqlite` is created).
@@ -232,9 +264,13 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
     private func handle(_ op: String, _ request: [String: Any]) throws -> [String: Any] {
         switch op {
         case "search":
-            let text = request["q"] as? String ?? ""
+            // `tag:Name` words are a hard constraint, not part of the meaning: they are taken out before the
+            // encoder sees the query, and the tag (with a clicked chip) restricts the page to its pool.
+            let parsed = SearchText.tagConstraint(request["q"] as? String ?? "")
+            let text = parsed.text
             let code = request["code"] as? Bool ?? false
             let tag = (request["tag"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let tags = parsed.tags + (tag.map { [$0] } ?? [])
             let kinds = (request["kinds"] as? [String]).map { Set($0.compactMap(FileKind.init(rawValue:))) }
             let limit = request["limit"] as? Int ?? 40
             let offset = request["offset"] as? Int ?? 0
@@ -298,16 +334,16 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                 }
                 page = try codeSearcher.page(text, queryVector: vector, limit: limit, offset: offset,
                                              zGate: zGate, prefixLast: prefixLast)
-            } else if text.isEmpty, let tag, likeFile == nil {
-                // A tag click is a filter, not a query: no encoder, no vectors, newest first.
-                page = try searcher.tagged(tag, kinds: kinds, section: section, limit: limit, offset: offset)
+            } else if text.isEmpty, !tags.isEmpty, likeFile == nil {
+                // A tag click or `tag:Name` alone is a filter, not a query: no encoder, no vectors, newest first.
+                page = try searcher.tagged(tags, kinds: kinds, section: section, limit: limit, offset: offset)
             } else {
                 page = try searcher.page(likeFile != nil ? "" : text, queryVector: vector, kinds: kinds,
                                          section: section, limit: limit, offset: offset, zGate: zGate,
                                          prefixLast: prefixLast, cosineFloor: cosineFloor,
                                          cosineCeiling: cosineCeiling,
                                          byCosine: byCosine || likeFile != nil, tierThresholds: tierThresholds,
-                                         totalsAll: request["totals"] as? String == "all", tag: tag)
+                                         totalsAll: request["totals"] as? String == "all", tag: tag, tags: tags)
             }
             let hits = page.hits.filter {
                 if code {

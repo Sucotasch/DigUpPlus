@@ -188,21 +188,27 @@ public final class Searcher {
     public func search(_ text: String, queryVector: [Float]?, kinds: Set<FileKind>? = nil,
                        section: SearchSection = .none, limit: Int = 20,
                        zGate: Double = 2.0, wordWeight: Double? = nil, prefixLast: Bool = false,
-                       tag: String? = nil) throws -> [SearchHit] {
+                       tag: String? = nil, tags: [String] = []) throws -> [SearchHit] {
         try page(text, queryVector: queryVector, kinds: kinds, section: section, limit: limit, offset: 0, zGate: zGate,
-                 wordWeight: wordWeight, prefixLast: prefixLast, tag: tag).hits
+                 wordWeight: wordWeight, prefixLast: prefixLast, tag: tag, tags: tags).hits
     }
 
     /// A tag-only page: every file carrying the tag, newest first, with no query and no model. `section_totals` describe
     /// the whole tagged set, so the window's chips don't change with the filter that is showing.
     public func tagged(_ tag: String, kinds: Set<FileKind>? = nil, section: SearchSection = .none,
                        limit: Int = 20, offset: Int = 0) throws -> SearchPage {
+        try tagged([tag], kinds: kinds, section: section, limit: limit, offset: offset)
+    }
+
+    /// A tag-only page for several tags: the files carrying all of them, newest first, with no query and no model.
+    public func tagged(_ tags: [String], kinds: Set<FileKind>? = nil, section: SearchSection = .none,
+                       limit: Int = 20, offset: Int = 0) throws -> SearchPage {
         let scope = store.scope
         let inScope = { (file: Int64) -> Bool in
             guard let scope, let path = self.filePath[file] else { return true }
             return FolderSelection.isSearched(path, folders: scope, skipped: [])
         }
-        let ids = try store.taggedIDs(tag).filter { inScope($0) && self.fileKind[$0] != nil }
+        let ids = try store.taggedIDs(tags).filter { inScope($0) && self.fileKind[$0] != nil }
         let sectionTotalsFor = { (wanted: SearchSection, file: Int64) -> Bool in
             guard let kind = self.fileKind[file] else { return false }
             switch wanted {
@@ -246,7 +252,8 @@ public final class Searcher {
             }
             hits.append(SearchHit(path: path, kind: kind, score: 0, z: nil, cosine: nil, keywordRank: nil,
                                   segment: .name, segmentID: 0, loc: nil, locEnd: nil, excerpt: nil,
-                                  modified: modified, size: size, info: info, focus: nil, tag: tag))
+                                  modified: modified, size: size, info: info, focus: nil,
+                                  tag: tags.count == 1 ? tags[0] : nil))
         }
         return SearchPage(hits: hits, total: total, strong: total, topScore: 0, offset: start,
                           consumed: count, kindCounts: kindTotals, kindTotals: kindTotals,
@@ -262,11 +269,12 @@ public final class Searcher {
                      limit: Int = 20, offset: Int = 0, zGate: Double = 2.0, wordWeight: Double? = nil,
                      prefixLast: Bool = false, cosineFloor: Double? = nil, cosineCeiling: Double? = nil,
                      byCosine: Bool = false, tierThresholds: [Double] = [], totalsAll: Bool = false,
-                     excluding: Int64? = nil, tag: String? = nil) throws -> SearchPage {
+                     excluding: Int64? = nil, tag: String? = nil, tags: [String] = []) throws -> SearchPage {
 
         let wordWeight = wordWeight ?? (isCode ? Self.codeWordWeight : Self.wordWeight)
         if queryVector != nil, !vectorsLoaded { try reload() }
-        let tagged: Set<Int64>? = try tag.map { Set(try store.taggedIDs($0)) }
+        let requestedTags = ([tag].compactMap { $0 }) + tags
+        let tagged: Set<Int64>? = requestedTags.isEmpty ? nil : Set(try store.taggedIDs(requestedTags))
         let tagOK = { (file: Int64) -> Bool in tagged?.contains(file) ?? true }
         let fileKind = self.fileKind
         let filePath = self.filePath
@@ -301,7 +309,10 @@ public final class Searcher {
         var best: [Int64: (z: Double, cosine: Double, row: Int)] = [:]
         if let query = queryVector, query.count == Vectors.dimension, !rowFile.isEmpty {
             let scores = score(query)
-            let meaning = Self.meaning(scores, rowModality, setsScale: rowSetsScale)
+            // A tag (or a person's photos) is a pool: the mean and deviation that turn a cosine into z come from
+            // inside it, so its own standouts are not crowded out by the whole library.
+            let rowInPool: [Bool]? = tagged.map { pool in rowFile.map { pool.contains($0) } }
+            let meaning = Self.meaning(scores, rowModality, setsScale: rowSetsScale, include: rowInPool)
             for row in 0..<scores.count {
                 let z = meaning[row]
                 if z > (best[rowFile[row]]?.z ?? -.infinity) { best[rowFile[row]] = (z, Double(scores[row]), row) }
@@ -418,7 +429,12 @@ public final class Searcher {
         for row in rowModality.indices where rowSetsScale[row] {
             scaleCounts[rowModality[row], default: 0] += 1
         }
-        // The one admission behind the chips: what an ordinary search admits (a meaning match, or enough words) — not
+        // A tag or person pool smaller than a distribution cannot give a meaningful z: a couple of photos have no
+        // spread to standardise. There the tag is the filter: its photos with a vector are admitted and ranked by
+        // cosine, so a three-photo person still answers a scene query.
+        let poolRows = tagged.map { pool in rowFile.reduce(0) { $0 + (pool.contains($1) ? 1 : 0) } } ?? 0
+        let poolSmall = tagged != nil && poolRows < Self.smallCorpusVectors
+        // The one admission behind the chips: what an ordinary search admits (a meaning match, or enough words) - not
         // what this request's own list admits (the Images filter admits by cosine), so a click can't rewrite the
         // numbers. The OCR filter lists words alone: its page never takes a meaning match, though the vector may still
         // be there for the counts.
@@ -426,7 +442,8 @@ public final class Searcher {
             $0.key != excluding && tagOK($0.key)
                 && ($0.value.z >= zGate
                     || (scaleCounts[rowModality[$0.value.row], default: 0] < Self.smallCorpusVectors
-                        && $0.value.cosine >= Self.smallCorpusFloor))
+                        && $0.value.cosine >= Self.smallCorpusFloor)
+                    || (poolSmall && $0.value.cosine > 0))
         }.keys)
         var admitted = gated
         for (file, share) in coverage where share >= 0.5 && tagOK(file) { admitted.insert(file) }
@@ -436,7 +453,8 @@ public final class Searcher {
         for (file, share) in coverage where share >= 0.5 && tagOK(file) { candidates.insert(file) }
         var scored: [Int64: Double] = [:]
         for file in candidates {
-            var score = meaningWeight * max(best[file]?.z ?? 0, 0) + wordsWeight * pow(coverage[file] ?? 0, 1.5)
+            let semantic = poolSmall ? max(best[file]?.cosine ?? 0, 0) : max(best[file]?.z ?? 0, 0)
+            var score = meaningWeight * semantic + wordsWeight * pow(coverage[file] ?? 0, 1.5)
             if let kind = fileKind[file], hinted.contains(kind) { score += 1 }
             scored[file] = score
         }
@@ -456,6 +474,8 @@ public final class Searcher {
         // chips count when it asks for the whole-query totals (`totalsAll`) — one request then answers both, and the
         // filter's own `total`/`strong`/paging stay what they were.
         let ordered = ranked.filter { allowed($0.key) }
+        // A tag's chips count the tag's files, not the whole library's: a click must not rewrite the pool's numbers.
+        let poolTotals = totalsAll && tagged == nil
         let total = ordered.count
         let topScore = ordered.map(\.value).max() ?? 0
         // `strong` stays the score-based fold of the ordinary search; the cosine layers don't use it.
@@ -473,10 +493,10 @@ public final class Searcher {
         }
         for (index, entry) in ordered.enumerated() {
             guard let kind = chipKind(entry.key) else { continue }
-            if !totalsAll { kindTotals[kind, default: 0] += 1 }
+            if !poolTotals { kindTotals[kind, default: 0] += 1 }
             if byCosine ? strongKeys.contains(entry.key) : index < strong { kindCounts[kind, default: 0] += 1 }
         }
-        if totalsAll {
+        if poolTotals {
             // The whole query's counts for the window's chips, from the same scoring: one request serves the page and
             // the chip numbers alike.
             for entry in ranked where inScope(entry.key) { if let kind = chipKind(entry.key) { kindTotals[kind, default: 0] += 1 } }
@@ -560,7 +580,7 @@ public final class Searcher {
                                   keywordRank: keyword?.0, segment: segment, segmentID: segmentID, loc: loc,
                                   locEnd: locEnd,
                                   excerpt: snippet ?? storedExcerpt, modified: modified, size: size, info: info,
-                                  focus: focus, tag: tag))
+                                  focus: focus, tag: requestedTags.count == 1 ? requestedTags[0] : nil))
         }
         return SearchPage(hits: hits, total: total, strong: strong, topScore: topScore, offset: start,
                           consumed: count, kindCounts: kindCounts, kindTotals: kindTotals, sectionTotals: sectionTotals,
@@ -671,17 +691,18 @@ public final class Searcher {
     /// out the later pages of long files, which are scored on it but don't move it. A book's hundreds of pages pulled the
     /// text average down for every query, and documents rose over screenshots everywhere (2026-10-09, the testbed's long
     /// files finished: real eval 24 → 22 of 26 first; 24 with the scale kept).
-    static func meaning(_ scores: [Float], _ modality: [Modality], setsScale: [Bool]? = nil) -> [Double] {
-        let means = modalityMeans(scores, modality, setsScale: setsScale)
+    static func meaning(_ scores: [Float], _ modality: [Modality], setsScale: [Bool]? = nil,
+                        include: [Bool]? = nil) -> [Double] {
+        let means = modalityMeans(scores, modality, setsScale: setsScale, include: include)
         let centered = zip(scores, modality).map { Double($0) - means[$1, default: 0] }
         var count = 0.0, sum = 0.0
-        for row in centered.indices where setsScale?[row] ?? true {
+        for row in centered.indices where (setsScale?[row] ?? true) && (include?[row] ?? true) {
             count += 1
             sum += centered[row]
         }
         let mean = sum / max(count, 1)
         var squares = 0.0
-        for row in centered.indices where setsScale?[row] ?? true {
+        for row in centered.indices where (setsScale?[row] ?? true) && (include?[row] ?? true) {
             squares += (centered[row] - mean) * (centered[row] - mean)
         }
         let deviation = max((squares / max(count, 1)).squareRoot(), 0.02)
@@ -689,8 +710,9 @@ public final class Searcher {
     }
 
     /// The average score of each modality for this query. Small groups (< 20 vectors) take the average of all.
-    static func modalityMeans(_ scores: [Float], _ modality: [Modality], setsScale: [Bool]? = nil) -> [Modality: Double] {        var sum: [Modality: Double] = [:], count: [Modality: Int] = [:]
-        for row in scores.indices where setsScale?[row] ?? true {
+    static func modalityMeans(_ scores: [Float], _ modality: [Modality], setsScale: [Bool]? = nil,
+                              include: [Bool]? = nil) -> [Modality: Double] {        var sum: [Modality: Double] = [:], count: [Modality: Int] = [:]
+        for row in scores.indices where (setsScale?[row] ?? true) && (include?[row] ?? true) {
             sum[modality[row], default: 0] += Double(scores[row])
             count[modality[row], default: 0] += 1
         }

@@ -441,26 +441,28 @@ func queryVectors(_ queries: [String], store: IndexStore, searcher: Searcher,
 }
 
 func search(_ args: Arguments) throws {
-    var query = args.positional.joined(separator: " ")
+    let parsed = SearchText.tagConstraint(args.positional.joined(separator: " "))
+    var query = parsed.text
     let tag = args.values["--tag"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !query.isEmpty || !(tag ?? "").isEmpty else { throw CLIError("search for what?") }
+    let tags = parsed.tags + (tag.map { [$0] } ?? [])
+    guard !query.isEmpty || !tags.isEmpty else { throw CLIError("search for what?") }
     let code = CodeQuery.text(of: query)
     if let code { query = code }
-    guard !query.isEmpty || !(tag ?? "").isEmpty else { throw CLIError("search the code for what?") }
+    guard !query.isEmpty || !tags.isEmpty else { throw CLIError("search the code for what?") }
     let store = try IndexStore(directory: args.indexFolder, file: code == nil ? IndexStore.mainFile : IndexStore.codeFile)
     let searcher = try Searcher(store: store, loadVectors: !query.isEmpty)
     let started = Date()
     let vector = query.isEmpty ? nil : try queryVectors([query], store: store, searcher: searcher,
                                                          prompt: code == nil ? Prompts.query : Prompts.codeQuery)?.first
     let encoded = Date()
-    let page = query.isEmpty && tag != nil
-        ? try searcher.tagged(tag!, kinds: try args.kinds(),
+    let page = query.isEmpty && !tags.isEmpty
+        ? try searcher.tagged(tags, kinds: try args.kinds(),
                               limit: args.values["-n"].flatMap(Int.init) ?? 10,
                               offset: args.values["--offset"].flatMap(Int.init) ?? 0)
         : try searcher.page(query, queryVector: vector, kinds: try args.kinds(),
                             limit: args.values["-n"].flatMap(Int.init) ?? 10,
                             offset: args.values["--offset"].flatMap(Int.init) ?? 0, zGate: args.zGate,
-                            wordWeight: args.wordWeight, tag: tag)
+                            wordWeight: args.wordWeight, tag: tag, tags: tags)
     let hits = page.hits
     let searched = Date()
     if args.flags.contains("--json") {

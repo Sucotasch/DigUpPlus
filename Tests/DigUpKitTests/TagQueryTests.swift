@@ -1,0 +1,57 @@
+import Foundation
+import Testing
+@testable import DigUpKit
+
+/// `tag:` words as hard constraints, the face-tag source, and the pool the engine standardises inside.
+@Suite final class TagQueryTests {
+    let folder: URL = {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("DigUp-TagQuery-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }()
+
+    deinit { try? FileManager.default.removeItem(at: folder) }
+
+    func file(_ store: IndexStore, _ name: String, inode: UInt64 = 1) throws -> Int64 {
+        try store.insert(Candidate(path: "/tagquery/\(name)", kind: .image, size: 10, mtime: 1,
+                                   inode: inode, device: 1))
+    }
+
+    @Test func tagWordsBecomeConstraintsAndTheRestIsTheQuery() {
+        let parsed = SearchText.tagConstraint("tag:Helena wedding tag:People/Sam")
+        #expect(parsed.tags == ["Helena", "People/Sam"])
+        #expect(parsed.text == "wedding")
+        #expect(SearchText.tagConstraint("tag:Helena").text.isEmpty)
+        #expect(SearchText.tagConstraint("tag:").text == "tag:")
+    }
+
+    @Test func aFaceTagFollowsItsPersonAndLeavesAManualOne() throws {
+        let store = try IndexStore(directory: folder)
+        let photo = try file(store, "helena.jpg")
+        try store.setFaceTags(person: 7, tag: "People/Helena", files: [photo])
+        #expect(try store.taggedIDs("Helena") == [photo])          // the short form finds People/Helena
+        #expect(try store.tags(ofFile: photo).map(\.source) == ["face:7"])
+
+        // A manual tag on the same photo takes the row over; the person going must not remove it.
+        try store.addTags(["People/Helena"], toFile: photo, source: "user")
+        try store.clearFaceTags(person: 7)
+        #expect(try store.tags(ofFile: photo).map(\.source) == ["user"])
+        #expect(try store.taggedIDs("Helena") == [photo])
+
+        // Replacing the person's photos drops the ones that left.
+        let other = try file(store, "other.jpg", inode: 2)
+        try store.setFaceTags(person: 8, tag: "People/Sam", files: [other])
+        try store.setFaceTags(person: 8, tag: "People/Sam", files: [photo])
+        #expect(Set(try store.taggedIDs("Sam")) == Set([photo]))
+    }
+
+    @Test func aTagPoolStandardisesInsideItself() {
+        let scores: [Float] = [0.9, 0.8, 0.1, 0.0]
+        let modality: [Modality] = [.text, .text, .text, .text]
+        let all = Searcher.meaning(scores, modality)
+        let pool = Searcher.meaning(scores, modality, include: [true, true, false, false])
+        // Globally 0.8 is above the mean; among the two tagged files it is below theirs. That is the pool.
+        #expect(all[1] > 0)
+        #expect(pool[1] < 0)
+    }
+}

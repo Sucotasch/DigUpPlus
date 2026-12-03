@@ -107,8 +107,17 @@ func facesCommand(_ args: Arguments) throws -> Int32 {
     case "people": show(try faceOp("faces_people", [:], store: store))
     case "name":
         guard rest.count >= 2, let group = Int64(rest[0]) else { throw CLIError("usage: digup faces name <group> <name…>") }
-        show(try faceOp("faces_name", ["group": group, "name": rest.dropFirst().joined(separator: " ")], store: store))
-    case "undo": show(try faceOp("faces_undo", [:], store: store))
+        let reply = try faceOp("faces_name", ["group": group, "name": rest.dropFirst().joined(separator: " ")], store: store)
+        if let person = (reply["person"] as? NSNumber)?.int64Value {
+            let index = try IndexStore(directory: args.indexFolder, file: IndexStore.mainFile)
+            try FaceTags.sync(person: person, faces: store, index: index)
+        }
+        show(reply)
+    case "undo":
+        let reply = try faceOp("faces_undo", [:], store: store)
+        let index = try IndexStore(directory: args.indexFolder, file: IndexStore.mainFile)
+        try FaceTags.syncAll(faces: store, index: index)
+        show(reply)
     default: throw CLIError("digup faces status|group|groups|people|name <group> <name>|undo")
     }
     return 0
