@@ -40,4 +40,18 @@ import Testing
         #expect(report.leftOut[folder.path]?["inside a code project"] == 1)
         #expect(report.leftOut[folder.path]?["code or data file"] == 2)   // the two package.json files
     }
+
+    /// Scratch output is not content: a `tmp` or `temp` folder found inside a chosen folder is left alone, while one
+    /// chosen on purpose (someone keeps pictures there) is read whole.
+    @Test func aNestedTempFolderIsLeftAloneButAChosenOneIsRead() throws {
+        try write("keep/photo.jpg")
+        try write("tmp/photo.jpg")
+        try write("Temp/photo.jpg")
+        let report = Crawler.crawl([folder], options: IndexOptions())
+        #expect(names(report) == ["keep/photo.jpg"])
+        #expect(report.skippedFolders["temporary folder"] == 2)
+        let chosen = folder.appendingPathComponent("tmp")
+        let direct = Crawler.crawl([chosen], options: IndexOptions(), chosenRoots: [chosen])
+        #expect(names(direct) == ["tmp/photo.jpg"])
+    }
 }

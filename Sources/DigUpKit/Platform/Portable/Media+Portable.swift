@@ -193,9 +193,13 @@ extension VideoExtractor {
         var pending = Data()
         var lastOut: Int64 = -1
         let threads = lowPriority ? ["-threads", "1", "-filter_threads", "1"] : []
+        // `-fps_mode passthrough`: without it the image2 sync duplicates the first selected frame when the input's
+        // first pts differs from the filter's start (issue #217: 9 JPEGs for 8 slots on a 24 s clip), and every later
+        // frame is stamped one step late. The average-hash dedup drops the duplicate, not the shift.
         try FFmpeg.run(FFmpeg.ffmpeg, ["-v", "error", "-nostdin"] + threads + ["-i", url.path, "-an", "-vf",
                                        "fps=fps=\(1 / step):start_time=\(first):round=up,"
                                        + "scale=\(maxPixel):\(maxPixel):force_original_aspect_ratio=decrease",
+                                       "-fps_mode", "passthrough",
                                        "-q:v", "3", "-progress", "pipe:1", "-nostats", "-f", "image2",
                                        folder.appendingPathComponent(prefix + "%06d.jpg").path],
                        lowPriority: lowPriority) { data in
@@ -295,8 +299,9 @@ extension VideoExtractor {
         }
         var arguments = ["-v", "error", "-nostdin", "-ss", String(first - lead), "-i", url.path]
         if lead > 0 { arguments += ["-ss", String(lead)] }
-        arguments += ["-an", "-vf", filters.joined(separator: ","), "-frames:v", String(count), "-q:v", "3",
-                      "-y", "\(folder.path)/%04d.jpg"]
+        // As in `keyframes`: no output-sync duplicate, or every still after the first is stamped one step late.
+        arguments += ["-an", "-vf", filters.joined(separator: ","), "-fps_mode", "passthrough",
+                      "-frames:v", String(count), "-q:v", "3", "-y", "\(folder.path)/%04d.jpg"]
         // The frames on disk are the answer, even when ffmpeg exits crossly about the ones it skipped on the way.
         _ = try? FFmpeg.run(FFmpeg.ffmpeg, arguments) { _ in }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?

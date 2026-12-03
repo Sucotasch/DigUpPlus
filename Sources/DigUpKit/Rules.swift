@@ -14,6 +14,10 @@ public enum Rules {
         "node_modules", "bower_components", "venv", "site-packages", "__pycache__", "DerivedData", "Pods", "Carthage",
     ]
 
+    /// Scratch folders tools write and never read back. A folder chosen on purpose is still read whole, so a user who
+    /// keeps pictures in a folder called `tmp` can point at it directly.
+    static let temporaryFolderNames: Set<String> = ["tmp", "temp"]
+
     /// Any of these in a folder makes it a code project, where only screenshots are indexed.
     static let projectMarkers = [
         ".git", "package.json", "Package.swift", "pyproject.toml", "setup.py", "requirements.txt", "Cargo.toml",
@@ -169,6 +173,7 @@ public enum Rules {
     static func skipReason(forFolder url: URL, home: String, excluded: [String]) -> String? {
         let name = url.lastPathComponent
         if skippedFolderNames.contains(name) { return "developer folder" }
+        if temporaryFolderNames.contains(name.lowercased()) { return "temporary folder" }
         if name.hasSuffix(".noindex") { return ".noindex folder" }
         if isCacheDirectory(url) { return "cache folder" }
         if url.path == home + "/Library" { return "~/Library" }
