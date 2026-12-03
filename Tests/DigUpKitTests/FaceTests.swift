@@ -300,6 +300,17 @@ import Testing
         #expect(skipped == 1)
     }
 
+    @Test func aFacePutBackReturnsToItsGroup() throws {
+        let index = try index()
+        let faces = try photos(index, of: 1, count: 5)
+        let group = try index.recluster()[0]
+        try index.exclude(face: faces[0], from: group.id)
+        #expect(try index.excludedGroups()[faces[0]] == group.id)
+        try index.include(face: faces[0], in: group.id)
+        #expect(try index.groups().first?.faceIDs.contains(faces[0]) == true)
+        #expect(try index.excludedGroups()[faces[0]] == nil)
+    }
+
     @Test func aFaceTakenOutOfAGroupStaysInThePool() throws {
         let index = try index()
         let faces = try photos(index, of: 1, count: 5)

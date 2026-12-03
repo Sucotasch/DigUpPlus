@@ -51,8 +51,18 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
         // The × on a group: the face leaves this guess and stays available (Singles, and another group next time).
         try store.exclude(face: try int("face"), from: try int("group"))
         return ["ok": true]
+    case "faces_group_include":
+        try store.include(face: try int("face"), in: try int("group"))
+        return ["ok": true]
     case "faces_ungrouped":
-        return ["faces": try store.ungroupedFaces(limit: request["limit"] as? Int ?? 40).map(cropJSON)]
+        // A face taken out of a group says so, so the window can offer to put it back (its group still exists).
+        let excluded = try store.excludedGroups()
+        let faces = try store.ungroupedFaces(limit: request["limit"] as? Int ?? 40)
+        return ["faces": faces.map { crop -> [String: Any] in
+            var row = cropJSON(crop)
+            row["excluded"] = excluded[crop.id].map { $0 as Any } ?? NSNull()
+            return row
+        }]
     case "faces_suggestions":
         let limit = max(1, request["limit"] as? Int ?? 120)
         let groups = try store.suggestions(limit: limit)

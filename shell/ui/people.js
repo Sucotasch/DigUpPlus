@@ -222,6 +222,20 @@ function singlesCard(faces) {
       cell.classList.add("selected");
       name.disabled = input.value.trim() === "";
     };
+    // A face taken out of a group can be put back while its group still exists (D12): a mistake is one click away.
+    if (crop.excluded != null) {
+      const back = el("button", { class: "put-back", title: "Put it back into the group it was taken out of" }, "Put back");
+      back.onclick = async (event) => {
+        event.stopPropagation();
+        try {
+          await ask({ op: "faces_group_include", group: crop.excluded, face: crop.id });
+          say("Put back into its group");
+          await refreshCounts();
+          await show("groups");
+        } catch (error) { say(String(error), true); }
+      };
+      cell.append(back);
+    }
     grid.append(cell);
   }
   const input = el("input", { type: "text", placeholder: "Name this face", maxLength: 200 });
@@ -285,6 +299,7 @@ function groupCard(group) {
           try {
             await ask({ op: "faces_group_exclude", group: group.id, face: crop.id });
             cell.remove();
+            say("Left out of this group; it is under Single faces");
             await refreshCounts();
             await refreshSingles();
           } catch (error) { say(String(error), true); }

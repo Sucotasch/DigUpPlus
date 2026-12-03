@@ -247,6 +247,27 @@ extension FaceStore {
         }
     }
 
+    /// The groups a face was taken out of and is still kept out of, by face id: the Single faces view offers to put it
+    /// back while its group exists.
+    public func excludedGroups() throws -> [Int64: Int64] {
+        var out: [Int64: Int64] = [:]
+        try db.query("SELECT face_id, group_id FROM group_skip") { out[$0.int(0)] = $0.int(1) }
+        return out
+    }
+
+    /// Puts an excluded face back into its group: the exclusion row goes and the face rejoins the cache. A group that
+    /// no longer exists takes only the exclusion with it — the face is then an ordinary single.
+    public func include(face id: Int64, in group: Int64) throws {
+        try db.transaction {
+            try db.run("DELETE FROM group_skip WHERE group_id = ? AND face_id = ?", [.int(group), .int(id)])
+            var exists = false
+            try db.query("SELECT 1 FROM grp WHERE id = ?", [.int(group)]) { _ in exists = true }
+            if exists {
+                try db.run("INSERT OR IGNORE INTO grp_face(group_id, face_id) VALUES (?, ?)", [.int(group), .int(id)])
+            }
+        }
+    }
+
     public func groups() throws -> [Group] {
         var byGroup: [Int64: [Int64]] = [:]
         try db.query("SELECT group_id, face_id FROM grp_face ORDER BY group_id, face_id") { byGroup[$0.int(0), default: []].append($0.int(1)) }
