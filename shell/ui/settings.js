@@ -739,6 +739,7 @@ function ruleText(rule) {
   else if (docs.documents) parts.push("documents");
   else if (docs.ocrDocuments) parts.push("OCR documents only");
   if (kinds.includes("video") || (rule.looksPictures == null && kinds.length === 0)) parts.push("videos");
+  if (rule.facesPictures === false) parts.push("no faces");
   if (tags && content) parts.push("recordings by tags and sound");
   else if (tags) parts.push("recordings by tags only");
   else if (content) parts.push("recordings by sound");

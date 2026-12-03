@@ -213,6 +213,7 @@ function ruleText(rule) {
   else if (docs.documents) parts.push("documents");
   else if (docs.ocrDocuments) parts.push("OCR documents only");
   if (kinds.includes("video") || (rule.looksPictures == null && kinds.length === 0)) parts.push("videos");
+  if (rule.facesPictures === false) parts.push("no faces");
   if (tags && content) parts.push("recordings by tags and sound");
   else if (tags) parts.push("recordings by tags only");
   else if (content) parts.push("recordings by sound");
@@ -238,7 +239,8 @@ function rulesObject() {
     // No kinds in the rule means everything: say so with the list, so the bits sent beside it don't narrow it.
     const kinds = [...rule.kinds];   // empty = every kind; the bits say which
     const outRule = { kinds, shallow: rule.shallow, audioTags: tags, audioContent: content,
-                      looksPictures: pics.images, ocrPictures: pics.ocr ? "all" : "off",
+                      looksPictures: pics.images, facesPictures: rule.facesPictures,
+                      ocrPictures: pics.ocr ? "all" : "off",
                       looksDocuments: docs.documents, ocrScans: docs.ocrDocuments };
     if ((rule.skipTypes || []).length) outRule.skipTypes = rule.skipTypes;
     // The chosen root's stored spelling, or the subfolder's own path.
@@ -1097,6 +1099,7 @@ async function start() {
     folderRules.set(key(path), { kinds: rule.kinds || [], shallow: Boolean(rule.shallow),
                                  audioTags: rule.audioTags, audioContent: rule.audioContent,
                                  skipTypes: rule.skipTypes || [], looksPictures: pics.images,
+                                 facesPictures: rule.facesPictures,
                                  ocrPictures: pics.ocr ? "all" : "off", looksDocuments: docs.documents,
                                  ocrScans: docs.ocrDocuments });
     rulePaths.set(key(path), path);

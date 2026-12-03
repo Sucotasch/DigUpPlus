@@ -143,6 +143,9 @@ public struct RootRule: Codable, Sendable, Equatable {
     /// Read the words on a PDF's scanned pages (a render and an OCR a page, so off unless the folder asks). nil for a
     /// rule saved before this was a setting.
     public var ocrScans: Bool?
+    /// Find faces in this folder's pictures (the People layer). nil for a rule saved before this was a setting: the
+    /// rule's look bit says it, since a folder that didn't look at its pictures didn't find faces in them.
+    public var facesPictures: Bool?
 
     /// The two bits, with the "not stored yet" default of yes.
     public var readsAudioByTags: Bool { audioTags ?? true }
@@ -169,6 +172,8 @@ public struct RootRule: Codable, Sendable, Equatable {
     }
     /// Scanned pages are read by default? No.
     public var readsScans: Bool { ocrScans ?? false }
+    /// Faces are found in this folder's pictures unless it says no; a rule without the bit follows the look bit.
+    public var readsFaces: Bool { facesPictures ?? readsPicturesByLook }
 
     /// `skipTypes` as the comparison wants them: lowercased, without a leading dot or spaces.
     public var skippedTypes: Set<String> {
@@ -181,7 +186,8 @@ public struct RootRule: Codable, Sendable, Equatable {
 
     public init(root: String, kinds: Set<FileKind>? = nil, shallow: Bool = false, audioTags: Bool? = nil,
                 audioContent: Bool? = nil, skipTypes: [String]? = nil, ocrPictures: PictureText? = nil,
-                looksPictures: Bool? = nil, looksDocuments: Bool? = nil, ocrScans: Bool? = nil) {
+                looksPictures: Bool? = nil, looksDocuments: Bool? = nil, ocrScans: Bool? = nil,
+                facesPictures: Bool? = nil) {
         self.root = root
         self.kinds = kinds
         self.shallow = shallow
@@ -192,6 +198,7 @@ public struct RootRule: Codable, Sendable, Equatable {
         self.looksPictures = looksPictures
         self.looksDocuments = looksDocuments
         self.ocrScans = ocrScans
+        self.facesPictures = facesPictures
     }
 }
 

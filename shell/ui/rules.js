@@ -1,7 +1,8 @@
 // The fields of a folder's rule, shared by Settings and the setup's folders page. Kinds and their OCR reading are two
 // independent results, as a recording's tags and sound are: Images (the look) and OCR (the words) for pictures;
-// Documents (the document) and OCR Documents (scanned PDF pages) for documents. Either bit keeps the kind in the rule;
-// neither leaves it out. Both pages build these here, so they can't drift.
+// Documents (the document) and OCR Documents (scanned PDF pages) for documents; Faces (the People scan) is a third
+// picture bit, on unless the folder says no. Either picture bit keeps the kind in the rule; neither leaves it out. Both
+// pages build these here, so they can't drift.
 "use strict";
 
 /// A rule's picture bits. A rule saved before them looked at the pictures its kinds included; OCR was off before it
@@ -46,6 +47,8 @@ function ruleControls(rule, box) {
   };
   const bits = pictureBits(rule);
   const images = choice("Images", bits.images);
+  // Faces are their own bit, on unless the folder says no: a folder can stay searchable and keep its people out.
+  const faces = choice("Faces", rule.facesPictures ?? bits.images);
   const ocr = choice("OCR", bits.ocr);
   const wordsOnly = make("p", "note", "Pictures are kept as OCR results only: not shown in Images.");
   const refreshNote = () => { wordsOnly.hidden = images.checked || !ocr.checked; };
@@ -104,8 +107,8 @@ function ruleControls(rule, box) {
     return { kinds: videos.checked ? ["video"] : [], empty: !any,
              audioTags: tags.checked, audioContent: content.checked, shallow: !depth.checked,
              skipTypes: skip.value.split(",").map((type) => type.trim()).filter(Boolean),
-             looksPictures: images.checked, ocrPictures: ocr.checked ? "all" : "off",
+             looksPictures: images.checked, facesPictures: faces.checked, ocrPictures: ocr.checked ? "all" : "off",
              looksDocuments: documents.checked, ocrScans: ocrDocuments.checked };
   };
-  return { values, hint, images, ocr, documents, ocrDocuments, videos, tags, content, skip, depth };
+  return { values, hint, images, faces, ocr, documents, ocrDocuments, videos, tags, content, skip, depth };
 }

@@ -72,6 +72,13 @@ import Testing
         #expect(try reopened.taggedIDs("Jane") == [photo])
     }
 
+    @Test func theTaggedFilesAreTheSidecarExportSet() throws {
+        let store = try IndexStore(directory: folder)
+        let photo = try file(store, "beach.jpg")
+        try store.addTags(["Beach"], toFile: photo)
+        #expect(try store.taggedFiles() == ["/tagquery/beach.jpg"])
+    }
+
     @Test func promptSuggestionsStayDismissedUntilTheTagIsAdded() throws {
         let store = try IndexStore(directory: folder)
         let photo = try file(store, "prompt.jpg")

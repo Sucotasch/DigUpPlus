@@ -276,6 +276,32 @@ import Testing
         #expect(report.candidates.first { $0.kind == .pdf }?.ocrScans == false)
     }
 
+    @Test func aFolderCanSayNoToFacesButKeepItsPictures() throws {
+        try write("photo.jpg")
+        try write("Screenshots/shot.png")
+        let report = Crawler.crawl([folder], options: options([
+            RootRule(root: folder.path, looksPictures: true, facesPictures: false),
+        ]))
+        #expect(report.candidates.allSatisfy { $0.looksPictures && !$0.facesPictures })
+        // Without the bit, faces follow the look: an older rule keeps them on.
+        let old = Crawler.crawl([folder], options: options([RootRule(root: folder.path)]))
+        #expect(old.candidates.allSatisfy { $0.facesPictures })
+        // A folder that doesn't look at its pictures has no faces either.
+        let words = Crawler.crawl([folder], options: options([
+            RootRule(root: folder.path, ocrPictures: .all, looksPictures: false),
+        ]))
+        #expect(words.candidates.allSatisfy { !$0.facesPictures })
+    }
+
+    @Test func theFacesBitTravelsWithTheRow() throws {
+        let store = try IndexStore(directory: folder.appendingPathComponent("index"))
+        let photo = try store.insert(Candidate(path: "/pics/a.jpg", kind: .image, size: 10, mtime: 1,
+                                                inode: 1, device: 1, facesPictures: false))
+        #expect(try store.file(photo)?.facesPictures == false)
+        try store.setFacesPicture(photo, true)
+        #expect(try store.file(photo)?.facesPictures == true)
+    }
+
     @Test func aFolderCanReadPicturesOnlyForTheirWords() throws {
         try write("photo.jpg")
         try write("Screenshots/shot.png")

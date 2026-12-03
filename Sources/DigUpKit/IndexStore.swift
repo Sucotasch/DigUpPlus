@@ -23,6 +23,8 @@ public struct FileRecord: Sendable {
     public let asDocument: Bool
     /// Read the words on a PDF's scanned pages (`Candidate.ocrScans`).
     public let ocrScans: Bool
+    /// Find faces in this picture (`Candidate.facesPictures`): the face backfill and grouping leave it out otherwise.
+    public let facesPictures: Bool
 }
 
 /// The on-disk index: one SQLite file with files, their segments (with fp16 vectors), and an FTS5 table.
@@ -33,7 +35,7 @@ public struct FileRecord: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 15
+    static let schemaVersion: Int64 = 16
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -155,6 +157,7 @@ public final class IndexStore {
             if (1...12).contains(version) { try migrateTagRules() }
             if (1...13).contains(version) { try migrateTagHierarchy() }
             if (1...14).contains(version) { try migrateTagLog() }
+            if (1...15).contains(version) { try migrateFacesPictures() }
         }
         try checkPhashRecipe()
     }
@@ -179,6 +182,7 @@ public final class IndexStore {
                 ocr_scans INTEGER NOT NULL DEFAULT 0,     -- words on a PDF's scanned pages
                 looks INTEGER NOT NULL DEFAULT 1,         -- a picture's image vector (0: its words only)
                 as_document INTEGER NOT NULL DEFAULT 1,   -- a PDF shown as a document (0: its scanned pages' text only)
+                faces_pictures INTEGER NOT NULL DEFAULT 1, -- find faces in this picture (0: the folder says no)
                 phash BLOB                                -- Phash256 of a picture: Find similar's groups
             );
             CREATE INDEX files_inode ON files(device, inode);
@@ -508,6 +512,17 @@ public final class IndexStore {
             """)
     }
 
+    /// Schema 15 → 16: a folder can say no to faces. Every row starts at yes, which is what the backfill did before
+    /// the bit existed; a saved rule is applied by the next sync, which changes only the column.
+    private func migrateFacesPictures() throws {
+        var has = false
+        try db.query("PRAGMA table_info(files)") { has = has || $0.text(1) == "faces_pictures" }
+        if !has {
+            try db.execute("ALTER TABLE files ADD COLUMN faces_pictures INTEGER NOT NULL DEFAULT 1")
+        }
+        try db.execute("PRAGMA user_version = 16")
+    }
+
     /// The fingerprint recipe changed: every stored hash was made the old way, and two recipes together would group
     /// nothing. They go, to be computed again; the pictures and their vectors are untouched.
     private func checkPhashRecipe() throws {
@@ -538,14 +553,15 @@ public final class IndexStore {
 
     // MARK: Files
 
-    static let fileColumns = "id, path, kind, size, mtime, inode, device, state, detail, tags_only, ocr_pictures, ocr_scans, looks, as_document"
+    static let fileColumns = "id, path, kind, size, mtime, inode, device, state, detail, tags_only, ocr_pictures, ocr_scans, looks, as_document, faces_pictures"
 
     static func record(_ row: Statement) -> FileRecord {
         FileRecord(id: row.int(0), path: row.text(1) ?? "", kind: FileKind(rawValue: row.text(2) ?? "") ?? .doc,
                    size: row.int(3), mtime: row.double(4), inode: UInt64(bitPattern: row.int(5)),
                    device: UInt64(bitPattern: row.int(6)), state: row.text(7) ?? "pending", detail: row.text(8),
                    tagsOnly: row.int(9) != 0, ocrPictures: PictureText(rawValue: row.text(10) ?? "") ?? .screenshots,
-                   looksPictures: row.int(12) != 0, asDocument: row.int(13) != 0, ocrScans: row.int(11) != 0)
+                   looksPictures: row.int(12) != 0, asDocument: row.int(13) != 0, ocrScans: row.int(11) != 0,
+                   facesPictures: row.int(14) != 0)
     }
 
     /// Every file under one of `roots`.
@@ -726,6 +742,15 @@ public final class IndexStore {
         if suffix.count == 1 { return suffix[0] }
         // A search for a tag's old name after a rename: the alias is still the person's tag.
         return try effectiveTagKey(key)
+    }
+
+    /// Every file carrying at least one tag, in path order: the sidecar export.
+    public func taggedFiles() throws -> [String] {
+        var out: [String] = []
+        try db.query("""
+            SELECT DISTINCT f.path FROM files f JOIN file_tags ft ON ft.file = f.id ORDER BY f.path
+            """) { out.append($0.text(0) ?? "") }
+        return out
     }
 
     /// The files carrying a tag, newest first: the tag-only list and the engine's tag filter both start here.
@@ -1001,13 +1026,14 @@ public final class IndexStore {
     public func insert(_ file: Candidate) throws -> Int64 {
         try db.transaction {   // the row and its name entry together
             try db.run("""
-                INSERT INTO files(path, kind, size, mtime, inode, device, tags_only, ocr_pictures, ocr_scans, looks, as_document)
-                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO files(path, kind, size, mtime, inode, device, tags_only, ocr_pictures, ocr_scans, looks, as_document, faces_pictures)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                        [.text(file.path), .text(file.kind.rawValue), .int(file.size), .double(file.mtime),
                         .int(Int64(bitPattern: file.inode)), .int(Int64(bitPattern: file.device)),
                         .int(file.tagsOnly ? 1 : 0), .text(file.ocrPictures.rawValue), .int(file.ocrScans ? 1 : 0),
-                        .int(file.looksPictures ? 1 : 0), .int(file.looksDocuments ? 1 : 0)])
+                        .int(file.looksPictures ? 1 : 0), .int(file.looksDocuments ? 1 : 0),
+                        .int(file.facesPictures ? 1 : 0)])
             let id = db.lastInsertID
             try addNameRow(file: id, path: file.path)
             return id
@@ -1028,18 +1054,25 @@ public final class IndexStore {
         try db.run("UPDATE files SET ocr_pictures = ? WHERE id = ?", [.text(text.rawValue), .int(id)])
     }
 
+    /// A folder's faces bit changed without a re-read: the row says what the folder asked, and the face backfill reads
+    /// it from there. Nothing already scanned is deleted; the person's own face data stays until they remove it.
+    public func setFacesPicture(_ id: Int64, _ faces: Bool) throws {
+        try db.run("UPDATE files SET faces_pictures = ? WHERE id = ?", [.int(faces ? 1 : 0), .int(id)])
+    }
+
     /// The file changed on disk: drop what was extracted from it and queue it again.
     public func requeue(_ id: Int64, as file: Candidate) throws {
         try db.transaction {
             try deleteSegments(of: id, keepingName: true)
             try db.run("""
                 UPDATE files SET kind = ?, size = ?, mtime = ?, inode = ?, device = ?, tags_only = ?,
-                    ocr_pictures = ?, ocr_scans = ?, looks = ?, as_document = ?, state = 'pending',
+                    ocr_pictures = ?, ocr_scans = ?, looks = ?, as_document = ?, faces_pictures = ?, state = 'pending',
                     detail = NULL, info = NULL, indexed_at = NULL WHERE id = ?
                 """, [.text(file.kind.rawValue), .int(file.size), .double(file.mtime),
                       .int(Int64(bitPattern: file.inode)), .int(Int64(bitPattern: file.device)),
                       .int(file.tagsOnly ? 1 : 0), .text(file.ocrPictures.rawValue), .int(file.ocrScans ? 1 : 0),
-                      .int(file.looksPictures ? 1 : 0), .int(file.looksDocuments ? 1 : 0), .int(id)])
+                      .int(file.looksPictures ? 1 : 0), .int(file.looksDocuments ? 1 : 0),
+                      .int(file.facesPictures ? 1 : 0), .int(id)])
         }
     }
 

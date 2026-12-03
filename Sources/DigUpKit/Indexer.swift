@@ -201,6 +201,11 @@ public final class Indexer {
                             // Same reading, spelled differently: the row keeps saying what was read.
                             try store.setPictureText(row.id, file.ocrPictures)
                         }
+                        if picture, row.facesPictures != file.facesPictures {
+                            // The faces bit is not part of the reading: nothing is re-extracted, the backfill and the
+                            // inline scan simply stop there. Data scanned earlier is the person's to keep or remove.
+                            try store.setFacesPicture(row.id, file.facesPictures)
+                        }
                         summary.unchanged += 1
                     }
                 } else if let row = byInode["\(file.device):\(file.inode)"], !seen.contains(row.path),
@@ -381,7 +386,8 @@ public final class Indexer {
             // Faces are found on the prepared picture while it still exists: no second decode, and a failure here
             // never fails the file (the step records it on its own scan row).
             if let faceStep, case .images(false, let ready) = prepared.payload {
-                faceStep.scan(ready.map { item in
+                let wanting = ready.filter { prepared.batch[$0.slot].facesPictures }
+                faceStep.scan(wanting.map { item in
                     let file = prepared.batch[item.slot]
                     return FaceStep.Item(path: file.path, size: file.size, mtime: file.mtime,
                                          taken: item.image.taken, picture: item.image.path,

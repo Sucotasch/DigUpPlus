@@ -21,10 +21,13 @@ public struct Candidate: Sendable {
     public let looksDocuments: Bool
     /// Read the words on this PDF's scanned pages (`RootRule.ocrScans`).
     public let ocrScans: Bool
+    /// Find faces in this picture (`RootRule.readsFaces`): kept with the row so the face backfill skips a folder that
+    /// said no, even when nothing about the file's other readings changed.
+    public let facesPictures: Bool
 
     public init(path: String, kind: FileKind, size: Int64, mtime: Double, inode: UInt64, device: UInt64,
                 tagsOnly: Bool = false, ocrPictures: PictureText = .off, looksPictures: Bool = true,
-                looksDocuments: Bool = true, ocrScans: Bool = false) {
+                looksDocuments: Bool = true, ocrScans: Bool = false, facesPictures: Bool = true) {
         self.path = path
         self.kind = kind
         self.size = size
@@ -36,6 +39,7 @@ public struct Candidate: Sendable {
         self.looksPictures = looksPictures
         self.looksDocuments = looksDocuments
         self.ocrScans = ocrScans
+        self.facesPictures = facesPictures
     }
 }
 
@@ -275,6 +279,7 @@ public enum Crawler {
                     var looksPictures = true
                     var looksDocuments = true
                     var ocrScans = false
+                    var facesPictures = true
                     if !options.code {
                         switch kind {
                         case .image, .screenshot:
@@ -288,6 +293,9 @@ public enum Crawler {
                             }
                             looksPictures = looks
                             ocrPictures = text
+                            // Faces are their own bit: a folder can keep its pictures searchable and ask not to
+                            // have them scanned for people.
+                            facesPictures = rule?.readsFaces ?? true
                         case .pdf:
                             let rule = rules[ruleOwner]
                             looksDocuments = rule?.readsDocumentsAsDocuments ?? true
@@ -333,7 +341,8 @@ public enum Crawler {
                     found.append(Candidate(path: url.path, kind: kind, size: info.size, mtime: info.mtime,
                                            inode: info.inode, device: info.device, tagsOnly: tagsOnly,
                                            ocrPictures: ocrPictures, looksPictures: looksPictures,
-                                           looksDocuments: looksDocuments, ocrScans: ocrScans))
+                                           looksDocuments: looksDocuments, ocrScans: ocrScans,
+                                           facesPictures: facesPictures))
                 }
             }
 

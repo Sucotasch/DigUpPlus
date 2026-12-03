@@ -26,7 +26,8 @@ let usage = """
                                               a picture's look-alike fingerprint for those indexed before schema 7
                                               (Find similar's groups use them; one read each, no embedding; the
                                               threads default to the cores minus one)
-      digup faces [status|group|groups|people|name <group> <name>|undo]
+      digup export-tags [--dry-run]           a .xmp sidecar beside every tagged file (the media is not written)
+      digup faces [status|group|groups|ungrouped|people|name <group> <name>|undo]
                                               people in photos: group the faces found, name a group
       digup status                            what's in the index
       digup speed [--model [--if-needed] [--when-quiet S] [--tries N]] [--json]
@@ -867,6 +868,7 @@ do {
     case "index": try index(args)
     case "search": try search(args)
     case "tags": try tags(args)
+    case "export-tags": try exportTags(args)
     case "faces": exit(try facesCommand(args))
     case "mcp": exit(try mcpService(args))
     case "repick": exit(try repick(args))

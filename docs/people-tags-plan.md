@@ -16,8 +16,9 @@ reviews are `docs/tags-scenarios.md` and `docs/faces-scenarios.md`; the original
 - **Provenance is shown, never used as a veto.** A tag comes from the person (`user`), the file
   (`embedded`), or a face (`face:<id>`). Renaming or deleting any of them persists: imported tags use
   `tag_aliases`/`tag_mutes`, a face tag is the person's `tag_name` (rename / turn off).
-- **No media writes in v1.** Tags and names live in `index.sqlite` and `faces.sqlite`; XMP/sidecar export
-  is the last phase and will be opt-in, staged and read back.
+- **No media writes.** Tags and names live in `index.sqlite` and `faces.sqlite`. The one write out is the
+  opt-in `digup export-tags` sidecar (`.xmp` beside the file, never in it); in-file metadata is a separate
+  decision and is refused by name in this build.
 
 ## 2. What is left
 
@@ -25,7 +26,7 @@ reviews are `docs/tags-scenarios.md` and `docs/faces-scenarios.md`; the original
 | --- | --- | --- |
 | A. Hierarchy | `People|Helena` → `People/Helena`, schema migration, tree in the tag manager, `tag:` both separators, same-name rendering | The face bridge already writes `People/…`; imported tags still write `People|…`, so one person is two tags |
 | B. Tag editing | Manager search/paging, tag undo/history, batch remove/rename, merge count, prompt-suggestion dismissal, `tag:` help | 1,000 tags and a destructive rename need the same manager surface |
-| C. Faces at scale | Groups/album paging, a Suggested queue, split before naming, orphan-label review after a model change, per-folder faces, video key frames | The engine has the verbs; the window shows 60/80/120 and no review of stale labels |
+| C. Faces at scale | Groups/album paging, a Suggested queue, split before naming, orphan-label review after a model change, per-folder faces (done), video key frames | The engine has the verbs; the window shows 60/80/120 and no review of stale labels |
 | D. Interop | XMP export of tags (`dc:subject`, `lr:hierarchicalSubject`) and face regions (`mwg-rs`), sidecars for formats that cannot be written | The one thing Diffractor does that we do not; it must not shift media dates without consent |
 | E. Proof | Migration 13→14 on a copy of the 6k index, a live People/tag run, the #185 corpus, O(n²) regroup | The three gates still open from the face pass |
 
@@ -47,25 +48,31 @@ not depend on the face database. A `tag_log` (schema 15) records rename/delete/m
 manager gets Undo. It will not undo a person's name or a face correction. **Consequence:** the two Undo
 buttons are separate by design; a single global history would need a third store and is rejected.
 
-**D4 — Search and paging are manager-local.** `tag_counts` gains `limit`/`offset`/`q`; the tree filters on
-the client for small libraries and asks the server beyond a threshold. The tree is the same path split used
-by `tag:`; no second tag model. **Consequence:** counts must remain over the whole scope, not the filtered
-page, or the chips would lie.
+**D4 — Search and paging are manager-local.** The manager filters the whole tag list on the client: a
+paged `tag_counts` would break the tree, whose parents must see their children. Counts stay over the whole
+scope, so the chips and the `2 from people` line can't lie. **Consequence:** a 1,000-tag library sends one
+list on open; that is a few tens of KB, while a filtered page would need a second query per keystroke.
 
 **D5 — Prompt suggestions are dismissible per file.** A `prompt_mutes(file, term_key)` table (schema 15)
 is consulted by `suggestedTags`; adding the term as a tag clears its mute. The prompt text stays in
 `info.ai_*`; nothing is generated. **Consequence:** a re-import of the same prompt does not resurrect a
 dismissed term.
 
-**D6 — XMP export is opt-in, staged and read back.** `dc:subject` + `lr:hierarchicalSubject`, and
-`mwg-rs` regions for confirmed faces (not suggested ones); sidecars where the file cannot be written.
-The export checks the file's mtime before and after, so the "tags do not change media dates" promise holds
-for the database path and is explicitly changed only by the export. **Consequence:** an export is a write
-path with backup, failure and read-back rules; it is the largest item and goes last.
+**D6 — XMP export is opt-in, staged and read back.** `digup export-tags` writes a `.xmp` sidecar beside
+every tagged file (`dc:subject` plus `lr:hierarchicalSubject` with `|`), and `EXIF.read` reads it back, so
+the export survives a rescan and a deletion still wins through `tag_mutes`. The media file is never
+written: the export is `Data.write` to `<file>.xmp` and the tests check the media's mtime. In-file writes
+are a separate opt-in and are refused by name (`--in-file`) until that decision is made. **Consequence:** a
+program that reads only in-file metadata won't see the tags; an in-file writer needs backup, atomic replace
+and the "tags do not change media dates" promise reworded.
 
-**D7 — A folder can say "no faces".** The folder rule gains a faces bit next to `looksPictures` and
-`ocrPictures`; a rule change requeues the files for the face store, not a reindex. The global switch stays.
-**Consequence:** `FaceStep.backfill` must read the bit `FileRecord` carries, like the look bit.
+**D7 — A folder can say "no faces".** The folder rule has a `facesPictures` bit next to `looksPictures` and
+`ocrPictures`; without the bit faces follow the look bit, so an older rule keeps them on. The crawler
+carries it on the row (`files.faces_pictures`, schema 16), the inline scan and `FaceStep.backfill` skip
+those pictures, and a changed bit only rewrites the column — no re-read, no reindex. **Consequence (v1):**
+turning the bit off stops future scans but does not delete faces already found in that folder; deleting
+them is the person's own action (Delete face data, or per-person Forget). A per-folder erase would need a
+helper op over a root and a confirmation, and is left for the next pass.
 
 **D8 — Clustering guard.** A full regroup over the real index is measured; >60 s or >20k faces switches to
 the online-centroid path. **Consequence:** the current Chinese Whispers is kept for v1 because it is
@@ -79,9 +86,9 @@ existing 60/80/120 caps become pages, not silent limits.
 waits in `reviewList`; the People window shows it with the old crop and Confirm/Forget. **Consequence:** the
 face store keeps the label anchor and embedding copy, as the fork designed; no file is read again.
 
-**D11 — One-way schemas.** Index 14, faces 3 (tag_name is 2), tag log/prompt mutes 15. Each is a backup
-point; the Windows shell and helper must ship together. **Consequence:** 0.1.26/0.1.27 cannot open the
-index after the migration; the release notes say so.
+**D11 — One-way schemas.** Index 16 (faces bit), faces 2 (`tag_name`), tag log/prompt mutes 15. Each is a
+backup point; the Windows shell and helper must ship together. **Consequence:** 0.1.26/0.1.27 cannot open
+the index after the migration; the release notes say so.
 
 ## 4. First slice: one hierarchy
 
@@ -100,7 +107,8 @@ index after the migration; the release notes say so.
 2. **B / manager**: search + paging, tag log + Undo, batch remove/rename, prompt dismissal.
 3. **A / identity**: same-name rendering and aliases/synonyms; a person's alias can become a tag synonym.
 4. **C / faces**: paging, Suggested tab, split before naming, orphan review.
-5. **D / per-folder and video**; **E / XMP export** last.
+5. **D / XMP export** (sidecar done; in-file writes await the decision); **per-folder faces** done in the
+   same pass.
 6. **Proof**: migration on a copy, live People/tag run, #185, O(n²) measurement.
 
 The three open face gates (G13 live window, G14 6k backfill/regroup, G15 #185) stay in `GATES-faces.md`;
@@ -111,8 +119,14 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
 - **A hierarchy** (commit `69e1373`): schema 14, `tagName` `|`→`/`, migration of tags/aliases/mutes, tree in
   the manager, `tag:` both spellings. A SQLite copy of the real 6,044-file index went 11 → 14 with the same
   files and 164,681 vectors.
-- **B manager** (this pass): filter box, Undo that restores the tag tables **and** the people's tag names
+- **B manager** (commit `be14cab`): filter box, Undo that restores the tag tables **and** the people's tag names
   (`tag_log`, schema 15), batch **Untag:**, per-file prompt-suggestion dismissal (`prompt_mutes`, schema 15),
   and the `tag:` hint in the query box. Faces groups/albums page with `offset` and Show more.
-- **Next**: A identity (aliases/synonyms, same-name rendering), C Suggested/orphan review/per-folder faces/
-  video, D XMP export (needs the write/sidecar decision), then G13–G15.
+- **D interop, per-folder faces** (this pass): `digup export-tags [--dry-run]` writes `dc:subject` /
+  `lr:hierarchicalSubject` `.xmp` sidecars (the media's mtime is unchanged and the test asserts it), the
+  reader takes them back so an export survives a rescan, and `--in-file` is refused until that decision.
+  A folder's `Faces` checkbox (`facesPictures`, schema 16) keeps its pictures indexed but out of the face
+  scan; a changed bit rewrites only `files.faces_pictures`. The 6,044-file copy went 15 → 16 with the same
+  files and 164,681 vectors.
+- **Next**: A identity (aliases/synonyms, same-name rendering), C Suggested/orphan review, video key
+  frames, then G13–G15 and the live manager Undo/Untag run.

@@ -119,12 +119,16 @@ pub struct RootRule {
     /// Read the words on a PDF's scanned pages.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ocr_scans: Option<bool>,
+    /// Find faces in the pictures. None for a rule saved before the bit: its look bit said it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub faces_pictures: Option<bool>,
 }
 
 impl Default for RootRule {
     fn default() -> Self {
         RootRule { kinds: Vec::new(), shallow: false, audio_tags: None, audio_content: None, skip_types: Vec::new(),
-                   ocr_pictures: None, looks_pictures: None, looks_documents: None, ocr_scans: None }
+                   ocr_pictures: None, looks_pictures: None, looks_documents: None, ocr_scans: None,
+                   faces_pictures: None }
     }
 }
 

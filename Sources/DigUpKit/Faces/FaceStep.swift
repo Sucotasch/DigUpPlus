@@ -170,7 +170,7 @@ public final class FaceStep {
     public func backfill(_ files: [FileRecord], minSide: Int, shouldStop: () -> Bool = { false },
                          progress: (Int, Int) -> Void = { _, _ in }, grouped: (Int) -> Void = { _ in }) -> Int {
         guard let store = try? openStore() else { return 0 }   // the program starts with the first picture, not before
-        let waiting = files.filter { $0.kind == .image && $0.state == "done" }
+        let waiting = files.filter { $0.kind == .image && $0.state == "done" && $0.facesPictures }
             .sorted { $0.mtime > $1.mtime }
             .filter { (try? store.needsScan(path: $0.path, size: $0.size, mtime: Int64($0.mtime), signature: FaceWorker.signature)) ?? true }
         let scratch = FileManager.default.temporaryDirectory

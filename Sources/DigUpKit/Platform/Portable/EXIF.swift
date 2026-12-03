@@ -18,8 +18,26 @@ struct EXIF {
     var model: String?
     var userComment: String?
 
-    /// Reads the file's headers, not the file. Nil when it has no EXIF, XMP, IPTC or prompt block this reader knows.
+    /// Reads the file's headers and its `.xmp` sidecar, if there is one. Nil when neither has a block this reader knows.
     static func read(_ url: URL) -> EXIF? {
+        let base = readFile(url)
+        let sidecar = URL(fileURLWithPath: url.path + ".xmp")
+        // A stray huge `.xmp` is not a sidecar worth decoding: the reader's own cap applies after the bytes are in.
+        let attributes = try? FileManager.default.attributesOfItem(atPath: sidecar.path)
+        guard let size = attributes?[.size] as? Int, size <= 8 << 20,
+              let text = try? String(contentsOf: sidecar, encoding: .utf8),
+              let parsed = XMPReader.parse(text) else { return base }
+        var exif = base ?? EXIF()
+        exif.tags.append(contentsOf: parsed.subjects)
+        exif.tags.append(contentsOf: parsed.hierarchical)
+        var seen = Set<String>()
+        exif.tags = exif.tags.compactMap { IndexStore.tagName($0)?.name }
+            .filter { seen.insert($0.lowercased()).inserted }
+        return exif
+    }
+
+    /// The file's own headers, without the sidecar.
+    private static func readFile(_ url: URL) -> EXIF? {
         guard let file = FileBytes(url), let start = file.bytes(0, 12) else { return nil }
         if start[0] == 0xFF, start[1] == 0xD8 { return jpeg(file) }
         let tiffHeaders: [[UInt8]] = [[0x49, 0x49, 0x2A, 0x00], [0x4D, 0x4D, 0x00, 0x2A]]
