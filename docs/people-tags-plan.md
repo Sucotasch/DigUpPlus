@@ -1,0 +1,107 @@
+# People and tags: one remaining plan
+
+Status: 2026-12-03. v1 tags and the face layer are in the tree (commits through `ffd8335`). This plan ties
+what is left of both, because they now share one object: a tag that names a person. The detailed scenario
+reviews are `docs/tags-scenarios.md` and `docs/faces-scenarios.md`; the original designs are
+`docs/tags-plan.md` and `docs/faces-plan.md`.
+
+## 1. The shared model
+
+- **One hierarchy separator: `/`.** A tag is a path (`People/Helena`, `Places/Kyoto/Temples`). The
+  files' `lr:hierarchicalSubject` uses `|`; it becomes `/` on read and in the one-time migration. `tag:`
+  accepts both spellings in a query for compatibility.
+- **One tag per name.** Two people called Sam share `People/Sam`; the People window keeps them apart by
+  person id and the tag manager shows `2 from people`. A qualifier (`Sam (2)`) or a person-id suffix is a
+  later decision, not a hidden auto-rename.
+- **Provenance is shown, never used as a veto.** A tag comes from the person (`user`), the file
+  (`embedded`), or a face (`face:<id>`). Renaming or deleting any of them persists: imported tags use
+  `tag_aliases`/`tag_mutes`, a face tag is the person's `tag_name` (rename / turn off).
+- **No media writes in v1.** Tags and names live in `index.sqlite` and `faces.sqlite`; XMP/sidecar export
+  is the last phase and will be opt-in, staged and read back.
+
+## 2. What is left
+
+| Workstream | Items | Why together |
+| --- | --- | --- |
+| A. Hierarchy | `People|Helena` → `People/Helena`, schema migration, tree in the tag manager, `tag:` both separators, same-name rendering | The face bridge already writes `People/…`; imported tags still write `People|…`, so one person is two tags |
+| B. Tag editing | Manager search/paging, tag undo/history, batch remove/rename, merge count, prompt-suggestion dismissal, `tag:` help | 1,000 tags and a destructive rename need the same manager surface |
+| C. Faces at scale | Groups/album paging, a Suggested queue, split before naming, orphan-label review after a model change, per-folder faces, video key frames | The engine has the verbs; the window shows 60/80/120 and no review of stale labels |
+| D. Interop | XMP export of tags (`dc:subject`, `lr:hierarchicalSubject`) and face regions (`mwg-rs`), sidecars for formats that cannot be written | The one thing Diffractor does that we do not; it must not shift media dates without consent |
+| E. Proof | Migration 13→14 on a copy of the 6k index, a live People/tag run, the #185 corpus, O(n²) regroup | The three gates still open from the face pass |
+
+## 3. Decisions and their consequences
+
+**D1 — Normalize `|` to `/` everywhere.** `IndexStore.tagName` replaces `|`; new reads are normalized
+immediately. Schema 14 migrates existing `tags`, `tag_aliases` and `tag_mutes`: a tag with `|` is renamed,
+or merged into the existing `/` tag (file rows union, the old id goes). A user tag that intentionally
+contains `|` becomes a hierarchy; `|` is not a safe literal in a path vocabulary. **Checked:** the EXIF
+reader already passes every tag through `tagName`, so only stored rows and aliases need the migration.
+
+**D2 — Same-name people share one tag.** The tag is a label, not an identity; `tag:Sam` returning both
+people's photos is honest. The People window counts two persons; the manager shows `2 from people`. A
+qualifier is only needed if a user asks; it must not be invented. **Checked:** `setFaceTags` is keyed by
+tag, so two persons with the same tag already share it; no data change.
+
+**D3 — Tag undo is its own log.** Faces have `faces.sqlite` `op_log`; tags are in `index.sqlite` and must
+not depend on the face database. A `tag_log` (schema 15) records rename/delete/merge/batch edits; the
+manager gets Undo. It will not undo a person's name or a face correction. **Consequence:** the two Undo
+buttons are separate by design; a single global history would need a third store and is rejected.
+
+**D4 — Search and paging are manager-local.** `tag_counts` gains `limit`/`offset`/`q`; the tree filters on
+the client for small libraries and asks the server beyond a threshold. The tree is the same path split used
+by `tag:`; no second tag model. **Consequence:** counts must remain over the whole scope, not the filtered
+page, or the chips would lie.
+
+**D5 — Prompt suggestions are dismissible per file.** A `prompt_mutes(file, term_key)` table (schema 15)
+is consulted by `suggestedTags`; adding the term as a tag clears its mute. The prompt text stays in
+`info.ai_*`; nothing is generated. **Consequence:** a re-import of the same prompt does not resurrect a
+dismissed term.
+
+**D6 — XMP export is opt-in, staged and read back.** `dc:subject` + `lr:hierarchicalSubject`, and
+`mwg-rs` regions for confirmed faces (not suggested ones); sidecars where the file cannot be written.
+The export checks the file's mtime before and after, so the "tags do not change media dates" promise holds
+for the database path and is explicitly changed only by the export. **Consequence:** an export is a write
+path with backup, failure and read-back rules; it is the largest item and goes last.
+
+**D7 — A folder can say "no faces".** The folder rule gains a faces bit next to `looksPictures` and
+`ocrPictures`; a rule change requeues the files for the face store, not a reindex. The global switch stays.
+**Consequence:** `FaceStep.backfill` must read the bit `FileRecord` carries, like the look bit.
+
+**D8 — Clustering guard.** A full regroup over the real index is measured; >60 s or >20k faces switches to
+the online-centroid path. **Consequence:** the current Chinese Whispers is kept for v1 because it is
+explainable and deterministic; the guard is a measured threshold, not a guess.
+
+**D9 — Faces paging and Suggested.** `faces_groups` and `faces_album` gain `offset`; the album's
+Confirmed/Suggested is the v1 review, a separate Suggested tab is a later UI. **Consequence:** the
+existing 60/80/120 caps become pages, not silent limits.
+
+**D10 — Orphan labels get a review list.** After a model change, a label whose face cannot be reattached
+waits in `reviewList`; the People window shows it with the old crop and Confirm/Forget. **Consequence:** the
+face store keeps the label anchor and embedding copy, as the fork designed; no file is read again.
+
+**D11 — One-way schemas.** Index 14, faces 3 (tag_name is 2), tag log/prompt mutes 15. Each is a backup
+point; the Windows shell and helper must ship together. **Consequence:** 0.1.26/0.1.27 cannot open the
+index after the migration; the release notes say so.
+
+## 4. First slice: one hierarchy
+
+1. `IndexStore.schemaVersion = 14`; `tagName` normalizes `|` to `/`; `migrateTagHierarchy` merges/renames
+   stored tags, aliases and mutes. The EXIF reader needs no edit (it already calls `tagName`).
+2. `tag:` and `resolvedTagKey` accept both separators; a suffix search (`tag:Jane`) works for
+   `People/Jane` and any legacy `People|Jane` before the migration.
+3. The tag manager renders the path as an indented, collapsible tree; `People` is a heading, `People/Helena`
+   a tag with the same star/rename/delete; the source line stays.
+4. Tests: `tagName("A|B")`, a stored `People|Jane` migrates and merges with an existing `People/Jane`,
+   `replaceEmbeddedTags(["People|Jane"])`, `taggedIDs("Jane")`, aliases/mutes survive the rename.
+
+## 5. Order
+
+1. **A / hierarchy** (this pass): schema 14, tree, tests; no media writes, no face schema change.
+2. **B / manager**: search + paging, tag log + Undo, batch remove/rename, prompt dismissal.
+3. **A / identity**: same-name rendering and aliases/synonyms; a person's alias can become a tag synonym.
+4. **C / faces**: paging, Suggested tab, split before naming, orphan review.
+5. **D / per-folder and video**; **E / XMP export** last.
+6. **Proof**: migration on a copy, live People/tag run, #185, O(n²) measurement.
+
+The three open face gates (G13 live window, G14 6k backfill/regroup, G15 #185) stay in `GATES-faces.md`;
+this plan adds gates for the hierarchy (migration, tree, no tag loss) and the tag manager.

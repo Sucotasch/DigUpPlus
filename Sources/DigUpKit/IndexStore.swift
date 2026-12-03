@@ -33,7 +33,7 @@ public struct FileRecord: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 13
+    static let schemaVersion: Int64 = 14
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -153,6 +153,7 @@ public final class IndexStore {
             if (1...10).contains(version) { try migrateSearchIndexes() }
             if (1...11).contains(version) { try migrateTags() }
             if (1...12).contains(version) { try migrateTagRules() }
+            if (1...13).contains(version) { try migrateTagHierarchy() }
         }
         try checkPhashRecipe()
     }
@@ -426,6 +427,48 @@ public final class IndexStore {
             """)
     }
 
+    /// Schema 13 → 14: one hierarchy spelling. A stored `People|Jane` (an old Lightroom import) becomes
+    /// `People/Jane`; if that tag already exists the file rows are unioned and the old id goes. Aliases and mutes
+    /// follow their keys. `IndexStore.tagName` normalizes new reads, so this only converts what is already stored.
+    private func migrateTagHierarchy() throws {
+        var legacy: [(id: Int64, name: String)] = []
+        try db.query("SELECT id, name FROM tags WHERE key LIKE '%|%'") { legacy.append(($0.int(0), $0.text(1) ?? "")) }
+        for tag in legacy {
+            guard let (newName, newKey) = Self.tagName(tag.name) else { continue }
+            if let existing = try tagIDIfExists(key: newKey), existing != tag.id {
+                try db.run("""
+                    INSERT OR IGNORE INTO file_tags(file, tag, source)
+                    SELECT file, ?, source FROM file_tags WHERE tag = ?
+                    """, [.int(existing), .int(tag.id)])
+                try db.run("DELETE FROM file_tags WHERE tag = ?", [.int(tag.id)])
+                try db.run("DELETE FROM tags WHERE id = ?", [.int(tag.id)])
+            } else {
+                try db.run("UPDATE tags SET name = ?, key = ? WHERE id = ?",
+                           [.text(newName), .text(newKey), .int(tag.id)])
+            }
+        }
+        var aliases: [(old: String, new: String)] = []
+        try db.query("SELECT old_key, new_key FROM tag_aliases WHERE old_key LIKE '%|%' OR new_key LIKE '%|%'") {
+            aliases.append(($0.text(0) ?? "", $0.text(1) ?? ""))
+        }
+        for alias in aliases {
+            let oldKey = Self.tagName(alias.old)?.key ?? alias.old
+            let newKey = Self.tagName(alias.new)?.key ?? alias.new
+            guard oldKey != alias.old || newKey != alias.new else { continue }
+            try db.run("INSERT OR IGNORE INTO tag_aliases(old_key, new_key) VALUES(?, ?)", [.text(oldKey), .text(newKey)])
+            try db.run("DELETE FROM tag_aliases WHERE old_key = ?", [.text(alias.old)])
+        }
+        var mutes: [(key: String, file: Int64)] = []
+        try db.query("SELECT key, file FROM tag_mutes WHERE key LIKE '%|%'") { mutes.append(($0.text(0) ?? "", $0.int(1))) }
+        for mute in mutes {
+            let key = Self.tagName(mute.key)?.key ?? mute.key
+            guard key != mute.key else { continue }
+            try db.run("INSERT OR IGNORE INTO tag_mutes(key, file) VALUES(?, ?)", [.text(key), .int(mute.file)])
+            try db.run("DELETE FROM tag_mutes WHERE key = ? AND file = ?", [.text(mute.key), .int(mute.file)])
+        }
+        try db.execute("PRAGMA user_version = 14")
+    }
+
     /// The fingerprint recipe changed: every stored hash was made the old way, and two recipes together would group
     /// nothing. They go, to be computed again; the pictures and their vectors are untouched.
     private func checkPhashRecipe() throws {
@@ -521,7 +564,10 @@ public final class IndexStore {
     /// longer than 200 characters is not a tag. Nil for an empty result.
     public static func tagName(_ raw: String) -> (name: String, key: String)? {
         let collapsed = raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        let name = collapsed.unicodeScalars.filter {
+        // One hierarchy spelling: Lightroom's `A|B` becomes `A/B`, so an imported person and a face's
+        // `People/Name` are the same tag. `|` is not a literal in a path vocabulary.
+        let slashed = collapsed.replacingOccurrences(of: "|", with: "/")
+        let name = slashed.unicodeScalars.filter {
             !CharacterSet.controlCharacters.contains($0)
         }.map(String.init).joined().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 200 else { return nil }

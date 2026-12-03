@@ -3,8 +3,8 @@
 import FoundationXML
 #endif
 
-/// The XMP fields tags and prompts come from. `dc:subject` is the flat keyword list; `lr:hierarchicalSubject` keeps a
-/// Lightroom path as one tag ("People|Jane") because this version has no tag tree.
+/// The XMP fields tags and prompts come from. `dc:subject` is the flat keyword list; `lr:hierarchicalSubject` is a
+/// Lightroom path whose `|` separator `IndexStore.tagName` turns into `/` (one hierarchy with the face tags).
 struct XMPFields: Sendable {
     var subjects: [String] = []
     var hierarchical: [String] = []

@@ -5336,13 +5336,42 @@ async function tagManager() {
   const box = element("div", "modal-box tag-manager");
   box.append(element("h2", "", "Tags"));
   const list = element("div", "tag-manager-list");
+  const collapsed = new Set();
   const fill = () => {
     list.replaceChildren();
     if (!tags.length) list.append(element("div", "tag-empty", "No tags yet"));
-    const ordered = [...tags].sort((left, right) =>
-      (Number(isFavoriteTag(right.name)) - Number(isFavoriteTag(left.name))) || (right.count - left.count));
+    const ordered = [...tags].sort((left, right) => left.name.localeCompare(right.name));
+    const tagNames = new Set(tags.map((tag) => tag.name.toLowerCase()));
+    const seen = new Set();
+    // A path is a tree: `People/Helena` sits under a People heading, and a heading collapses its branch.
+    const hidden = (name) => {
+      const parts = name.split("/").filter(Boolean);
+      let prefix = "";
+      for (let i = 0; i < parts.length - 1; i++) {
+        prefix = prefix ? prefix + "/" + parts[i] : parts[i];
+        if (collapsed.has(prefix)) return true;
+      }
+      return false;
+    };
     for (const tag of ordered) {
+      const parts = tag.name.split("/").filter(Boolean);
+      for (let i = 0; i < parts.length - 1; i++) {
+        const prefix = parts.slice(0, i + 1).join("/");
+        if (tagNames.has(prefix.toLowerCase()) || seen.has(prefix) || hidden(prefix)) continue;
+        seen.add(prefix);
+        const heading = element("div", "tag-manager-row tag-manager-heading");
+        heading.style.paddingLeft = `${i * 16}px`;
+        const toggle = element("button", "tag-toggle", collapsed.has(prefix) ? "\u25B8" : "\u25BE");
+        toggle.onclick = () => {
+          if (collapsed.has(prefix)) collapsed.delete(prefix); else collapsed.add(prefix);
+          fill();
+        };
+        heading.append(toggle, element("span", "tag-manager-name", parts[i]));
+        list.append(heading);
+      }
+      if (hidden(tag.name)) continue;
       const row = element("div", "tag-manager-row");
+      row.style.paddingLeft = `${Math.max(0, parts.length - 1) * 16}px`;
       const favorite = isFavoriteTag(tag.name);
       const star = element("button", "tag-star" + (favorite ? " on" : ""), favorite ? "\u2605" : "\u2606");
       star.title = favorite ? "Remove from favorites" : "Add to favorites";

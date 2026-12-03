@@ -45,6 +45,33 @@ import Testing
         #expect(Set(try store.taggedIDs("Sam")) == Set([photo]))
     }
 
+    @Test func oneHierarchySpellingIsUsedEverywhere() throws {
+        #expect(IndexStore.tagName("People|Jane")?.name == "People/Jane")
+        #expect(IndexStore.tagName("People|Jane")?.key == "people/jane")
+        #expect(SearchText.tagConstraint("tag:People|Jane").tags == ["People|Jane"])
+        let store = try IndexStore(directory: folder)
+        let photo = try file(store, "jane.jpg")
+        try store.replaceEmbeddedTags(["People|Jane"], forFile: photo)
+        #expect(try store.tags(ofFile: photo).map(\.name) == ["People/Jane"])
+        #expect(try store.taggedIDs("People|Jane") == [photo])
+        #expect(try store.taggedIDs("Jane") == [photo])
+    }
+
+    @Test func aStoredLightroomPathMergesWithTheSlashTag() throws {
+        let store = try IndexStore(directory: folder)
+        let photo = try file(store, "jane.jpg")
+        try store.addTags(["People/Jane"], toFile: photo)
+        try store.db.run("INSERT INTO tags(name, key) VALUES('People|Jane', 'people|jane')")
+        var legacy: Int64 = 0
+        try store.db.query("SELECT id FROM tags WHERE key = 'people|jane'") { legacy = $0.int(0) }
+        try store.db.run("INSERT INTO file_tags(file, tag, source) VALUES(?, ?, 'embedded')",
+                         [.int(photo), .int(legacy)])
+        try store.db.execute("PRAGMA user_version = 13")
+        let reopened = try IndexStore(directory: folder)
+        #expect(try reopened.tags(ofFile: photo).map(\.name) == ["People/Jane"])
+        #expect(try reopened.taggedIDs("Jane") == [photo])
+    }
+
     @Test func aRemovedImportedTagStaysRemovedAndAddingItBackLiftsTheMute() throws {
         let store = try IndexStore(directory: folder)
         let photo = try file(store, "beach.jpg")

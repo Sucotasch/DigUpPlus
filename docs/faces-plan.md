@@ -176,6 +176,48 @@ design doc is `docs/person-recognition.md`. Port it with attribution; our tags t
 - **Backfill has no idle gate in the fork** — Decision 8.
 - **Fork's person search caps candidates at 500** — Decision 4 removes the cap.
 
+### UI review, 2026-12-03: the ported People window vs Diffractor
+
+> Update, 2026-12-03: the four gaps below are closed in the People window — the album marks Confirmed and
+> Suggested and offers Confirm / Not this person / Ignore / Someone else, a person can be Forgotten, and
+> "Delete face data" clears the `People/…` tags first. This section is the comparison that drove them.
+
+The window is `rahulsaipandit/DigUp`'s Picasa-style "name this face" page, not a rebuild of Diffractor's
+review loop. It does:
+
+- **To name**: cards of up to six sample faces per group, the face/photo counts, a Name box, "or: this is…"
+  to add the group to an existing person, "Show all" (80 faces), and "Not a person" for the whole group.
+- **Show all**: each face has an × that calls `faces_ignore` — a **global** "leave this face out (not
+  offered or searched again)", not "this face is someone else".
+- **People**: a sample face, name, photo count, "Photos", inline Rename, and "Same as…" to merge two people.
+- **Album**: the newest 120 photos.
+- **Undo**: one step back over the whole face book.
+
+Diffractor's model (its `docs/faces.md`) is different: **Unknown** groups are named, then each person's
+page lists **Suggested** faces to confirm or rule out one by one; a suggestion never becomes a name by
+itself, every confirmation is one more example, and ruled-out/hidden faces are remembered. The face book
+is separate from the index and survives a rebuild.
+
+The engine here already has the pieces — `reject(face:notPerson:)` (a per-person rejection that
+re-clustering respects), `confirm/move/split/dissolve`, `restore(ignored)` and `auto` labels from
+`FaceMatching` — but the window exposes only global ignore and group-level "Not a person". Concrete gaps:
+
+1. **No per-person "Not this person" in the UI.** `faces_not_person` is handled by `faceOp` but
+   `people.js` never calls it; a wrong face in a named person can only be ignored globally or undone.
+2. **No Suggested/Confirmed split.** `album(of:)` includes `auto` labels by default, so the person card's
+   photo count includes suggestions; `FaceTags` counts only confirmed labels (`includeSuggested: false`),
+   so the card and `tag:People/…` can disagree. The album should mark each photo and offer Confirm/Not this
+   person, or the card should say "N confirmed, M suggested".
+3. **No split/move/restore in the UI.** The backend has them; a face that is someone else cannot be moved
+   from one person to another, and an ignored face cannot be brought back.
+4. **Delete face data leaves the tags.** `delete_face_data` deletes `faces.sqlite` only; the
+   `People/<name>` rows in `index.sqlite` survive as user-visible tags. It should clear `source LIKE
+   'face:%'` too (a `digup faces forget-tags` step), or say that tags are kept.
+
+The next UI patch is one PR: `faces_album` returns the label source, the person page renders
+Confirmed/Suggested with Confirm / Not this person / Ignore, and `faces_split`/`faces_restore` are added
+to `faceOp`; then `delete_face_data` clears the face-sourced tags.
+
 ### Order of work
 
 1. #217 fix + regression (independent, small).
