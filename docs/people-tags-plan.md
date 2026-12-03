@@ -82,8 +82,11 @@ the online-centroid path. **Consequence:** the current Chinese Whispers is kept 
 explainable and deterministic; the guard is a measured threshold, not a guess.
 
 **D9 — Faces paging and Suggested.** `faces_groups` and `faces_album` gain `offset`; the album's
-Confirmed/Suggested is the v1 review, a separate Suggested tab is a later UI. **Consequence:** the
-existing 60/80/120 caps become pages, not silent limits.
+Confirmed/Suggested is the v1 review, and the Suggested tab lists every unconfirmed match a person has, with
+the same tile and corrections the album uses (Confirm / Not this person / Ignore / Someone else). A
+confirmed suggestion becomes a `user` label; a suggestion never writes a tag. **Consequence:** the queue is
+one request for all people (`faces_suggestions`), and its badge is `counts.suggested`, a label count that
+ignores copies — the list itself folds copies as the album does.
 
 **D10 — Orphan labels get a review list.** After a model change, a label whose face cannot be reattached
 waits in `reviewList`; the People window shows it with the old crop, the person's name and one action,
@@ -140,8 +143,13 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
 - **C review** (this pass): the People window's **Needs review** card lists labels whose face could not be
   found again, with the old crop and one **Remove label** action (`faces_review_forget`, undoable). The
   photo keeps the name until it is removed, and a re-scan that matches takes the label back by itself.
+- **Suggested tab** (this pass): every unconfirmed match of every named person in one queue
+  (`faces_suggestions`), with the album's own tile and corrections; the badge is `counts.suggested`. A
+  suggestion still writes no tag until it is confirmed. The window was opened live over CDP and the tab
+  renders its empty state without a page error.
 - **Found live (G13, fixed)**: the tag manager's tag name rendered as `[object HTMLSpanElement]` — `element()`
   takes text, not a child — so no name and no source line showed. Fixed; `element()` now warns when handed a
   node. The live run also migrated `faces.sqlite` 1 → 2 (the blocked check) and confirmed filter, rename,
   delete and Undo on the real window.
-- **Next**: a Suggested tab, video key frames, then G13's People window, G14 and G15.
+- **Next**: G13 with a populated People window, G14 and G15. Video key frames stay out of v1 (photo-only,
+  as agreed).

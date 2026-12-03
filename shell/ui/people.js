@@ -343,9 +343,51 @@ function personCard(person) {
   return card;
 }
 
+/// One photo in a person's album or the Suggested queue: the picture, its Confirmed/Suggested badge and the
+/// corrections. `refresh` redraws whatever showed it.
+function photoTile(entry, person, refresh) {
+  const image = el("img", { loading: "lazy", title: entry.path });
+  if (direct.test(entry.path)) image.src = fileURL(entry.path);
+  else ask({ op: "render", path: entry.path, kind: "image", pixels: 256 }).then((r) => { image.src = fileURL(r.image); }).catch(() => {});
+  const suggested = entry.source === "auto";
+  const badge = el("span", { class: `badge ${suggested ? "suggested" : "confirmed"}` },
+                      suggested ? "Suggested" : "Confirmed");
+  const actions = el("div", { class: "photo-actions" });
+  const act = (label, work) => {
+    const button = el("button", { class: "link" }, label);
+    button.onclick = async () => {
+      try { await work(); await refresh(); } catch (error) { say(String(error), true); }
+    };
+    return button;
+  };
+  if (entry.face != null) {
+    if (suggested) {
+      actions.append(act("Confirm", () => ask({ op: "faces_confirm", face: entry.face, person: person.id })));
+    }
+    actions.append(act("Not this person", () => ask({ op: "faces_not_person", face: entry.face, person: person.id })));
+    actions.append(act("Ignore", () => ask({ op: "faces_ignore", faces: [entry.face] })));
+    const someoneElse = el("button", { class: "link" }, "Someone else");
+    someoneElse.onclick = () => {
+      const input = el("input", { type: "text", placeholder: "Who?", maxLength: 200 });
+      const go = el("button", { class: "link" }, "Name");
+      actions.replaceChildren(input, go);
+      input.focus();
+      go.onclick = async () => {
+        const text = input.value.trim();
+        if (!text) return;
+        try { await ask({ op: "faces_split", person: person.id, faces: [entry.face], name: text }); await refresh(); }
+        catch (error) { say(String(error), true); }
+      };
+      input.onkeydown = (event) => { if (event.key === "Enter") go.click(); };
+    };
+    actions.append(someoneElse);
+  }
+  return el("figure", { class: "photo" }, image, badge, actions);
+}
+
 async function showAlbum(person) {
   const box = $("album");
-  for (const id of ["groups", "people"]) $(id).hidden = true;
+  for (const id of ["groups", "people", "suggested"]) $(id).hidden = true;
   box.hidden = false;
   const back = el("button", { class: "plain" }, "‹ People");
   back.onclick = () => show("people");
@@ -353,57 +395,44 @@ async function showAlbum(person) {
   const reply = await ask({ op: "faces_album", person: person.id, limit: 120 });
   const grid = el("div", { class: "photos" });
   const refresh = async () => { await showAlbum(person); await refreshCounts(); };
-  const tile = (entry) => {
-    const image = el("img", { loading: "lazy", title: entry.path });
-    if (direct.test(entry.path)) image.src = fileURL(entry.path);
-    else ask({ op: "render", path: entry.path, kind: "image", pixels: 256 }).then((r) => { image.src = fileURL(r.image); }).catch(() => {});
-    const suggested = entry.source === "auto";
-    const badge = el("span", { class: `badge ${suggested ? "suggested" : "confirmed"}` },
-                        suggested ? "Suggested" : "Confirmed");
-    const actions = el("div", { class: "photo-actions" });
-    const act = (label, work) => {
-      const button = el("button", { class: "link" }, label);
-      button.onclick = async () => {
-        try { await work(); await refresh(); } catch (error) { say(String(error), true); }
-      };
-      return button;
-    };
-    if (entry.face != null) {
-      if (suggested) {
-        actions.append(act("Confirm", () => ask({ op: "faces_confirm", face: entry.face, person: person.id })));
-      }
-      actions.append(act("Not this person", () => ask({ op: "faces_not_person", face: entry.face, person: person.id })));
-      actions.append(act("Ignore", () => ask({ op: "faces_ignore", faces: [entry.face] })));
-      const someoneElse = el("button", { class: "link" }, "Someone else");
-      someoneElse.onclick = () => {
-        const input = el("input", { type: "text", placeholder: "Who?", maxLength: 200 });
-        const go = el("button", { class: "link" }, "Name");
-        actions.replaceChildren(input, go);
-        input.focus();
-        go.onclick = async () => {
-          const text = input.value.trim();
-          if (!text) return;
-          try { await ask({ op: "faces_split", person: person.id, faces: [entry.face], name: text }); await refresh(); }
-          catch (error) { say(String(error), true); }
-        };
-        input.onkeydown = (event) => { if (event.key === "Enter") go.click(); };
-      };
-      actions.append(someoneElse);
-    }
-    return el("figure", { class: "photo" }, image, badge, actions);
-  };
-  for (const entry of reply.photos) grid.append(tile(entry));
+  for (const entry of reply.photos) grid.append(photoTile(entry, person, refresh));
   box.append(el("p", { class: "sub" }, `${plural(reply.total, "photo", "photos")}${reply.total > reply.photos.length ? `, the newest ${reply.photos.length} shown` : ""}`), grid);
   if (reply.total > reply.photos.length) {
     const more = el("button", { class: "plain" }, "Show more photos");
     more.onclick = async () => {
       try {
         const next = await ask({ op: "faces_album", person: person.id, limit: 120, offset: grid.children.length });
-        for (const entry of next.photos) grid.append(tile(entry));
+        for (const entry of next.photos) grid.append(photoTile(entry, person, refresh));
         if (grid.children.length >= next.total) more.remove();
       } catch (error) { say(String(error), true); }
     };
     box.append(more);
+  }
+}
+
+// MARK: The suggestions
+
+/// Photos the matcher thinks are a named person, unconfirmed: one card a person, the same tile and corrections the
+/// album uses. Confirming one makes it a `user` label; a copy carries it.
+async function renderSuggested() {
+  const box = $("suggested");
+  box.replaceChildren();
+  const reply = await ask({ op: "faces_suggestions", limit: 120 });
+  $("suggested-count").textContent = reply.total > 0 ? String(reply.total) : "";
+  if (!reply.people.length) {
+    box.append(el("p", { class: "note" }, "No suggestions right now. They come from the named people as photos are scanned."));
+    return;
+  }
+  const refresh = async () => { await renderSuggested(); await refreshCounts(); };
+  for (const group of reply.people) {
+    const person = people.find((one) => one.id === group.id) ?? { id: group.id, name: group.name };
+    const card = el("div", { class: "card" });
+    card.append(el("div", { class: "name" }, group.name),
+      el("p", { class: "sub" }, `${plural(group.photos.length, "photo", "photos")} the matcher thinks are ${group.name}`));
+    const grid = el("div", { class: "photos" });
+    for (const entry of group.photos) grid.append(photoTile(entry, person, refresh));
+    card.append(grid);
+    box.append(card);
   }
 }
 
@@ -414,6 +443,7 @@ async function refreshCounts() {
   people = list.people;
   $("people-count").textContent = people.length > 0 ? String(people.length) : "";
   $("groups-count").textContent = status.groups > 0 ? String(status.groups) : "";
+  $("suggested-count").textContent = status.suggested > 0 ? String(status.suggested) : "";
   const left = status.faces - status.named_faces;
   const pending = status.pending ?? 0;
   const total = status.total ?? 0;
@@ -427,10 +457,12 @@ async function refreshCounts() {
 async function show(name) {
   tab = name;
   for (const button of document.querySelectorAll("#tabs button")) button.setAttribute("aria-selected", String(button.dataset.tab === name));
-  for (const id of ["groups", "people", "album"]) $(id).hidden = id !== name;
+  for (const id of ["groups", "people", "suggested", "album"]) $(id).hidden = id !== name;
   try {
     await refreshCounts();
-    if (name === "groups") await renderGroups(); else await renderPeople();
+    if (name === "groups") await renderGroups();
+    else if (name === "suggested") await renderSuggested();
+    else await renderPeople();
   } catch (error) {
     const box = $(name);
     box.replaceChildren(el("p", { class: "error" }, `Can't read the faces: ${error}`));

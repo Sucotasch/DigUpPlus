@@ -22,7 +22,8 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
     case "faces_status":
         let c = try store.counts()
         return ["faces": c.faces, "photos": c.photosWithFaces, "scanned": c.scanned, "failed": c.failed, "groups": c.groups,
-                "people": c.people, "named_faces": c.namedFaces, "unnamed_faces": c.ungroupedFaces]
+                "people": c.people, "named_faces": c.namedFaces, "unnamed_faces": c.ungroupedFaces,
+                "suggested": c.suggested]
     case "faces_groups":
         let sample = min(max(request["sample"] as? Int ?? 6, 1), 12)
         let limit = request["limit"] as? Int ?? 100
@@ -46,6 +47,15 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
         }]
     case "faces_ungrouped":
         return ["faces": try store.ungroupedFaces(limit: request["limit"] as? Int ?? 40).map(cropJSON)]
+    case "faces_suggestions":
+        let limit = max(1, request["limit"] as? Int ?? 120)
+        let groups = try store.suggestions(limit: limit)
+        return ["total": groups.reduce(0) { $0 + $1.photos.count }, "people": groups.map { group in
+            ["id": group.person.id, "name": group.person.name, "photos": group.photos.map { entry in
+                ["path": entry.path, "taken": entry.taken, "copies": entry.copies.count,
+                 "source": entry.source.rawValue, "face": entry.faceID.map { $0 as Any } ?? NSNull()] as [String: Any]
+            }] as [String: Any]
+        }]
     case "faces_person":
         let id = try int("person")
         let limit = request["limit"] as? Int ?? 60

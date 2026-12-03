@@ -19,6 +19,33 @@ import Testing
         return value
     }
 
+    @Test func anUnconfirmedMatchWaitsInTheSuggestedQueueAndCarriesNoTag() throws {
+        let index = try IndexStore(directory: folder)
+        var confirmed: [Int64] = []
+        for number in 1...5 {
+            confirmed.append(try index.insert(Candidate(path: "/face/s\(number).jpg", kind: .image, size: 10,
+                                                        mtime: Double(number), inode: UInt64(number), device: 1)))
+        }
+        let scan = try FaceStore(directory: folder, role: .index)
+        for number in 1...5 {
+            try scan.recordScan(path: "/face/s\(number).jpg", size: 10, mtime: Int64(number), signature: "test",
+                                detections: [Detection(box: FaceBox(x: 0, y: 0, w: 100, h: 100),
+                                                       confidence: 0.9, sharpness: 10, embedding: unit())])
+        }
+        let faces = try FaceStore(directory: folder, role: .search)
+        // A core needs support (coreSupport = 3): four matching confirmations, then the fifth face is a suggestion.
+        let enrolled = try (1...4).flatMap { try faces.faceRecords(path: "/face/s\($0).jpg").map(\.id) }
+        let person = try faces.enrol(faces: enrolled, as: "Helena")
+        _ = try scan.matchFaces()
+        let queue = try faces.suggestions()
+        #expect(queue.count == 1)
+        #expect(queue.first?.person.id == person)
+        #expect(queue.first?.photos.map(\.path) == ["/face/s5.jpg"])
+        // A suggestion is the model's, not the person's: the tag covers the four confirmed photos only.
+        try FaceTags.sync(person: person, faces: faces, index: index)
+        #expect(Set(try index.taggedIDs("Helena")) == Set(confirmed.prefix(4)))
+    }
+
     @Test func aLabelWhoseFaceIsGoneWaitsInTheReviewListAndCanBeCleared() throws {
         let scan = try FaceStore(directory: folder, role: .index)
         let faces = try FaceStore(directory: folder, role: .search)

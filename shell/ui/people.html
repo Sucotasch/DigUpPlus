@@ -11,6 +11,7 @@
   <header class="topbar">
     <nav class="tabs" id="tabs" role="tablist">
       <button role="tab" data-tab="groups">To name <span class="count" id="groups-count"></span></button>
+      <button role="tab" data-tab="suggested">Suggested <span class="count" id="suggested-count"></span></button>
       <button role="tab" data-tab="people">People <span class="count" id="people-count"></span></button>
     </nav>
     <button id="scan" class="plain" title="Look for faces now, at low priority" hidden>Scan now</button>
@@ -19,6 +20,7 @@
   <div class="strip"><span class="status" id="status"></span><span class="message" id="message"></span></div>
   <main id="main">
     <section id="groups" class="tab" role="tabpanel"></section>
+    <section id="suggested" class="tab" role="tabpanel" hidden></section>
     <section id="people" class="tab" role="tabpanel" hidden></section>
     <section id="album" class="tab" role="tabpanel" hidden></section>
   </main>

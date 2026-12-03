@@ -242,6 +242,17 @@ extension FaceStore {
         }
     }
 
+    /// The photos the matcher suggests for named people but nobody confirmed: the Suggested queue, one card a
+    /// person. `album` already folds copies into one entry, so a copy is not a second suggestion.
+    public func suggestions(limit: Int = 200) throws -> [(person: Person, photos: [AlbumEntry])] {
+        var out: [(Person, [AlbumEntry])] = []
+        for person in try people() {
+            let auto = try album(of: person.id).filter { $0.source == .auto }
+            if !auto.isEmpty { out.append((person, Array(auto.prefix(limit)))) }
+        }
+        return out
+    }
+
     /// Review-list labels the person cleared: the photo stops carrying the name. Undoable, like any label edit.
     public func forget(labels ids: [Int64]) throws {
         guard !ids.isEmpty else { return }

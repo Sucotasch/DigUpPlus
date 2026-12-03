@@ -13,6 +13,8 @@ public struct FaceCrop: Equatable, Sendable {
 
 public struct FaceCounts: Equatable, Sendable {
     public var faces = 0, photosWithFaces = 0, scanned = 0, failed = 0, groups = 0, people = 0, namedFaces = 0, ungroupedFaces = 0
+    /// Matcher suggestions nobody confirmed: the Suggested tab's badge.
+    public var suggested = 0
 }
 
 extension FaceStore {
@@ -93,6 +95,7 @@ extension FaceStore {
         c.failed = try one("SELECT COUNT(*) FROM scan WHERE status = 'failed'")
         c.people = try one("SELECT COUNT(*) FROM person")
         c.namedFaces = try one("SELECT COUNT(*) FROM label WHERE face_id IS NOT NULL AND person_id IS NOT NULL")
+        c.suggested = try one("SELECT COUNT(*) FROM label WHERE face_id IS NOT NULL AND person_id IS NOT NULL AND source = 'auto'")
         let named = try labelledFaceIDs()
         let groups = try self.groups()
         c.groups = groups.filter { !$0.faceIDs.contains(where: named.contains) }.count
