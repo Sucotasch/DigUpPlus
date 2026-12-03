@@ -67,12 +67,16 @@ main { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 24px 28px; user-s
 .link { background: none; border: 0; padding: 0; color: var(--secondary); text-decoration: underline; cursor: pointer; font: inherit; font-size: 12px; }
 .link:hover { color: var(--text); }
 
-#people:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 12px; align-items: start; }
-.person { display: flex; align-items: center; gap: 14px; }
+#people:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 12px; align-items: start; }
+/* The name, counts and aliases in one column, the buttons under them: in one row the buttons covered the text and
+   overflowed the card (review of 2026-12-04). */
+.person { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 14px; row-gap: 8px; align-items: start; }
 .person canvas { width: 60px; height: 60px; border-radius: 50%; background: var(--fill); flex: none; }
-.person .text { flex: 1; min-width: 0; }
-.person .name { font-weight: 600; font-size: 15px; }
-.person .sub { color: var(--secondary); font-size: 12px; }
+.person .text { min-width: 0; }
+.person .name { font-weight: 600; font-size: 15px; overflow-wrap: anywhere; }
+.person .sub { color: var(--secondary); font-size: 12px; overflow-wrap: anywhere; }
+.person-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.person-actions select { max-width: 180px; }
 .photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; margin-top: 10px; }
 .photos img { width: 100%; height: 150px; object-fit: cover; border-radius: 10px; background: var(--fill); display: block; }
 .photo { margin: 0; position: relative; }
@@ -82,3 +86,16 @@ main { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 24px 28px; user-s
 .photo-actions input { min-width: 0; flex: 1; font: inherit; font-size: 12px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); }
 .singles .face { cursor: pointer; }
 .singles .face.selected { outline: 3px solid var(--leaf); outline-offset: 2px; border-radius: 12px; }
+
+/* The whole picture, on a double-click or Space: the face is spotlighted, a click outside or Esc closes it. */
+.lightbox {
+  position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+  padding: 24px; background: rgba(0, 0, 0, 0.72);
+}
+.lightbox-frame { position: relative; display: inline-block; max-width: 100%; max-height: 100%; }
+.lightbox-frame img { display: block; max-width: calc(100vw - 48px); max-height: calc(100vh - 48px); border-radius: 8px; }
+.lightbox-box {
+  position: absolute; border: 3px solid #ffe08a; border-radius: 4px;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45); pointer-events: none;
+}
+.faces canvas:focus-visible { outline: 2px solid var(--leaf); outline-offset: 2px; border-radius: 10px; }

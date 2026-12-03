@@ -77,9 +77,14 @@ turning the bit off stops future scans but does not delete faces already found i
 them is the person's own action (Delete face data, or per-person Forget). A per-folder erase would need a
 helper op over a root and a confirmation, and is left for the next pass.
 
-**D8 — Clustering guard.** A full regroup over the real index is measured; >60 s or >20k faces switches to
-the online-centroid path. **Consequence:** the current Chinese Whispers is kept for v1 because it is
-explainable and deterministic; the guard is a measured threshold, not a guess.
+**D8 — Clustering is centroid-with-margin (changed 2026-12-04).** The first version kept Chinese Whispers for v1 and
+guarded at >60 s / >20k faces. The first real run (6,418 faces, 3,854 photos) made groups of 1,762, 838 and 453
+faces of strangers: single linkage chained lookalikes. Faces are assigned to the nearest group's centroid
+when it scores ≥ 0.55 and beats the runner-up by 0.05 (else a new group); a group never takes two faces from
+one photo. `cluster_recipe` in `faces.sqlite` drops groups made by the old recipe once. **Measured on the
+same vectors:** 148 groups, the largest 28 faces, 15.4 s in a debug build. **Consequence:** groups start
+small and honest; the person merges them, never splits a thousand strangers. Matching named people is
+unchanged (0.363 + margin).
 
 **D9 — Faces paging and Suggested.** `faces_groups` and `faces_album` gain `offset`; the album's
 Confirmed/Suggested is the v1 review, and the Suggested tab lists every unconfirmed match a person has, with
@@ -97,6 +102,14 @@ re-scan that now matches takes it back on its own.
 **D11 — One-way schemas.** Index 17 (faces bit, alias source), faces 2 (`tag_name`), tag log/prompt mutes
 15. Each is a backup point; the Windows shell and helper must ship together. **Consequence:**
 0.1.26/0.1.27 cannot open the index after the migration; the release notes say so.
+
+**D12 — A group's × means "not this group", not "ignore" (changed 2026-12-04).** The first version sent the face to
+`faces_ignore`, which hides a face from every group and from matching for good — wrong for a face that simply
+belongs to someone else. Now × deletes it from that group's cache: the face is unlabelled, appears under
+**Single faces** at once, can be named there, and the next grouping may place it with the faces it really
+matches. `ignore` stays for "this is not a person" (the group's **Not a person**). **Consequence:** a face
+taken out today can return to the same group after a regrouping if it is genuinely similar; the durable
+answer for "this is another person" is to name it from Singles — then it is a `user` label and matching owns it.
 
 ## 4. First slice: one hierarchy
 
@@ -151,5 +164,20 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
   takes text, not a child — so no name and no source line showed. Fixed; `element()` now warns when handed a
   node. The live run also migrated `faces.sqlite` 1 → 2 (the blocked check) and confirmed filter, rename,
   delete and Undo on the real window.
-- **Next**: G13 with a populated People window, G14 and G15. Video key frames stay out of v1 (photo-only,
-  as agreed).
+- **The 2026-12-04 review of the first real run** (their 5,981-file index):
+  - **Clustering** replaced as D8 says; the 1,762-face group is gone (148 groups, largest 28).
+  - **Ignored faces leave their group at once**: `groups()` filters `ignored` labels, and `unnamedGroups`
+    applies the 3-faces/2-photos minimum, so a redraw can no longer bring a face back.
+  - **A group's × is "not this group"** (D12): it deletes the face from the group's cache instead of ignoring
+    it; the face shows under **Single faces** immediately and can be named there. Ignore stays for
+    **Not a person**.
+  - **Show all** appends the faces the six samples don't already show (no reload, no flash) and pages with
+    Show more; a removed face stays removed.
+  - **The 15-second refresh** no longer rebuilds the list within 90 s of an edit, so naming or leaving a
+    face out cannot close the card under the person's hands.
+  - **The People window** opened with face recognition off now says so on one card with **Turn on face
+    recognition** (the tabs showed "Can't read faces" three times).
+  - **A face's whole photo** opens on double-click or Space, with the face spotlighted; Esc or a click
+    outside closes it.
+  - **The person card** lays its buttons on their own row (they covered the counts and aliases).
+- **Next**: G13 with this build, G14, G15.

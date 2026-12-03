@@ -13,6 +13,10 @@ const $ = (id) => document.getElementById(id);
 const PICTURE_SIDE = 1024;
 let tab = "groups";
 let people = [];
+/// null until `settings_info` answers; false shows the "turn it on" card instead of the tabs' errors.
+let facesOn = null;
+/// When the person last changed something here: the 15-second refresh must not rebuild the list under their hands.
+let editedAt = 0;
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -87,10 +91,60 @@ function drawFace(canvas, crop) {
 }
 
 function faceCanvas(crop) {
-  const canvas = el("canvas", { title: crop.path.split(/[\\/]/).pop() });
+  const canvas = el("canvas", { title: crop.path.split(/[\\/]/).pop(), tabIndex: 0 });
+  canvas.dataset.face = String(crop.id);
   drawFace(canvas, crop);
+  canvas.ondblclick = () => openPicture(crop.path, crop);
+  canvas.onkeydown = (event) => {
+    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openPicture(crop.path, crop); }
+  };
   return canvas;
 }
+
+// MARK: The whole picture
+
+/// A face is cut out of a photo; this shows the photo itself, with the face marked, on a double-click or Space.
+let lightbox = null;
+
+function closePicture() {
+  if (lightbox) lightbox.remove();
+  lightbox = null;
+}
+
+async function openPicture(path, crop) {
+  closePicture();
+  const image = el("img", { alt: "", title: path });
+  const frame = el("div", { class: "lightbox-frame" }, image);
+  const overlay = el("div", { class: "lightbox", title: "Click outside or press Esc to close" }, frame);
+  overlay.onclick = (event) => { if (event.target === overlay) closePicture(); };
+  document.body.append(overlay);
+  lightbox = overlay;
+  try {
+    // `render` turns the picture the right way up and keeps its size when it is small.
+    const rendered = await ask({ op: "render", path, kind: "image", pixels: PICTURE_SIDE });
+    image.src = fileURL(rendered.image);
+    await image.decode();
+    if (crop) {
+      // The face boxes are in the prepared picture's pixels (its longer side PICTURE_SIDE): the same scale
+      // drawFace uses, then the size the picture is shown at.
+      const longer = Math.max(image.naturalWidth, image.naturalHeight);
+      const toPhoto = longer > PICTURE_SIDE ? longer / PICTURE_SIDE : 1;
+      const scaleX = image.clientWidth / image.naturalWidth;
+      const scaleY = image.clientHeight / image.naturalHeight;
+      const mark = el("div", { class: "lightbox-box" });
+      mark.style.left = `${crop.x * toPhoto * scaleX}px`;
+      mark.style.top = `${crop.y * toPhoto * scaleY}px`;
+      mark.style.width = `${crop.w * toPhoto * scaleX}px`;
+      mark.style.height = `${crop.h * toPhoto * scaleY}px`;
+      frame.append(mark);
+    }
+  } catch (error) {
+    say(String(error), true);
+    closePicture();
+  }
+}
+
+window.addEventListener("keydown", (event) => { if (event.key === "Escape") closePicture(); });
 
 // MARK: The groups to name
 
@@ -112,7 +166,12 @@ async function renderGroups() {
   for (const group of reply.groups) box.append(groupCard(group));
   // A family with one photo of someone never reaches the three-face group: those faces are offered one by one.
   const singles = await ask({ op: "faces_ungrouped", limit: 24 });
-  if (singles.faces.length > 0) box.append(singlesCard(singles.faces));
+  if (singles.faces.length > 0) {
+    singlesCardNode = singlesCard(singles.faces);
+    box.append(singlesCardNode);
+  } else {
+    singlesCardNode = null;
+  }
   $("groups-count").textContent = reply.total > 0 ? String(reply.total) : "";
   if (reply.total > reply.groups.length) {
     let shown = reply.groups.length;
@@ -128,6 +187,25 @@ async function renderGroups() {
     };
     box.append(more);
   }
+}
+
+/// The faces no group holds, offered one by one. Kept in a variable so a face taken out of a group can appear here
+/// at once, without redrawing the whole page.
+let singlesCardNode = null;
+
+async function refreshSingles() {
+  try {
+    const reply = await ask({ op: "faces_ungrouped", limit: 24 });
+    if (reply.faces.length === 0) {
+      if (singlesCardNode) singlesCardNode.remove();
+      singlesCardNode = null;
+      return;
+    }
+    const next = singlesCard(reply.faces);
+    if (singlesCardNode) singlesCardNode.replaceWith(next);
+    else $("groups").append(next);
+    singlesCardNode = next;
+  } catch { /* the next refresh tries again */ }
 }
 
 function singlesCard(faces) {
@@ -177,7 +255,7 @@ function groupCard(group) {
   const name = el("button", { class: "primary", disabled: true }, "Name");
   input.oninput = () => { name.disabled = input.value.trim() === ""; };
   const finish = async (work, message) => {
-    try { await work(); say(message); card.remove(); await refreshCounts(); }
+    try { await work(); say(message); card.remove(); editedAt = Date.now(); await refreshCounts(); }
     catch (error) { say(String(error), true); }
   };
   name.onclick = () => finish(() => ask({ op: "faces_name", group: group.id, name: input.value.trim() }), `Named ${input.value.trim()}`);
@@ -195,18 +273,43 @@ function groupCard(group) {
   const all = el("button", { class: "link" }, "Show all");
   all.onclick = async () => {
     all.remove();
-    const reply = await ask({ op: "faces_group", group: group.id, limit: 80 });
-    faces.replaceChildren();
     faces.classList.add("big");
-    for (const crop of reply.faces) {
-      const remove = el("button", { title: "Leave this face out (it is not offered or searched again)" }, "×");
-      const cell = el("div", { class: "face" }, faceCanvas(crop), remove);
-      remove.onclick = async () => {
-        try { await ask({ op: "faces_ignore", faces: [crop.id] }); cell.remove(); await refreshCounts(); }
-        catch (error) { say(String(error), true); }
-      };
-      faces.append(cell);
-    }
+    // The six samples are already drawn: the rest is appended, so the thumbnails that are on screen are not loaded
+    // again (the review of 2026-12-04 saw the whole group flash on every click).
+    const shown = new Set([...faces.querySelectorAll("canvas")].map((canvas) => Number(canvas.dataset.face)));
+    const add = (crops) => {
+      for (const crop of crops) {
+        if (shown.has(crop.id)) continue;
+        shown.add(crop.id);
+        const remove = el("button", { title: "Remove from this group (it stays available as a single)" }, "×");
+        const cell = el("div", { class: "face" }, faceCanvas(crop), remove);
+        remove.onclick = async () => {
+          try {
+            await ask({ op: "faces_group_exclude", group: group.id, face: crop.id });
+            cell.remove();
+            editedAt = Date.now();
+            await refreshCounts();
+            await refreshSingles();
+          } catch (error) { say(String(error), true); }
+        };
+        faces.append(cell);
+      }
+    };
+    try {
+      const first = await ask({ op: "faces_group", group: group.id, limit: 200 });
+      add(first.faces);
+      if (first.total > shown.size) {
+        const more = el("button", { class: "link" }, "Show more faces");
+        more.onclick = async () => {
+          try {
+            const next = await ask({ op: "faces_group", group: group.id, limit: 200, offset: shown.size });
+            add(next.faces);
+            if (next.total <= shown.size) more.remove();
+          } catch (error) { say(String(error), true); }
+        };
+        card.append(more);
+      }
+    } catch (error) { say(String(error), true); }
   };
   const skip = el("button", { class: "link", title: "These are not faces of people to name (a poster, a pattern, a crowd)" }, "Not a person");
   skip.onclick = () => finish(() => ask({ op: "faces_ignore_group", group: group.id }), "Left out");
@@ -229,7 +332,7 @@ async function reviewCard() {
   for (const label of reply.labels) {
     const remove = el("button", { class: "link" }, "Remove label");
     remove.onclick = async () => {
-      try { await ask({ op: "faces_review_forget", labels: [label.id] }); await show("people"); }
+      try { await ask({ op: "faces_review_forget", labels: [label.id] }); editedAt = Date.now(); await show("people"); }
       catch (error) { say(String(error), true); }
     };
     grid.append(el("figure", { class: "photo" }, faceCanvas(label),
@@ -295,8 +398,11 @@ function personCard(person) {
     };
     input.onblur = save;
   };
+  // The details on one line and the buttons on another: squeezed into the same row the buttons covered the counts
+  // and aliases (the review of 2026-12-04).
   const row = el("div", { class: "person" }, picture,
     el("div", { class: "text" }, name, el("div", { class: "sub" }, counts), tagLine, aliasLine));
+  const actions = el("div", { class: "person-actions" });
   const photos = el("button", { class: "plain" }, "Photos");
   photos.onclick = () => showAlbum(person);
   const rename = el("button", { class: "plain" }, "Rename");
@@ -316,7 +422,7 @@ function personCard(person) {
     input.onkeydown = (event) => { if (event.key === "Enter") save(); if (event.key === "Escape") name.textContent = person.name; };
     input.onblur = save;
   };
-  row.append(photos, rename, editAliases);
+  actions.append(photos, rename, editAliases);
   if (people.length > 1) {
     const merge = el("select", { title: "The same person as…" }, el("option", { value: "" }, "Same as…"),
       ...people.filter((other) => other.id !== person.id).map((other) => el("option", { value: String(other.id) }, other.name)));
@@ -326,7 +432,7 @@ function personCard(person) {
       try { await ask({ op: "faces_merge", from: person.id, into: target.id }); say(`${person.name} and ${target.name} are one person now`); await refreshCounts(); await show("people"); }
       catch (error) { say(String(error), true); }
     };
-    row.append(merge);
+    actions.append(merge);
   }
   const forget = el("button", { class: "plain" }, "Forget");
   forget.onclick = async () => {
@@ -338,7 +444,8 @@ function personCard(person) {
       await show("people");
     } catch (error) { say(String(error), true); }
   };
-  row.append(forget);
+  actions.append(forget);
+  row.append(actions);
   card.append(row);
   return card;
 }
@@ -347,6 +454,7 @@ function personCard(person) {
 /// corrections. `refresh` redraws whatever showed it.
 function photoTile(entry, person, refresh) {
   const image = el("img", { loading: "lazy", title: entry.path });
+  image.ondblclick = () => openPicture(entry.path);
   if (direct.test(entry.path)) image.src = fileURL(entry.path);
   else ask({ op: "render", path: entry.path, kind: "image", pixels: 256 }).then((r) => { image.src = fileURL(r.image); }).catch(() => {});
   const suggested = entry.source === "auto";
@@ -454,10 +562,40 @@ async function refreshCounts() {
       : `${plural(status.faces, "face", "faces")} in ${plural(status.photos, "photo", "photos")}, ${left.toLocaleString()} not named yet`;
 }
 
+/// Face recognition is off: one card that says so and turns it on, instead of three tabs of "Can't read faces".
+function facesOffCard(box) {
+  const turnOn = el("button", { class: "primary" }, "Turn on face recognition");
+  turnOn.onclick = async () => {
+    turnOn.disabled = true;
+    try {
+      await invoke("set_faces", { on: true });
+      facesOn = true;
+      $("scan").hidden = false;
+      say("Looking for faces…");
+      await show(tab);
+    } catch (error) {
+      say(String(error), true);
+      turnOn.disabled = false;
+    }
+  };
+  box.replaceChildren(el("div", { class: "card" },
+    el("div", { class: "name" }, "Face recognition is off"),
+    el("p", { class: "sub" }, "DigUp can find faces while it indexes and group the similar ones, so you can name people. "
+      + "Photos and everything else stay searchable without it; turning it on scans the photos already indexed."),
+    el("div", { class: "actions" }, turnOn)));
+}
+
 async function show(name) {
   tab = name;
   for (const button of document.querySelectorAll("#tabs button")) button.setAttribute("aria-selected", String(button.dataset.tab === name));
   for (const id of ["groups", "people", "suggested", "album"]) $(id).hidden = id !== name;
+  if (facesOn === false) {
+    facesOffCard($(name));
+    $("groups-count").textContent = $("people-count").textContent = $("suggested-count").textContent = "";
+    $("status").textContent = "Face recognition is off";
+    $("undo").disabled = true;
+    return;
+  }
   try {
     await refreshCounts();
     if (name === "groups") await renderGroups();
@@ -481,18 +619,33 @@ $("undo").onclick = async () => {
 window.addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "w") tauri.core.invoke("close_window");
 });
-// New groups can arrive while the window is open (indexing goes on): a look when it is brought back.
-window.addEventListener("focus", () => { if (tab !== "album" && !document.activeElement?.matches("input")) show(tab); });
+// New groups can arrive while the window is open (indexing goes on): a look when it is brought back, but a redraw only
+// when the number changed — switching windows must not reload every thumbnail.
+window.addEventListener("focus", async () => {
+  if (tab === "album" || document.activeElement?.matches("input")) return;
+  try {
+    const status = await ask({ op: "faces_status" });
+    if (seenGroups === -1 || status.groups === seenGroups) await refreshCounts();
+    else await show(tab);
+    seenGroups = status.groups;
+  } catch { /* the next look tries again */ }
+});
 
 // DOWNSTREAM-FORK (2026-11-18): while DigUp is still going through the photos, the counts and the groups to name are looked at again every 15 seconds,
 // unless a name is being typed (a refresh would clear it).
 let seenGroups = -1;
 setInterval(async () => {
-  if (document.hidden || tab === "album" || document.activeElement?.matches("input, select")) return;
+  if (document.hidden || tab === "album" || facesOn === false || document.activeElement?.matches("input, select")) return;
   try {
     const status = await ask({ op: "faces_status" });
     // The first look only learns the number: the window has just drawn it, and drawing again would be for nothing.
-    if (seenGroups !== -1 && status.groups !== seenGroups) await show(tab); else await refreshCounts();
+    if (seenGroups !== -1 && status.groups !== seenGroups) {
+      // A person who just left a face out or named a group must not see the list rebuild and the card close.
+      if (Date.now() - editedAt < 90000) return;
+      await show(tab);
+    } else {
+      await refreshCounts();
+    }
     seenGroups = status.groups;
   } catch { /* the next look tries again */ }
 }, 15000);
@@ -500,7 +653,8 @@ setInterval(async () => {
 async function initScan() {
   try {
     const info = await invoke("settings_info");
-    if (!info.faces) return;
+    facesOn = Boolean(info.faces);
+    if (!facesOn) { $("scan").hidden = true; return; }
     $("scan").hidden = false;
     $("scan").onclick = async () => {
       $("scan").disabled = true;
@@ -514,5 +668,4 @@ async function initScan() {
   } catch { $("scan").hidden = true; }
 }
 
-initScan();
-show("groups");
+(async () => { await initScan(); await show("groups"); })();
