@@ -206,6 +206,13 @@ def main():
                 swift_license()),
         section("ICU (https://icu.unicode.org), in Swift's Foundation and in PDFium (the same license, printed with "
                 "PDFium's above)", need(pdfium / "licenses/icu.txt")),
+        section("YuNet (https://github.com/ShiqiYu/libfacedetection), finds faces in photos",
+                need(ROOT / "scripts/licenses/yunet-LICENSE.txt")),
+        section("SFace (https://github.com/zhongyy/SFace), the face embedding, from OpenCV Zoo",
+                "Licensed under the Apache License, Version 2.0 (the text follows). The weights were trained on "
+                "CASIA-WebFace/MS1M, whose terms are research-only; DigUp Plus ships the published model files and "
+                "records the lineage in docs/faces-plan.md.",
+                need(ROOT / "scripts/licenses/sface-LICENSE.txt")),
     ]
     if windows:
         version, license = cuda_license()

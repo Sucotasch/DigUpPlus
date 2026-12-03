@@ -62,6 +62,9 @@ pub struct Settings {
     /// The model runs on the processor even where the graphics card measured faster (Settings → General): for a card
     /// whose results come back wrong or empty. The helpers get `DIGUP_DEVICE=cpu`.
     pub processor_only: bool,
+    /// Find faces in photos and group them for the People window (Settings → General). Off until chosen: faces are
+    /// biometric data. The index helper gets `--faces`.
+    pub faces: bool,
     /// Asking before moving or copying several files was turned off (Settings → General): one file never asks.
     pub confirm_move_copy_off: bool,
     /// Asking before deleting (to the Recycle Bin) was turned off (Settings → General).

@@ -21,10 +21,16 @@ bin=$(swift build -c release --show-bin-path)
 swift_root=$(cd "$(dirname "$(command -v swift)")/../../../.." && pwd)   # …/Swift from …/Swift/Toolchains/*/usr/bin
 swift_runtime=$(ls -d "$swift_root"/Runtimes/*/usr/bin | tail -1)
 crt=$(ls -d "$(cygpath "$VCToolsRedistDir")"x64/Microsoft.VC*.CRT | tail -1)   # set by the developer environment
+[[ -f Vendor/faces-build/release/digup-faces.exe ]] || { echo "run scripts/build-faces-rs.sh first" >&2; exit 1; }
+[[ -f Vendor/faces-models/sface.onnx ]] || { echo "run scripts/fetch-face-models.sh first" >&2; exit 1; }
 helper=shell/src-tauri/helper
 rm -rf "$helper"
 mkdir -p "$helper"
 cp "$bin/digup.exe" Vendor/llama/lib/*.dll Vendor/pdfium/bin/pdfium.dll "$helper/"
+# Faces: the worker (ONNX Runtime linked in, no DLL) and the two pinned models, beside the helper.
+cp Vendor/faces-build/release/digup-faces.exe "$helper/"
+mkdir -p "$helper/faces"
+cp Vendor/faces-models/yunet.onnx Vendor/faces-models/sface.onnx "$helper/faces/"
 # ggml-cuda.dll also needs the CUDA runtime, which isn't in Vendor/llama/lib. Without it the helper finds the CUDA
 # backend missing and silently runs on the processor, so a package that can't have it isn't made. CUDA_PATH (set by the
 # CUDA installer) or the newest CUDA in its default folder says where it is.

@@ -280,6 +280,9 @@ impl Shell {
     fn index_launch(&self) -> Launch {
         let settings = self.settings.lock().unwrap().clone();
         let mut args = vec!["index-service".to_string(), "--backfill".to_string()];
+        if settings.faces {
+            args.push("--faces".into());
+        }
         // The rest of long files waits for five minutes without keyboard or mouse input: that pass keeps the workers
         // on the graphics card at full tilt, and reading search results doesn't deserve the fans (a person reading is
         // still "idle" for the system, so the threshold is generous, and the pass runs at a third of its speed after).
@@ -1639,6 +1642,49 @@ fn open_settings(app: AppHandle) {
     });
 }
 
+/// The People window: groups of similar faces to name, and the people already named.
+#[tauri::command]
+fn open_people(app: AppHandle) {
+    later(&app, |app| {
+        let _ = show_people(app);
+    });
+}
+
+/// Finding faces on or off. Turning it off keeps what was found and the names; "Delete face data" removes it.
+#[tauri::command]
+fn set_faces(app: AppHandle, shell: State<'_, Arc<Shell>>, on: bool) -> Result<(), String> {
+    {
+        let mut settings = shell.settings.lock().unwrap();
+        settings.faces = on;
+        settings.save(&shell.settings_path).map_err(|error| format!("can't save the settings: {error}"))?;
+    }
+    shell.index.stop();
+    later(&app, run_index);
+    Ok(())
+}
+
+/// Deletes `faces.sqlite` (faces, groups, names, the undo log) and turns finding faces off. Both helpers are ended
+/// first: Windows will not delete a file that is open.
+#[tauri::command]
+fn delete_face_data(shell: State<'_, Arc<Shell>>) -> Result<(), String> {
+    {
+        let mut settings = shell.settings.lock().unwrap();
+        settings.faces = false;
+        settings.save(&shell.settings_path).map_err(|error| format!("can't save the settings: {error}"))?;
+    }
+    shell.index.stop();
+    shell.search.stop();
+    if let Some(index) = shell.index_folder() {
+        for end in ["", "-wal", "-shm"] {
+            let file = index.join(format!("faces.sqlite{end}"));
+            if file.exists() {
+                std::fs::remove_file(&file).map_err(|error| format!("can't delete {}: {error}", file.display()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Settings → Add Folders…: the system picker comes first (one click, not "open a window and click again there"), and
 /// the folders are shown in the setup window as chosen — with their rules and estimate — before indexing starts.
 #[tauri::command]
@@ -1769,7 +1815,7 @@ fn main() {
             ask, estimate, setup_info, pick_folders, apply_setup_folders, finish_setup, open_path, open_code, reveal, hide_panel, panel_height,
             panel_area, settings_info, set_open_at_login, set_center_panel, set_processor_only, set_confirm_move_copy,
             set_confirm_delete, set_include_datasets, hide_window, debug_query, debug_report, window_info, destination_conflicts, operation_confirmations,
-            app_state, open_window, open_settings, choose_folders, index_now, quit_app, close_window, pause_indexing,
+            app_state, open_window, open_settings, open_people, set_faces, delete_face_data, choose_folders, index_now, quit_app, close_window, pause_indexing,
             remove_folder, set_skipped, set_skip_types, set_tag_types, set_root_rule, list_subfolders, set_search_settings, rescan_folder, reread_folder, repick_preview, repick_apply, forget_folder, set_index_hours, mcp_config, code_setup_info, set_code_folders, choose_code_folders,
             remove_code_folder, turn_off_code, set_code_editor, window_resized, preview_resized, copy_file, copy_text,
             save_frame,
@@ -2325,6 +2371,21 @@ fn toggle_panel(app: &AppHandle) {
 /// DigUp opens to by hand, and its menu (Choose Folders, Index Now, Settings, Quit) where a desktop has no tray. It's
 /// made when it opens and gone when it closes, so a closed window costs nothing. A search the panel hands over is in
 /// `window_search`: a new window takes it as it loads, an open one is told.
+fn show_people(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window("people") {
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+    WebviewWindowBuilder::new(app, "people", WebviewUrl::App("people.html".into()))
+        .title("DigUp Plus People")
+        .inner_size(860.0, 680.0)
+        .min_inner_size(560.0, 420.0)
+        .center()
+        .build()?;
+    Ok(())
+}
+
 fn show_window(app: &AppHandle) -> tauri::Result<()> {
     let shell = app.state::<Arc<Shell>>().inner().clone();
     if let Some(window) = app.get_webview_window(WINDOW) {
@@ -2506,6 +2567,7 @@ fn settings_info(app: AppHandle, shell: State<'_, Arc<Shell>>) -> Value {
         "canOpenAtLogin": shell.opens_at_login(),
         "centered": shell.settings.lock().unwrap().center_panel,
         "processorOnly": settings.processor_only,
+        "faces": settings.faces,
         "confirmMoveCopy": !settings.confirm_move_copy_off,
         "confirmDelete": !settings.confirm_delete_off,
         "includeDatasets": settings.include_datasets,

@@ -149,6 +149,7 @@ function renderGeneral() {
   $("center-option").hidden = !info.canCenter;
   $("center").checked = info.centered;
   $("processor").checked = info.processorOnly;
+  $("faces").checked = info.faces;
   $("confirm-move-copy").checked = info.confirmMoveCopy;
   $("confirm-delete").checked = info.confirmDelete;
   $("include-datasets").checked = info.includeDatasets;
@@ -202,6 +203,18 @@ function wire(box, command) {
 wire($("login"), "set_open_at_login");
 wire($("center"), "set_center_panel");
 wire($("processor"), "set_processor_only");
+wire($("faces"), "set_faces");
+$("delete-faces").onclick = async () => {
+  if (!confirm("Delete every face, group and name DigUp Plus found? This cannot be undone.")) return;
+  $("problem").hidden = true;
+  try {
+    await invoke("delete_face_data");
+    info.faces = false;
+    $("faces").checked = false;
+  } catch (error) {
+    fail(error);
+  }
+};
 wire($("confirm-move-copy"), "set_confirm_move_copy");
 wire($("confirm-delete"), "set_confirm_delete");
 wire($("include-datasets"), "set_include_datasets");

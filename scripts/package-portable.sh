@@ -47,6 +47,13 @@ cp Vendor/ffmpeg/bin/ffmpeg.exe Vendor/ffmpeg/bin/ffprobe.exe "$helper/"   # the
 # Sources/OcrShim). Its headers come with the Windows SDK the developer environment names, so nothing is fetched.
 bash scripts/build-ocr.sh "$helper"
 
+# Faces: the worker (ONNX Runtime linked in, no DLL) and the two pinned models, in helper\faces. ~57 MB more.
+[[ -f Vendor/faces-build/release/digup-faces.exe ]] || { echo "run scripts/build-faces-rs.sh first" >&2; exit 1; }
+[[ -f Vendor/faces-models/sface.onnx ]] || { echo "run scripts/fetch-face-models.sh first" >&2; exit 1; }
+cp Vendor/faces-build/release/digup-faces.exe "$helper/"
+mkdir -p "$helper/faces"
+cp Vendor/faces-models/yunet.onnx Vendor/faces-models/sface.onnx "$helper/faces/"
+
 # The licenses of everything the folder carries, beside the app. (python3 can be the Store's stub.)
 python=python3
 python3 -c '' 2> /dev/null || python=python

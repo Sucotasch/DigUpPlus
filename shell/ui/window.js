@@ -4603,6 +4603,8 @@ $("toggle-preview").onclick = () => {
   updatePreviewButton();
   renderSide();
 };
+$("people").onmousedown = (event) => event.preventDefault();
+$("people").onclick = () => invoke("open_people").catch(failed);
 $("settings").onmousedown = (event) => event.preventDefault();
 $("settings").onclick = () => invoke("open_settings").catch(failed);
 $("settings").title = `Settings (${MOD},)`;

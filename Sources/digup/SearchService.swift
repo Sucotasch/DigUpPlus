@@ -207,24 +207,37 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                 }
                 // The People window's questions: reading groups and names, and the user's confirmations.
                 if op.hasPrefix("faces_") {
-                    if faceStore == nil { faceStore = try FaceStore(directory: directory, role: .search) }
-                    if !faceTagsSynced {
-                        syncAllPersonTags()
-                        faceTagsSynced = true
-                    }
-                    reply = try lock.withLock { try faceOp(op, request, store: faceStore!) }
-                    // A confirmed person is a `People/…` tag; the change is mirrored after the face store accepted it.
-                    switch op {
-                    case "faces_name":
-                        if let person = (reply["person"] as? NSNumber)?.int64Value { syncPersonTag(person) }
-                    case "faces_rename", "faces_not_person":
-                        if let person = (request["person"] as? NSNumber)?.int64Value { syncPersonTag(person) }
-                    case "faces_merge":
-                        if let from = (request["from"] as? NSNumber)?.int64Value { syncPersonTag(from) }
-                        if let into = (request["into"] as? NSNumber)?.int64Value { syncPersonTag(into) }
-                    case "faces_undo":
-                        syncAllPersonTags()
-                    default: break
+                    // A look before faces were ever turned on must not create a face database. The window says
+                    // "No faces yet" from these empty answers.
+                    if !FileManager.default.fileExists(atPath: directory.appendingPathComponent(FaceStore.file).path) {
+                        switch op {
+                        case "faces_status":
+                            reply = ["faces": 0, "photos": 0, "scanned": 0, "failed": 0, "groups": 0,
+                                     "people": 0, "named_faces": 0, "unnamed_faces": 0]
+                        case "faces_groups": reply = ["total": 0, "groups": [Any]()]
+                        case "faces_people": reply = ["people": [Any]()]
+                        default: throw CLIError("faces are not on yet")
+                        }
+                    } else {
+                        if faceStore == nil { faceStore = try FaceStore(directory: directory, role: .search) }
+                        if !faceTagsSynced {
+                            syncAllPersonTags()
+                            faceTagsSynced = true
+                        }
+                        reply = try lock.withLock { try faceOp(op, request, store: faceStore!) }
+                        // A confirmed person is a `People/…` tag; the change is mirrored after the face store accepted it.
+                        switch op {
+                        case "faces_name":
+                            if let person = (reply["person"] as? NSNumber)?.int64Value { syncPersonTag(person) }
+                        case "faces_rename", "faces_not_person":
+                            if let person = (request["person"] as? NSNumber)?.int64Value { syncPersonTag(person) }
+                        case "faces_merge":
+                            if let from = (request["from"] as? NSNumber)?.int64Value { syncPersonTag(from) }
+                            if let into = (request["into"] as? NSNumber)?.int64Value { syncPersonTag(into) }
+                        case "faces_undo":
+                            syncAllPersonTags()
+                        default: break
+                        }
                     }
                 } else {
                     reply = try lock.withLock { try handle(op, request) }
