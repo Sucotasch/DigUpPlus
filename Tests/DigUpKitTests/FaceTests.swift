@@ -300,23 +300,40 @@ import Testing
         #expect(skipped == 1)
     }
 
-    @Test func exclusionsAreRestoredPerGroupAndAllAtOnce() throws {
+    @Test func aSelectionAssignedToAPersonIsOneOperation() throws {
+        let index = try index(), search = try search()
+        let faces = try photos(index, of: 1, count: 4)
+        let person = try search.enrol(faces: [faces[0]], as: "Priya")
+        try search.assign(faces: [faces[1], faces[2]], to: person)
+        #expect(try search.label(forFace: faces[1])?.source == .user)
+        #expect(try search.labels(where: "person_id = ?", [.int(person)]).count == 3)
+        // One Undo takes the whole selection back.
+        #expect(try search.undo() == "assign")
+        #expect(try search.label(forFace: faces[1]) == nil)
+        #expect(try search.label(forFace: faces[2]) == nil)
+    }
+
+    @Test func bansAreClearedForTheChosenFaceAndMarkOnly() throws {
         let index = try index()
         let first = try photos(index, of: 1, count: 5)
         let second = try photos(index, of: 2, count: 5)
         let groups = try index.recluster()
         let one = groups[0].id, two = groups[1].id
-        try index.exclude(face: first[0], from: one)
-        try index.exclude(face: second[0], from: two)
-        #expect(try index.exclusionCount() == 2)
-        #expect(try index.exclusionCounts()[one] == 1)
-        // One group at a time, then everything that is left.
-        #expect(try index.restoreExclusions(group: one) == 1)
-        #expect(try index.groups().first(where: { $0.id == one })?.faceIDs.contains(first[0]) == true)
-        #expect(try index.exclusionCounts()[two] == 1)
-        #expect(try index.restoreExclusions() == 1)
-        #expect(try index.exclusionCount() == 0)
-        #expect(try index.groups().first(where: { $0.id == two })?.faceIDs.contains(second[0]) == true)
+        try index.exclude(faces: [first[0], first[1]], from: one)
+        try index.exclude(faces: [second[0]], from: two)
+        let bans = try index.bans(faces: [first[0], second[0]])
+        #expect(bans.count == 2)
+        #expect(bans.first(where: { $0.face == first[0] })?.group == one)
+        #expect(bans.first(where: { $0.face == second[0] })?.faces == 4)
+        #expect(bans.allSatisfy { $0.sample != nil })
+        // One mark of one face: the other mark and the other face keep theirs.
+        try index.clearBan(face: first[0], group: one)
+        #expect(try index.bans(faces: [first[0]]).isEmpty)
+        #expect(try index.bans(faces: [first[1]]).count == 1)
+        #expect(try index.bans(faces: [second[0]]).count == 1)
+        // A selection's bans in one action.
+        try index.clearBans(faces: [first[1], second[0]])
+        #expect(try index.bans(faces: [first[1], second[0]]).isEmpty)
     }
 
     @Test func aFaceTakenOutOfAGroupStaysInThePool() throws {

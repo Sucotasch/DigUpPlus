@@ -89,13 +89,10 @@ function drawFace(canvas, crop) {
 }
 
 function faceCanvas(crop) {
-  const canvas = el("canvas", { title: crop.path.split(/[\\/]/).pop(), tabIndex: 0 });
+  const canvas = el("canvas", { title: crop.path.split(/[\\/]/).pop() });
   canvas.dataset.face = String(crop.id);
   drawFace(canvas, crop);
   canvas.ondblclick = () => openPicture(crop.path, crop);
-  canvas.onkeydown = (event) => {
-    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openPicture(crop.path, crop); }
-  };
   return canvas;
 }
 
@@ -144,6 +141,227 @@ async function openPicture(path, crop) {
 
 window.addEventListener("keydown", (event) => { if (event.key === "Escape") closePicture(); });
 
+// MARK: Choosing faces
+
+// The main window's selection, for faces: a click moves the cursor (the name field acts on it), Ctrl/Shift+click
+// and the checkbox tick, Ctrl+A ticks everything in sight, and Space ticks the face with the keyboard. Ticked
+// faces get the batch actions; nothing here rebuilds the grid, it only repaints the tiles and the bar.
+const faceTiles = new Map();      // face id -> { crop, group, element }
+let faceSelected = new Set();     // ticked face ids
+let faceAnchor = null;            // where a Shift+click starts
+let faceCursor = null;            // the face under the last click
+let bansToken = 0;
+let singleInput = null, singleName = null, singleIDs = new Set();
+
+const CHECK_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8" '
+  + 'fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+function faceCheckbox(crop) {
+  const box = el("button", { class: "checkbox", type: "button" });
+  box.setAttribute("role", "checkbox");
+  box.setAttribute("aria-label", `Select ${crop.path.split(/[\\/]/).pop()}`);
+  box.innerHTML = CHECK_ICON;
+  box.onmousedown = (event) => { event.stopPropagation(); event.preventDefault(); };
+  box.onclick = (event) => {
+    event.stopPropagation();
+    if (event.shiftKey) pickFace(crop, event);
+    else toggleFace(crop.id);
+  };
+  return box;
+}
+
+/// One face in a group or under Single faces. `group` is the group it is shown in, so "Not in this group" knows
+/// which one; nil in Single faces (a ban is then not offered).
+function faceTile(crop, group) {
+  const cell = el("div", { class: "face", tabIndex: 0 });
+  cell.dataset.face = String(crop.id);
+  cell.append(faceCanvas(crop), faceCheckbox(crop));
+  cell.onclick = (event) => {
+    cell.focus({ preventScroll: true });
+    pickFace(crop, event);
+  };
+  cell.onkeydown = (event) => {
+    if (event.target.closest("button, input, select")) return;   // the checkbox's own Space/Enter is its own
+    if (event.key === " " || event.key === "Spacebar") { event.preventDefault(); toggleFace(crop.id); }
+    else if (event.key === "Enter") { event.preventDefault(); openPicture(crop.path, crop); }
+    else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+      event.preventDefault();
+      selectAllFaces();
+    }
+  };
+  faceTiles.set(crop.id, { crop, group, element: cell });
+  return cell;
+}
+
+function visibleFaceIDs() { return [...faceTiles.keys()]; }
+
+function pickFace(crop, event) {
+  const list = visibleFaceIDs();
+  if (event.shiftKey && faceAnchor != null && list.includes(faceAnchor)) {
+    if (!event.ctrlKey && !event.metaKey) faceSelected.clear();
+    const from = list.indexOf(faceAnchor), to = list.indexOf(crop.id);
+    for (let index = Math.min(from, to); index <= Math.max(from, to); index += 1) faceSelected.add(list[index]);
+  } else if (event.ctrlKey || event.metaKey) {
+    if (faceSelected.has(crop.id)) faceSelected.delete(crop.id);
+    else faceSelected.add(crop.id);
+  }
+  faceAnchor = crop.id;
+  faceCursor = crop.id;
+  paintFaceSelection();
+}
+
+function toggleFace(id) {
+  if (faceSelected.has(id)) faceSelected.delete(id);
+  else faceSelected.add(id);
+  faceAnchor = id;
+  faceCursor = id;
+  paintFaceSelection();
+}
+
+function selectAllFaces() {
+  faceSelected = new Set(visibleFaceIDs());
+  paintFaceSelection();
+}
+
+function resetFaceSelection() {
+  faceTiles.clear();
+  faceSelected.clear();
+  faceAnchor = null;
+  faceCursor = null;
+  singleInput = singleName = null;
+  singleIDs = new Set();
+  paintFaceSelection();
+}
+
+function paintFaceSelection() {
+  for (const [id, tile] of faceTiles) {
+    const chosen = faceSelected.has(id);
+    tile.element.classList.toggle("checked", chosen);
+    tile.element.classList.toggle("selected", faceCursor === id);
+    tile.element.setAttribute("aria-selected", String(chosen));
+    const box = tile.element.querySelector(".checkbox");
+    if (box) box.setAttribute("aria-checked", String(chosen));
+  }
+  if (singleName) singleName.disabled = !(faceCursor && singleIDs.has(faceCursor) && singleInput.value.trim() !== "");
+  updateFaceBatch();
+}
+
+function selectedFaceTiles() {
+  return [...faceSelected].map((id) => faceTiles.get(id)).filter(Boolean);
+}
+
+async function updateFaceBatchBans(tiles) {
+  const token = ++bansToken;
+  const box = $("face-batch-bans");
+  const clear = $("face-batch-clear-bans");
+  try {
+    const reply = await ask({ op: "faces_bans", faces: tiles.map((tile) => tile.crop.id) });
+    if (token !== bansToken) return;
+    const bans = reply.bans || [];
+    clear.hidden = bans.length === 0;
+    clear.textContent = bans.length > 1 ? `Clear bans (${bans.length})` : "Clear ban";
+    box.replaceChildren();
+    // One face chosen: each mark is its own line, with a face of that group (groups have no names).
+    if (tiles.length === 1) {
+      for (const ban of bans) {
+        const row = el("span", { class: "face-ban" });
+        if (ban.sample) {
+          const thumb = faceCanvas(ban.sample);
+          thumb.classList.add("ban-sample");
+          row.append(thumb);
+        }
+        row.append(el("span", { class: "sub" }, `${ban.faces} in the group`));
+        const drop = el("button", { class: "link", title: "Allow this face into that group again" }, "\u00d7");
+        drop.onclick = async () => {
+          try {
+            await ask({ op: "faces_clear_ban", face: ban.face, group: ban.group });
+            await updateFaceBatch();
+          } catch (error) { say(String(error), true); }
+        };
+        row.append(drop);
+        box.append(row);
+      }
+    }
+    box.hidden = !(tiles.length === 1 && bans.length > 0);
+  } catch { /* the bar stays usable; the next selection tries again */ }
+}
+
+function updateFaceBatch() {
+  const bar = $("face-batch");
+  const tiles = selectedFaceTiles();
+  bar.hidden = tiles.length === 0;
+  if (tiles.length === 0) {
+    $("face-batch-count").textContent = "";
+    $("face-batch-bans").hidden = true;
+    return;
+  }
+  $("face-batch-count").textContent = `${tiles.length} selected`;
+  const pick = $("face-batch-person");
+  if (people.length === 0) {
+    pick.hidden = true;
+  } else {
+    pick.hidden = false;
+    if (pick.options.length !== people.length + 1) {
+      pick.replaceChildren(el("option", { value: "" }, "This is\u2026"),
+        ...people.map((person) => el("option", { value: String(person.id) }, person.name)));
+    }
+  }
+  // "Not in this group" only when the whole selection is shown inside one group.
+  const groups = new Set(tiles.map((tile) => tile.group).filter((id) => id != null));
+  $("face-batch-ban").hidden = !(groups.size === 1 && tiles.every((tile) => tile.group != null));
+  $("face-batch-ban").title = groups.size === 1
+    ? "These faces are not part of this group (they stay available as singles)"
+    : "Select faces inside one group to leave that group";
+  $("face-batch-ignore").hidden = false;
+  updateFaceBatchBans(tiles);
+}
+
+$("face-batch-person").onchange = async () => {
+  const person = Number($("face-batch-person").value);
+  const tiles = selectedFaceTiles();
+  $("face-batch-person").value = "";
+  if (!person || tiles.length === 0) return;
+  try {
+    await ask({ op: "faces_assign", faces: tiles.map((tile) => tile.crop.id), person });
+    say(`Assigned ${tiles.length} ${tiles.length === 1 ? "face" : "faces"}`);
+    await show("groups");
+  } catch (error) { say(String(error), true); }
+};
+
+$("face-batch-ban").onclick = async () => {
+  const tiles = selectedFaceTiles();
+  const groups = new Set(tiles.map((tile) => tile.group));
+  if (tiles.length === 0 || groups.size !== 1 || [...groups][0] == null) return;
+  const group = [...groups][0];
+  try {
+    await ask({ op: "faces_group_exclude", group, faces: tiles.map((tile) => tile.crop.id) });
+    say("Left out of this group; they are under Single faces");
+    await show("groups");
+  } catch (error) { say(String(error), true); }
+};
+
+$("face-batch-clear-bans").onclick = async () => {
+  const tiles = selectedFaceTiles();
+  if (tiles.length === 0) return;
+  try {
+    await ask({ op: "faces_clear_bans", faces: tiles.map((tile) => tile.crop.id) });
+    say("Bans cleared; the next grouping may place them again");
+    await updateFaceBatch();
+  } catch (error) { say(String(error), true); }
+};
+
+$("face-batch-ignore").onclick = async () => {
+  const tiles = selectedFaceTiles();
+  if (tiles.length === 0) return;
+  try {
+    await ask({ op: "faces_ignore", faces: tiles.map((tile) => tile.crop.id) });
+    say("Left out (not people)");
+    await show("groups");
+  } catch (error) { say(String(error), true); }
+};
+
+$("face-batch-clear").onclick = () => { faceSelected.clear(); paintFaceSelection(); };
+
 // MARK: The groups to name
 
 async function renderGroups() {
@@ -164,12 +382,7 @@ async function renderGroups() {
   for (const group of reply.groups) box.append(groupCard(group));
   // A family with one photo of someone never reaches the three-face group: those faces are offered one by one.
   const singles = await ask({ op: "faces_ungrouped", limit: 24 });
-  if (singles.faces.length > 0) {
-    singlesCardNode = singlesCard(singles.faces);
-    box.append(singlesCardNode);
-  } else {
-    singlesCardNode = null;
-  }
+  if (singles.faces.length > 0) box.append(singlesCard(singles.faces));
   $("groups-count").textContent = reply.total > 0 ? String(reply.total) : "";
   if (reply.total > reply.groups.length) {
     let shown = reply.groups.length;
@@ -187,54 +400,27 @@ async function renderGroups() {
   }
 }
 
-/// The faces no group holds, offered one by one. Kept in a variable so a face taken out of a group can appear here
-/// at once, without redrawing the whole page.
-let singlesCardNode = null;
-
-async function refreshSingles() {
-  try {
-    const reply = await ask({ op: "faces_ungrouped", limit: 24 });
-    if (reply.faces.length === 0) {
-      if (singlesCardNode) singlesCardNode.remove();
-      singlesCardNode = null;
-      return;
-    }
-    const next = singlesCard(reply.faces);
-    if (singlesCardNode) singlesCardNode.replaceWith(next);
-    else $("groups").append(next);
-    singlesCardNode = next;
-  } catch { /* the next refresh tries again */ }
-}
-
+/// The faces no group holds, offered one by one. A click puts the cursor on one (the name field acts on it); ticking
+/// them is how a batch of them is named, left out or allowed back into a group.
 function singlesCard(faces) {
   const grid = el("div", { class: "faces big singles" });
   const card = el("div", { class: "card" },
     el("div", { class: "head" }, el("span", { class: "title" }, "Single faces"),
       el("span", { class: "sub" }, "No group holds them")),
     grid);
-  let selected = null, selectedID = null;
-  for (const crop of faces) {
-    const cell = el("div", { class: "face" }, faceCanvas(crop));
-    cell.onclick = () => {
-      if (selected) selected.classList.remove("selected");
-      selected = cell;
-      selectedID = crop.id;
-      cell.classList.add("selected");
-      name.disabled = input.value.trim() === "";
-    };
-    // A face taken out of a group can be put back with that group (its card says how many) or all at once above.
-    grid.append(cell);
-  }
+  for (const crop of faces) grid.append(faceTile(crop, null));
+  singleIDs = new Set(faces.map((crop) => crop.id));
   const input = el("input", { type: "text", placeholder: "Name this face", maxLength: 200 });
   const name = el("button", { class: "primary", disabled: true }, "Name");
-  input.oninput = () => { name.disabled = !selected || input.value.trim() === ""; };
+  singleInput = input;
+  singleName = name;
+  input.oninput = () => { name.disabled = !(faceCursor && singleIDs.has(faceCursor) && input.value.trim() !== ""); };
   input.onkeydown = (event) => { if (event.key === "Enter" && !name.disabled) name.click(); };
   name.onclick = async () => {
-    if (!selectedID) return;
+    if (!faceCursor || !singleIDs.has(faceCursor)) return;
     try {
-      await ask({ op: "faces_name", faces: [selectedID], name: input.value.trim() });
+      await ask({ op: "faces_name", faces: [faceCursor], name: input.value.trim() });
       say(`Named ${input.value.trim()}`);
-      await refreshCounts();
       await show("groups");
     } catch (error) { say(String(error), true); }
   };
@@ -244,7 +430,7 @@ function singlesCard(faces) {
 
 function groupCard(group) {
   const faces = el("div", { class: "faces" });
-  for (const crop of group.samples) faces.append(faceCanvas(crop));
+  for (const crop of group.samples) faces.append(faceTile(crop, group.id));
   const card = el("div", { class: "card" },
     el("div", { class: "head" }, el("span", { class: "title" }, "Who is this?"),
       el("span", { class: "sub" }, `${plural(group.faces, "face", "faces")} in ${plural(group.photos, "photo", "photos")}`)),
@@ -280,18 +466,7 @@ function groupCard(group) {
       for (const crop of crops) {
         if (shown.has(crop.id)) continue;
         shown.add(crop.id);
-        const remove = el("button", { title: "Remove from this group (it stays available as a single)" }, "×");
-        const cell = el("div", { class: "face" }, faceCanvas(crop), remove);
-        remove.onclick = async () => {
-          try {
-            await ask({ op: "faces_group_exclude", group: group.id, face: crop.id });
-            cell.remove();
-            say("Left out of this group; it is under Single faces");
-            await refreshCounts();
-            await refreshSingles();
-          } catch (error) { say(String(error), true); }
-        };
-        faces.append(cell);
+        faces.append(faceTile(crop, group.id));
       }
     };
     try {
@@ -313,19 +488,6 @@ function groupCard(group) {
   const skip = el("button", { class: "link", title: "These are not faces of people to name (a poster, a pattern, a crowd)" }, "Not a person");
   skip.onclick = () => finish(() => ask({ op: "faces_ignore_group", group: group.id }), "Left out");
   actions.append(all, skip);
-  // Left out of this group by hand: one click puts them all back (the tooltip says how many).
-  if (group.excluded > 0) {
-    const restore = el("button", { class: "link", title: "Put back the faces left out of this group" },
-      `${group.excluded} left out · Put back`);
-    restore.onclick = async () => {
-      try {
-        await ask({ op: "faces_group_restore", group: group.id });
-        say("Faces put back into the group");
-        await show("groups");
-      } catch (error) { say(String(error), true); }
-    };
-    actions.append(restore);
-  }
   card.append(actions);
   return card;
 }
@@ -507,6 +669,7 @@ function photoTile(entry, person, refresh) {
 
 async function showAlbum(person) {
   const box = $("album");
+  resetFaceSelection();
   for (const id of ["groups", "people", "suggested"]) $(id).hidden = true;
   box.hidden = false;
   const back = el("button", { class: "plain" }, "‹ People");
@@ -564,9 +727,6 @@ async function refreshCounts() {
   $("people-count").textContent = people.length > 0 ? String(people.length) : "";
   $("groups-count").textContent = status.groups > 0 ? String(status.groups) : "";
   $("suggested-count").textContent = status.suggested > 0 ? String(status.suggested) : "";
-  const exclusions = status.exclusions ?? 0;
-  $("clear-exclusions").hidden = exclusions === 0;
-  $("clear-exclusions").textContent = exclusions > 0 ? `Clear exclusions (${exclusions.toLocaleString()})` : "Clear exclusions";
   const left = status.faces - status.named_faces;
   const pending = status.pending ?? 0;
   const total = status.total ?? 0;
@@ -602,12 +762,12 @@ function facesOffCard(box) {
 
 async function show(name) {
   tab = name;
+  resetFaceSelection();
   for (const button of document.querySelectorAll("#tabs button")) button.setAttribute("aria-selected", String(button.dataset.tab === name));
   for (const id of ["groups", "people", "suggested", "album"]) $(id).hidden = id !== name;
   if (facesOn === false) {
     facesOffCard($(name));
     $("groups-count").textContent = $("people-count").textContent = $("suggested-count").textContent = "";
-    $("clear-exclusions").hidden = true;
     $("status").textContent = "Face recognition is off";
     $("undo").disabled = true;
     return;
@@ -629,14 +789,6 @@ $("undo").onclick = async () => {
   try {
     const reply = await ask({ op: "faces_undo" });
     say(reply.undone ? `Undid: ${reply.undone}` : "Nothing to undo");
-    await show(tab === "album" ? "people" : tab);
-  } catch (error) { say(String(error), true); }
-};
-$("clear-exclusions").onclick = async () => {
-  if (!confirm("Put back every face you left out of a group? The groups will take them again where they still exist.")) return;
-  try {
-    const reply = await ask({ op: "faces_restore_exclusions" });
-    say(`Put back ${reply.restored} ${reply.restored === 1 ? "face" : "faces"}`);
     await show(tab === "album" ? "people" : tab);
   } catch (error) { say(String(error), true); }
 };

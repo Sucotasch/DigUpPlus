@@ -23,16 +23,14 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
         let c = try store.counts()
         return ["faces": c.faces, "photos": c.photosWithFaces, "scanned": c.scanned, "failed": c.failed, "groups": c.groups,
                 "people": c.people, "named_faces": c.namedFaces, "unnamed_faces": c.ungroupedFaces,
-                "suggested": c.suggested, "exclusions": try store.exclusionCount()]
+                "suggested": c.suggested]
     case "faces_groups":
         let sample = min(max(request["sample"] as? Int ?? 6, 1), 12)
         let limit = request["limit"] as? Int ?? 100
         let offset = max(0, request["offset"] as? Int ?? 0)
         let groups = try store.unnamedGroups(sample: sample)
-        let exclusions = try store.exclusionCounts()
         return ["total": groups.count, "groups": groups.dropFirst(offset).prefix(limit).map {
             ["id": $0.group.id, "faces": $0.group.faceIDs.count, "photos": $0.group.photos,
-             "excluded": exclusions[$0.group.id] ?? 0,
              "samples": $0.samples.map(cropJSON)] as [String: Any]
         }]
     case "faces_group":
@@ -51,14 +49,31 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
             return row
         }]
     case "faces_group_exclude":
-        // The × on a group: the face leaves this guess and stays available (Singles, and another group next time).
-        try store.exclude(face: try int("face"), from: try int("group"))
+        // "Not in this group" for a face or a selection: they leave this guess and stay available (Singles, another group).
+        let group = try int("group")
+        let list: [Int64]
+        if let sent = request["faces"] as? [NSNumber] { list = sent.map(\.int64Value) }
+        else { list = [try int("face")] }
+        try store.exclude(faces: list, from: group)
         return ["ok": true]
-    case "faces_group_restore":
-        // "These faces do belong here": the group's exclusions go and the faces rejoin it in one step.
-        return ["ok": true, "restored": try store.restoreExclusions(group: try int("group"))]
-    case "faces_restore_exclusions":
-        return ["ok": true, "restored": try store.restoreExclusions()]
+    case "faces_bans":
+        let wanted: [Int64]
+        if let sent = request["faces"] as? [NSNumber] { wanted = sent.map(\.int64Value) }
+        else { wanted = [try int("face")] }
+        return ["bans": try store.bans(faces: wanted).map { ban -> [String: Any] in
+            var row: [String: Any] = ["face": ban.face, "group": ban.group, "faces": ban.faces]
+            if let sample = ban.sample { row["sample"] = cropJSON(sample) }
+            return row
+        }]
+    case "faces_clear_bans":
+        try store.clearBans(faces: (request["faces"] as? [NSNumber] ?? []).map(\.int64Value))
+        return ["ok": true]
+    case "faces_clear_ban":
+        try store.clearBan(face: try int("face"), group: try int("group"))
+        return ["ok": true]
+    case "faces_assign":
+        try store.assign(faces: (request["faces"] as? [NSNumber] ?? []).map(\.int64Value), to: try int("person"))
+        return ["ok": true]
     case "faces_ungrouped":
         return ["faces": try store.ungroupedFaces(limit: request["limit"] as? Int ?? 40).map(cropJSON)]
     case "faces_suggestions":

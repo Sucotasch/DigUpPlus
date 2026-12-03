@@ -110,11 +110,13 @@ belongs to someone else. Now × deletes it from that group's cache **and** write
 (faces schema 3). The group's id is carried across regroupings by overlap, so `recluster` puts the face out of
 that group every time; a group that falls under 3 faces/2 photos without it is not offered. Nothing is written
 to the face: it is unlabelled, appears under **Single faces** at once, can be named there, and may join a
-different group. `ignore` stays for "this is not a person" (**Not a person**). **The exclusions belong to the
-group, and clearing them is group-sized:** the card of a group with exclusions says `N left out · Put back`
-(`faces_group_restore`), and the window's **Clear exclusions (N)** button puts every excluded face, in every
-group, back where it was (`faces_restore_exclusions`) — one action for the person who left out thousands by
-mistake. A group that dissolves takes its exclusions with it, and its faces are ordinary singles again.
+different group. `ignore` stays for "this is not a person" (**Not a person**). **The marks are cleared per face,
+through the selection the main window already uses:** faces in a group or under Single faces have the same
+checkbox, Ctrl/Shift+click range and Ctrl+A, Space; the batch bar then offers **Clear bans** for the ticked
+faces (`faces_clear_bans`), and one ticked face lists each ban with that group's face and an `×`
+(`faces_clear_ban`) — exactly the one marker a mistake put there. No group-wide restore: it would put a thousand
+faces back for one mistake. A group that dissolves takes its exclusions with it, and its faces are ordinary
+singles again.
 **Consequence:** the person says "not my mother" once. If the group later becomes a person, matching may
 still *suggest* the face for that person — a suggestion is a separate, confirmable question; "Not this
 person" on the photo is the durable no.
@@ -185,17 +187,18 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
     suggestions on the same vectors, 87% of the person's own pairs still above the bar. The recipe marker
     `centroid-margin/2` also resets stored thresholds once (there is no UI that sets them).
   - **A group's × is remembered** (D12): `group_skip` (faces schema 3) keeps the face out of that group on
-    every regrouping; it stays a single and can be named. **Clearing is group-sized**, not per face: the
-    group's card shows `N left out · Put back`, and **Clear exclusions (N)** above undoes every exclusion at
-    once — a per-face list does not scale to thousands. Verified on the real copy: group 238 went 28 → 27,
-    stayed 27 after a full regroup (12.2 s), and the restore brought it back.
+    every regrouping; it stays a single and can be named. **Marks are cleared per face through the main
+    window's selection**: checkbox / Ctrl+Shift+click / Ctrl+A / Space, then `Clear bans` for the ticked faces
+    or `×` on one ban (that one group only). No group-wide restore. Verified on the real copy: group 238 went
+    28 → 27, stayed 27 after a full regroup (12.2 s); ticking one face cleared only its own mark, and ticking
+    two faces of a group banned exactly those two.
   - **Show all** appends the faces the six samples don't already show (no reload, no flash) and pages with
-    Show more; a removed face stays removed.
+    Show more; a face leaves the group through the selection, not a per-tile ×.
   - **The 15-second refresh** no longer exists: the window listens to the helper's `faces` events (see
     above), so naming or leaving a face out cannot be interrupted by a timer.
   - **The People window** opened with face recognition off now says so on one card with **Turn on face
     recognition** (the tabs showed "Can't read faces" three times).
-  - **A face's whole photo** opens on double-click or Space, with the face spotlighted; Esc or a click
-    outside closes it.
+  - **A face's whole photo** opens on double-click or Enter, with the face spotlighted; Esc or a click
+    outside closes it (Space now ticks, as in the main window).
   - **The person card** lays its buttons on their own row (they covered the counts and aliases).
 - **Next**: G13 with this build, G14, G15.

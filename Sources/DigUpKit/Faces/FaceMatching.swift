@@ -237,63 +237,56 @@ extension FaceStore {
         return groups
     }
 
-    /// Takes a face out of one group for good: the row is remembered, the group's id carries across regroupings by
-    /// overlap, and `recluster` puts the face out of that group again on every run. Nothing is written to the face
-    /// itself, so it stays a single, can be named, and may join another group.
-    public func exclude(face id: Int64, from group: Int64) throws {
+    /// Takes faces out of one group for good: the rows are remembered, the group's id carries across regroupings by
+    /// overlap, and `recluster` puts the faces out of that group again on every run. Nothing is written to the faces
+    /// themselves, so they stay singles, can be named, and may join another group.
+    public func exclude(faces ids: [Int64], from group: Int64) throws {
+        guard !ids.isEmpty else { return }
         try db.transaction {
-            try db.run("DELETE FROM grp_face WHERE group_id = ? AND face_id = ?", [.int(group), .int(id)])
-            try db.run("INSERT OR IGNORE INTO group_skip(group_id, face_id) VALUES (?, ?)", [.int(group), .int(id)])
+            for id in ids {
+                try db.run("DELETE FROM grp_face WHERE group_id = ? AND face_id = ?", [.int(group), .int(id)])
+                try db.run("INSERT OR IGNORE INTO group_skip(group_id, face_id) VALUES (?, ?)", [.int(group), .int(id)])
+            }
         }
     }
 
-    /// How many faces are kept out of each group by hand.
-    public func exclusionCounts() throws -> [Int64: Int] {
-        var out: [Int64: Int] = [:]
-        try db.query("SELECT group_id, COUNT(*) FROM group_skip GROUP BY group_id") { out[$0.int(0)] = Int($0.int(1)) }
+    public func exclude(face id: Int64, from group: Int64) throws {
+        try exclude(faces: [id], from: group)
+    }
+
+    /// The group bans of these faces, each with how big that group is now and a face of it, for the window's
+    /// "Kept out of" line. A ban whose group no longer exists is left out (the next regrouping deletes the row).
+    public func bans(faces ids: [Int64]) throws -> [(face: Int64, group: Int64, faces: Int, sample: FaceCrop?)] {
+        guard !ids.isEmpty else { return [] }
+        var marks: [(face: Int64, group: Int64)] = []
+        let list = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        try db.query("SELECT face_id, group_id FROM group_skip WHERE face_id IN (\(list)) ORDER BY face_id, group_id",
+                     ids.map { .int($0) }) { marks.append(($0.int(0), $0.int(1))) }
+        var out: [(face: Int64, group: Int64, faces: Int, sample: FaceCrop?)] = []
+        for mark in marks {
+            var faces = 0
+            try db.query("SELECT COUNT(*) FROM grp_face WHERE group_id = ?", [.int(mark.group)]) { faces = Int($0.int(0)) }
+            guard faces > 0 else { continue }
+            var sample: FaceCrop?
+            var sampleID: Int64?
+            try db.query("SELECT face_id FROM grp_face WHERE group_id = ? ORDER BY face_id LIMIT 1",
+                         [.int(mark.group)]) { sampleID = $0.int(0) }
+            if let sampleID, let crop = try? crops(ids: [sampleID]).first { sample = crop }
+            out.append((mark.face, mark.group, faces, sample))
+        }
         return out
     }
 
-    public func exclusionCount() throws -> Int {
-        var count = 0
-        try db.query("SELECT COUNT(*) FROM group_skip") { count = Int($0.int(0)) }
-        return count
+    /// Clears every group ban of these faces — one action for a selection. It does not put them back: the next
+    /// grouping is free to place each face anywhere, this group included.
+    public func clearBans(faces ids: [Int64]) throws {
+        guard !ids.isEmpty else { return }
+        let list = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        try db.run("DELETE FROM group_skip WHERE face_id IN (\(list))", ids.map { .int($0) })
     }
 
-    /// Puts the excluded faces of one group (nil: every group) back where they were. The exclusions go, and a group
-    /// that still exists takes its faces again in one step — the answer to a person who left out thousands by mistake.
-    @discardableResult
-    public func restoreExclusions(group: Int64? = nil) throws -> Int {
-        var rows: [(group: Int64, face: Int64)] = []
-        if let group {
-            try db.query("SELECT group_id, face_id FROM group_skip WHERE group_id = ?", [.int(group)]) {
-                rows.append(($0.int(0), $0.int(1)))
-            }
-        } else {
-            try db.query("SELECT group_id, face_id FROM group_skip") { rows.append(($0.int(0), $0.int(1))) }
-        }
-        guard !rows.isEmpty else { return 0 }
-        var restored = 0
-        try db.transaction {
-            for row in rows {
-                var exists = false
-                try db.query("SELECT 1 FROM grp WHERE id = ?", [.int(row.group)]) { _ in exists = true }
-                // A group that no longer exists takes only its exclusion; a face already in another group stays there.
-                guard exists else { continue }
-                var grouped = false
-                try db.query("SELECT 1 FROM grp_face WHERE face_id = ?", [.int(row.face)]) { _ in grouped = true }
-                guard !grouped else { continue }
-                try db.run("INSERT OR IGNORE INTO grp_face(group_id, face_id) VALUES (?, ?)",
-                           [.int(row.group), .int(row.face)])
-                restored += 1
-            }
-            if let group {
-                try db.run("DELETE FROM group_skip WHERE group_id = ?", [.int(group)])
-            } else {
-                try db.run("DELETE FROM group_skip")
-            }
-        }
-        return restored
+    public func clearBan(face id: Int64, group: Int64) throws {
+        try db.run("DELETE FROM group_skip WHERE face_id = ? AND group_id = ?", [.int(id), .int(group)])
     }
 
     public func groups() throws -> [Group] {

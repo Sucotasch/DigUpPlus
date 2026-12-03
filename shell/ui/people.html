@@ -14,11 +14,19 @@
       <button role="tab" data-tab="suggested">Suggested <span class="count" id="suggested-count"></span></button>
       <button role="tab" data-tab="people">People <span class="count" id="people-count"></span></button>
     </nav>
-    <button id="clear-exclusions" class="plain" title="Put back every face left out of a group" hidden>Clear exclusions</button>
     <button id="scan" class="plain" title="Look for faces now, at low priority" hidden>Scan now</button>
     <button id="undo" class="plain" title="Undo the last change" disabled>Undo</button>
   </header>
   <div class="strip"><span class="status" id="status"></span><span class="message" id="message"></span></div>
+  <div class="face-batch" id="face-batch" hidden>
+    <span class="face-batch-count" id="face-batch-count"></span>
+    <select id="face-batch-person" title="These faces are…" hidden></select>
+    <button class="plain" id="face-batch-ban" hidden>Not in this group</button>
+    <button class="plain" id="face-batch-clear-bans" hidden>Clear bans</button>
+    <button class="plain" id="face-batch-ignore" hidden>Not a person</button>
+    <button class="link" id="face-batch-clear">Clear selection</button>
+    <span class="face-batch-bans" id="face-batch-bans" hidden></span>
+  </div>
   <main id="main">
     <section id="groups" class="tab" role="tabpanel"></section>
     <section id="suggested" class="tab" role="tabpanel" hidden></section>

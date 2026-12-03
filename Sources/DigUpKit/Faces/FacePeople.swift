@@ -253,6 +253,15 @@ extension FaceStore {
         return out
     }
 
+    /// A selection is this person: `user` labels for every face, one operation so one Undo takes them back.
+    public func assign(faces ids: [Int64], to person: Int64) throws {
+        try requirePerson(person)
+        guard !ids.isEmpty else { return }
+        try operation("assign", "\(ids.count) faces as person \(person)") { j in
+            for face in try faceRecords(ids: ids) { try setLabel(face: face, person: person, source: .user, j) }
+        }
+    }
+
     /// Review-list labels the person cleared: the photo stops carrying the name. Undoable, like any label edit.
     public func forget(labels ids: [Int64]) throws {
         guard !ids.isEmpty else { return }
