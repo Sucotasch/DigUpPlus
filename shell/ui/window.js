@@ -5411,8 +5411,8 @@ async function tagManager() {
       }
       const sourceText = sourceParts.join(" · ");
       const name = element("span", "tag-manager-name", tag.name);
-      const text = element("div", "tag-manager-text", name,
-        element("div", "tag-manager-sources", sourceText));
+      const text = element("div", "tag-manager-text");
+      text.append(name, element("div", "tag-manager-sources", sourceText));
       const count = element("span", "tag-manager-count", String(tag.count));
       const rename = element("button", "link", "Rename");
       const remove = element("button", "link danger", "Delete");

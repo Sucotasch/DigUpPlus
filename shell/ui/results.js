@@ -245,6 +245,8 @@ function element(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text != null) node.textContent = text;
+  // The third argument is text, never a child: a node here renders as "[object HTMLSpanElement]" with no error.
+  if (text != null && typeof text !== "string") console.warn("element() takes text, not a node:", text);
   return node;
 }
 

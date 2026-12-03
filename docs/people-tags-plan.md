@@ -140,4 +140,8 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
 - **C review** (this pass): the People window's **Needs review** card lists labels whose face could not be
   found again, with the old crop and one **Remove label** action (`faces_review_forget`, undoable). The
   photo keeps the name until it is removed, and a re-scan that matches takes the label back by itself.
-- **Next**: a Suggested tab, video key frames, then G13–G15 and the live manager Undo/Untag run.
+- **Found live (G13, fixed)**: the tag manager's tag name rendered as `[object HTMLSpanElement]` — `element()`
+  takes text, not a child — so no name and no source line showed. Fixed; `element()` now warns when handed a
+  node. The live run also migrated `faces.sqlite` 1 → 2 (the blocked check) and confirmed filter, rename,
+  delete and Undo on the real window.
+- **Next**: a Suggested tab, video key frames, then G13's People window, G14 and G15.
