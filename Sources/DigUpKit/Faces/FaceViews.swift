@@ -66,8 +66,7 @@ extension FaceStore {
             LEFT JOIN grp_face g ON g.face_id = f.id
             LEFT JOIN label l ON l.face_id = f.id
             WHERE g.face_id IS NULL AND (l.id IS NULL OR (l.source = 'auto' AND l.person_id IS NULL))
-            -- A face taken out of a group comes first: it is a decision the person may want to undo at once.
-            ORDER BY (f.id IN (SELECT face_id FROM group_skip)) DESC, MIN(f.w, f.h) * f.confidence DESC, f.id LIMIT ?
+            ORDER BY MIN(f.w, f.h) * f.confidence DESC, f.id LIMIT ?
             """, [.int(Int64(limit))]) { out.append(Self.crop($0)) }
         return out
     }

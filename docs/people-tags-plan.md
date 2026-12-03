@@ -110,12 +110,14 @@ belongs to someone else. Now × deletes it from that group's cache **and** write
 (faces schema 3). The group's id is carried across regroupings by overlap, so `recluster` puts the face out of
 that group every time; a group that falls under 3 faces/2 photos without it is not offered. Nothing is written
 to the face: it is unlabelled, appears under **Single faces** at once, can be named there, and may join a
-different group. `ignore` stays for "this is not a person" (**Not a person**). **A mistake is undoable:** while
-the group exists, the face shows **Put back** under Single faces (`faces_group_include`) and rejoins it; a
-group that dissolves takes its exclusions with it, and the face is an ordinary single again (nothing to go
-back to). **Consequence:** the person says "not my mother" once. If the group later becomes a person,
-matching may still *suggest* the face for that person — a suggestion is a separate, confirmable question;
-"Not this person" on the photo is the durable no.
+different group. `ignore` stays for "this is not a person" (**Not a person**). **The exclusions belong to the
+group, and clearing them is group-sized:** the card of a group with exclusions says `N left out · Put back`
+(`faces_group_restore`), and the window's **Clear exclusions (N)** button puts every excluded face, in every
+group, back where it was (`faces_restore_exclusions`) — one action for the person who left out thousands by
+mistake. A group that dissolves takes its exclusions with it, and its faces are ordinary singles again.
+**Consequence:** the person says "not my mother" once. If the group later becomes a person, matching may
+still *suggest* the face for that person — a suggestion is a separate, confirmable question; "Not this
+person" on the photo is the durable no.
 
 ## 4. First slice: one hierarchy
 
@@ -183,9 +185,10 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
     suggestions on the same vectors, 87% of the person's own pairs still above the bar. The recipe marker
     `centroid-margin/2` also resets stored thresholds once (there is no UI that sets them).
   - **A group's × is remembered** (D12): `group_skip` (faces schema 3) keeps the face out of that group on
-    every regrouping; it stays a single and can be named. **Put back** under Single faces undoes it while the
-    group exists. Verified on the real copy: group 238 went 28 → 27 and the face stayed out after a full
-    regroup (12.2 s); Put back returned it (live, schema 3).
+    every regrouping; it stays a single and can be named. **Clearing is group-sized**, not per face: the
+    group's card shows `N left out · Put back`, and **Clear exclusions (N)** above undoes every exclusion at
+    once — a per-face list does not scale to thousands. Verified on the real copy: group 238 went 28 → 27,
+    stayed 27 after a full regroup (12.2 s), and the restore brought it back.
   - **Show all** appends the faces the six samples don't already show (no reload, no flash) and pages with
     Show more; a removed face stays removed.
   - **The 15-second refresh** no longer exists: the window listens to the helper's `faces` events (see

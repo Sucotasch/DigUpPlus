@@ -23,14 +23,17 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
         let c = try store.counts()
         return ["faces": c.faces, "photos": c.photosWithFaces, "scanned": c.scanned, "failed": c.failed, "groups": c.groups,
                 "people": c.people, "named_faces": c.namedFaces, "unnamed_faces": c.ungroupedFaces,
-                "suggested": c.suggested]
+                "suggested": c.suggested, "exclusions": try store.exclusionCount()]
     case "faces_groups":
         let sample = min(max(request["sample"] as? Int ?? 6, 1), 12)
         let limit = request["limit"] as? Int ?? 100
         let offset = max(0, request["offset"] as? Int ?? 0)
         let groups = try store.unnamedGroups(sample: sample)
+        let exclusions = try store.exclusionCounts()
         return ["total": groups.count, "groups": groups.dropFirst(offset).prefix(limit).map {
-            ["id": $0.group.id, "faces": $0.group.faceIDs.count, "photos": $0.group.photos, "samples": $0.samples.map(cropJSON)] as [String: Any]
+            ["id": $0.group.id, "faces": $0.group.faceIDs.count, "photos": $0.group.photos,
+             "excluded": exclusions[$0.group.id] ?? 0,
+             "samples": $0.samples.map(cropJSON)] as [String: Any]
         }]
     case "faces_group":
         let id = try int("group")
@@ -51,18 +54,13 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
         // The × on a group: the face leaves this guess and stays available (Singles, and another group next time).
         try store.exclude(face: try int("face"), from: try int("group"))
         return ["ok": true]
-    case "faces_group_include":
-        try store.include(face: try int("face"), in: try int("group"))
-        return ["ok": true]
+    case "faces_group_restore":
+        // "These faces do belong here": the group's exclusions go and the faces rejoin it in one step.
+        return ["ok": true, "restored": try store.restoreExclusions(group: try int("group"))]
+    case "faces_restore_exclusions":
+        return ["ok": true, "restored": try store.restoreExclusions()]
     case "faces_ungrouped":
-        // A face taken out of a group says so, so the window can offer to put it back (its group still exists).
-        let excluded = try store.excludedGroups()
-        let faces = try store.ungroupedFaces(limit: request["limit"] as? Int ?? 40)
-        return ["faces": faces.map { crop -> [String: Any] in
-            var row = cropJSON(crop)
-            row["excluded"] = excluded[crop.id].map { $0 as Any } ?? NSNull()
-            return row
-        }]
+        return ["faces": try store.ungroupedFaces(limit: request["limit"] as? Int ?? 40).map(cropJSON)]
     case "faces_suggestions":
         let limit = max(1, request["limit"] as? Int ?? 120)
         let groups = try store.suggestions(limit: limit)

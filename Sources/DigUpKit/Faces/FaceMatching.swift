@@ -247,25 +247,53 @@ extension FaceStore {
         }
     }
 
-    /// The groups a face was taken out of and is still kept out of, by face id: the Single faces view offers to put it
-    /// back while its group exists.
-    public func excludedGroups() throws -> [Int64: Int64] {
-        var out: [Int64: Int64] = [:]
-        try db.query("SELECT face_id, group_id FROM group_skip") { out[$0.int(0)] = $0.int(1) }
+    /// How many faces are kept out of each group by hand.
+    public func exclusionCounts() throws -> [Int64: Int] {
+        var out: [Int64: Int] = [:]
+        try db.query("SELECT group_id, COUNT(*) FROM group_skip GROUP BY group_id") { out[$0.int(0)] = Int($0.int(1)) }
         return out
     }
 
-    /// Puts an excluded face back into its group: the exclusion row goes and the face rejoins the cache. A group that
-    /// no longer exists takes only the exclusion with it — the face is then an ordinary single.
-    public func include(face id: Int64, in group: Int64) throws {
+    public func exclusionCount() throws -> Int {
+        var count = 0
+        try db.query("SELECT COUNT(*) FROM group_skip") { count = Int($0.int(0)) }
+        return count
+    }
+
+    /// Puts the excluded faces of one group (nil: every group) back where they were. The exclusions go, and a group
+    /// that still exists takes its faces again in one step — the answer to a person who left out thousands by mistake.
+    @discardableResult
+    public func restoreExclusions(group: Int64? = nil) throws -> Int {
+        var rows: [(group: Int64, face: Int64)] = []
+        if let group {
+            try db.query("SELECT group_id, face_id FROM group_skip WHERE group_id = ?", [.int(group)]) {
+                rows.append(($0.int(0), $0.int(1)))
+            }
+        } else {
+            try db.query("SELECT group_id, face_id FROM group_skip") { rows.append(($0.int(0), $0.int(1))) }
+        }
+        guard !rows.isEmpty else { return 0 }
+        var restored = 0
         try db.transaction {
-            try db.run("DELETE FROM group_skip WHERE group_id = ? AND face_id = ?", [.int(group), .int(id)])
-            var exists = false
-            try db.query("SELECT 1 FROM grp WHERE id = ?", [.int(group)]) { _ in exists = true }
-            if exists {
-                try db.run("INSERT OR IGNORE INTO grp_face(group_id, face_id) VALUES (?, ?)", [.int(group), .int(id)])
+            for row in rows {
+                var exists = false
+                try db.query("SELECT 1 FROM grp WHERE id = ?", [.int(row.group)]) { _ in exists = true }
+                // A group that no longer exists takes only its exclusion; a face already in another group stays there.
+                guard exists else { continue }
+                var grouped = false
+                try db.query("SELECT 1 FROM grp_face WHERE face_id = ?", [.int(row.face)]) { _ in grouped = true }
+                guard !grouped else { continue }
+                try db.run("INSERT OR IGNORE INTO grp_face(group_id, face_id) VALUES (?, ?)",
+                           [.int(row.group), .int(row.face)])
+                restored += 1
+            }
+            if let group {
+                try db.run("DELETE FROM group_skip WHERE group_id = ?", [.int(group)])
+            } else {
+                try db.run("DELETE FROM group_skip")
             }
         }
+        return restored
     }
 
     public func groups() throws -> [Group] {

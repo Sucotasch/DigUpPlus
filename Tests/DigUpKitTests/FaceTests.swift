@@ -300,15 +300,23 @@ import Testing
         #expect(skipped == 1)
     }
 
-    @Test func aFacePutBackReturnsToItsGroup() throws {
+    @Test func exclusionsAreRestoredPerGroupAndAllAtOnce() throws {
         let index = try index()
-        let faces = try photos(index, of: 1, count: 5)
-        let group = try index.recluster()[0]
-        try index.exclude(face: faces[0], from: group.id)
-        #expect(try index.excludedGroups()[faces[0]] == group.id)
-        try index.include(face: faces[0], in: group.id)
-        #expect(try index.groups().first?.faceIDs.contains(faces[0]) == true)
-        #expect(try index.excludedGroups()[faces[0]] == nil)
+        let first = try photos(index, of: 1, count: 5)
+        let second = try photos(index, of: 2, count: 5)
+        let groups = try index.recluster()
+        let one = groups[0].id, two = groups[1].id
+        try index.exclude(face: first[0], from: one)
+        try index.exclude(face: second[0], from: two)
+        #expect(try index.exclusionCount() == 2)
+        #expect(try index.exclusionCounts()[one] == 1)
+        // One group at a time, then everything that is left.
+        #expect(try index.restoreExclusions(group: one) == 1)
+        #expect(try index.groups().first(where: { $0.id == one })?.faceIDs.contains(first[0]) == true)
+        #expect(try index.exclusionCounts()[two] == 1)
+        #expect(try index.restoreExclusions() == 1)
+        #expect(try index.exclusionCount() == 0)
+        #expect(try index.groups().first(where: { $0.id == two })?.faceIDs.contains(second[0]) == true)
     }
 
     @Test func aFaceTakenOutOfAGroupStaysInThePool() throws {

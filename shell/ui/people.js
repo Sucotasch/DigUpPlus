@@ -222,20 +222,7 @@ function singlesCard(faces) {
       cell.classList.add("selected");
       name.disabled = input.value.trim() === "";
     };
-    // A face taken out of a group can be put back while its group still exists (D12): a mistake is one click away.
-    if (crop.excluded != null) {
-      const back = el("button", { class: "put-back", title: "Put it back into the group it was taken out of" }, "Put back");
-      back.onclick = async (event) => {
-        event.stopPropagation();
-        try {
-          await ask({ op: "faces_group_include", group: crop.excluded, face: crop.id });
-          say("Put back into its group");
-          await refreshCounts();
-          await show("groups");
-        } catch (error) { say(String(error), true); }
-      };
-      cell.append(back);
-    }
+    // A face taken out of a group can be put back with that group (its card says how many) or all at once above.
     grid.append(cell);
   }
   const input = el("input", { type: "text", placeholder: "Name this face", maxLength: 200 });
@@ -326,6 +313,19 @@ function groupCard(group) {
   const skip = el("button", { class: "link", title: "These are not faces of people to name (a poster, a pattern, a crowd)" }, "Not a person");
   skip.onclick = () => finish(() => ask({ op: "faces_ignore_group", group: group.id }), "Left out");
   actions.append(all, skip);
+  // Left out of this group by hand: one click puts them all back (the tooltip says how many).
+  if (group.excluded > 0) {
+    const restore = el("button", { class: "link", title: "Put back the faces left out of this group" },
+      `${group.excluded} left out · Put back`);
+    restore.onclick = async () => {
+      try {
+        await ask({ op: "faces_group_restore", group: group.id });
+        say("Faces put back into the group");
+        await show("groups");
+      } catch (error) { say(String(error), true); }
+    };
+    actions.append(restore);
+  }
   card.append(actions);
   return card;
 }
@@ -564,6 +564,9 @@ async function refreshCounts() {
   $("people-count").textContent = people.length > 0 ? String(people.length) : "";
   $("groups-count").textContent = status.groups > 0 ? String(status.groups) : "";
   $("suggested-count").textContent = status.suggested > 0 ? String(status.suggested) : "";
+  const exclusions = status.exclusions ?? 0;
+  $("clear-exclusions").hidden = exclusions === 0;
+  $("clear-exclusions").textContent = exclusions > 0 ? `Clear exclusions (${exclusions.toLocaleString()})` : "Clear exclusions";
   const left = status.faces - status.named_faces;
   const pending = status.pending ?? 0;
   const total = status.total ?? 0;
@@ -604,6 +607,7 @@ async function show(name) {
   if (facesOn === false) {
     facesOffCard($(name));
     $("groups-count").textContent = $("people-count").textContent = $("suggested-count").textContent = "";
+    $("clear-exclusions").hidden = true;
     $("status").textContent = "Face recognition is off";
     $("undo").disabled = true;
     return;
@@ -625,6 +629,14 @@ $("undo").onclick = async () => {
   try {
     const reply = await ask({ op: "faces_undo" });
     say(reply.undone ? `Undid: ${reply.undone}` : "Nothing to undo");
+    await show(tab === "album" ? "people" : tab);
+  } catch (error) { say(String(error), true); }
+};
+$("clear-exclusions").onclick = async () => {
+  if (!confirm("Put back every face you left out of a group? The groups will take them again where they still exist.")) return;
+  try {
+    const reply = await ask({ op: "faces_restore_exclusions" });
+    say(`Put back ${reply.restored} ${reply.restored === 1 ? "face" : "faces"}`);
     await show(tab === "album" ? "people" : tab);
   } catch (error) { say(String(error), true); }
 };
