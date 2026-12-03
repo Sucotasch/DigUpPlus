@@ -43,6 +43,8 @@ final class IndexService: @unchecked Sendable {
     private let code: Part?
     /// The index folder (where `Watchdog` leaves a note about a file it stopped on).
     private let folder: URL
+    /// The face step, when the person turned faces on; nil keeps every photo's face data untouched.
+    private let faces: FaceStep?
     private let model: SharedEmbedder
     /// The last report of folders that aren't there or can't be read, by index (said again only when it changes).
     private var unavailable: [Bool: (missing: [String], unreadable: [String])] = [:]
@@ -77,12 +79,13 @@ final class IndexService: @unchecked Sendable {
     private var yieldAt = Date.distantPast
     private let wake = DispatchSemaphore(value: 0)
 
-    init(main: Part, code: Part?, folder: URL, model: SharedEmbedder, modelReady: @escaping () -> Bool,
-         backfill: Bool, newFilesLimit: Int, linger: Double, restWhenIdle: Double = 0,
-         speed: ManualIndexing = ManualIndexing()) {
+    init(main: Part, code: Part?, folder: URL, faces: FaceStep? = nil, model: SharedEmbedder,
+         modelReady: @escaping () -> Bool, backfill: Bool, newFilesLimit: Int, linger: Double,
+         restWhenIdle: Double = 0, speed: ManualIndexing = ManualIndexing()) {
         self.main = main
         self.code = code
         self.folder = folder
+        self.faces = faces
         self.model = model
         self.modelReady = modelReady
         self.backfillAllowed = backfill
@@ -114,8 +117,12 @@ final class IndexService: @unchecked Sendable {
                 if let keepOnly = part.keepOnly {
                     let pruned = try part.store.prune(keepingUnder: keepOnly.map(\.path))
                     if pruned > 0 { emit(["event": "pruned", "files": pruned, "code": part.code]) }
+                    // The faces of a folder taken out go too; the code index has none.
+                    if !part.code { faces?.prune(keepingUnder: keepOnly.map(\.path)) }
                 }
             }
+            // Photos deleted while nothing was watching (or while faces were off).
+            faces?.pruneGone(under: main.roots.map(\.path))
         } catch {
             emit(["event": "error", "message": "\(error)", "fatal": true])
             finish()
@@ -221,6 +228,19 @@ final class IndexService: @unchecked Sendable {
                 guard finishLongFiles() else { break }
                 if lock.withLock({ syncRequested || codeSyncRequested }) { continue }
             }
+            // Faces of photos indexed before faces were turned on, once everything else is done and the person is
+            // away (the same idle gate as the rest of long files). Resumable: each photo's scan row is its place.
+            if let faces, lock.withLock({ backfillAllowed }),
+               (try? main.store.pendingCount()) ?? 1 == 0,
+               (try? code?.store.pendingCount() ?? 0) ?? 1 == 0,
+               (try? main.store.unfinishedCount().files) ?? 0 == 0 {
+                if !RestPacing.mayStart(idle: Idle.seconds(), after: idleWait) {
+                    guard waitForIdle() else { break }
+                    continue
+                }
+                faceBackfill(faces)
+                if lock.withLock({ syncRequested || codeSyncRequested && code != nil }) { continue }
+            }
             if code != nil, lock.withLock({ codeSyncRequested }) { continue }
             pass = [:]   // the pass is over: the next one counts from zero
             emitCounts("idle")
@@ -293,6 +313,12 @@ final class IndexService: @unchecked Sendable {
                 var event: [String: Any] = ["event": "scanning", "checked": progress.checked, "code": part.code]
                 if let root = progress.root { event["root"] = root }
                 emit(event)
+            }
+            // A moved photo keeps its faces and names; a deleted one loses them. A file the index merely left out is
+            // still on the disk and keeps them.
+            if !part.code, let faces {
+                faces.follow(moved: summary.movedPaths.map { ($0.from, $0.to) },
+                             removed: summary.removedPaths.filter { !FileManager.default.fileExists(atPath: $0) })
             }
             if summary.queued.count <= newFilesLimit { newFiles.formUnion(summary.queued) }
             // What this sync queued is what the person is waiting for (a folder just added, the first launch): those
@@ -377,6 +403,28 @@ final class IndexService: @unchecked Sendable {
         }
     }
 
+    /// Finds the faces of photos indexed before faces were turned on. Resumable (each photo's scan row is its place);
+    /// stops between batches when the person comes back, a sync arrives, or the helper is asked to stop.
+    private func faceBackfill(_ faces: FaceStep) {
+        let files = (try? main.store.files(under: main.roots.map(\.path))) ?? []
+        faces.backfill(files, minSide: main.indexer.minImageSide, shouldStop: { [self] in
+            lock.withLock {
+                stopRequested || !backfillAllowed
+                    || !RestPacing.mayStart(idle: Idle.seconds(), after: idleWait)
+                    || Date() >= yieldAt && (syncRequested || codeSyncRequested && code != nil)
+            }
+        }, progress: { done, total in
+            emit(["event": "faces", "state": "scanning", "done": done, "total": total])
+        }, grouped: { groups in
+            emit(["event": "faces", "state": "grouped", "groups": groups])
+        })
+        faces.close()   // the face program's memory goes back while grouping runs
+        if faces.needsRegroup,
+           let groups = faces.regroup(shouldStop: { [self] in lock.withLock { stopRequested } }) {
+            emit(["event": "faces", "state": "grouped", "groups": groups])
+        }
+    }
+
     /// Waits for the person to leave the computer, or for something to do. True: the loop goes on (idle now, a sync,
     /// or nothing left to read); false: stop. Unlike `waitForWork`, this doesn't end when `linger` passes: a book's
     /// last pages can wait an afternoon, and the helper holds the index while it waits.
@@ -385,6 +433,17 @@ final class IndexService: @unchecked Sendable {
             if lock.withLock({ stopRequested }) { return false }
             if lock.withLock({ syncRequested || codeSyncRequested && code != nil }) { return true }
             if (try? main.store.unfinishedCount().files) ?? 0 == 0 { return true }
+            if RestPacing.mayStart(idle: Idle.seconds(), after: idleWait) { return true }
+            _ = wake.wait(timeout: .now() + 5)
+        }
+    }
+
+    /// Waits for the person to leave the computer, or for something to do, without the long-file condition: the face
+    /// backfill has its own work, so zero unfinished long files is not "ready" for it.
+    private func waitForIdle() -> Bool {
+        while true {
+            if lock.withLock({ stopRequested }) { return false }
+            if lock.withLock({ syncRequested || codeSyncRequested && code != nil }) { return true }
             if RestPacing.mayStart(idle: Idle.seconds(), after: idleWait) { return true }
             _ = wake.wait(timeout: .now() + 5)
         }

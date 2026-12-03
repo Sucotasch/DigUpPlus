@@ -25,6 +25,14 @@ public final class Indexer {
         /// Chosen folders that are there but hold nothing (junk aside) while rows are under them: their files moved
         /// out, and the rows are kept until the person says “moved” or “files deleted” (Settings → Folders).
         public var emptyRoots: [String] = []
+        /// What the sync dropped and what it followed to a new path: the face store is kept by path, so a deleted
+        /// photo's faces go and a moved one's come along (docs/faces-plan.md, Decision 6).
+        public var removedPaths: [String] = []
+        public var movedPaths: [Moved] = []
+        public struct Moved: Sendable {
+            public let from: String, to: String
+            public init(from: String, to: String) { (self.from, self.to) = (from, to) }
+        }
     }
 
     public struct Event: Sendable {
@@ -53,10 +61,15 @@ public final class Indexer {
     /// The index folder, where what indexing costs on this Mac is kept (`MeasuredCosts`) for estimates. Unset: nothing
     /// is kept.
     public var costsFolder: URL?
+    /// The face step, when the person turned faces on: each photo's faces are found on the prepared picture, after
+    /// the file is committed here and before the picture is deleted. Nil: off.
+    public var faceStep: FaceStep?
     /// How many picture batches may be read and decoded ahead of the model (other kinds: one, as before). More than 1
     /// pays only when the model work runs on several workers (`WorkerPool`): one thread then reads no faster than they
     /// embed, and the workers would sit idle between batches.
     public var prepareAhead = 1
+    /// The smallest side a picture may have to be read, as indexing prepares it (the face backfill uses the same).
+    public var minImageSide: Int { options.minImageSide }
     /// Called with a file's path just before its read starts. The shell keeps the last few: a crash leaves no note
     /// (`stopped-file.json` is for stops), and the file being read is the only lead. Called on the preparing threads,
     /// so several at once.
@@ -86,6 +99,7 @@ public final class Indexer {
     public func closeWorker() {
         worker?.close()
         worker = nil
+        faceStep?.close()
     }
 
     /// Stops the worker and removes the scratch folder, for a process that's about to exit (deinit won't run then).
@@ -194,6 +208,7 @@ public final class Indexer {
                     try store.move(row.id, to: file.path)
                     movedFrom.insert(row.path)
                     summary.moved += 1
+                    summary.movedPaths.append(.init(from: row.path, to: file.path))
                 } else {
                     summary.queued.append(try store.insert(file))
                     summary.added += 1
@@ -208,6 +223,7 @@ public final class Indexer {
                 && !emptyRoots.contains(where: { row.path.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }) {
                 try store.delete(row.id)
                 summary.removed += 1
+                summary.removedPaths.append(row.path)
             }
         }
         try backfillTagFields()
@@ -362,6 +378,15 @@ public final class Indexer {
             // commits: without a pool per job it all stayed until the process exited (~30 KB a text chunk).
             let modelWasRunning = worker != nil
             let results = try autoreleasepool { try commit(prepared) }
+            // Faces are found on the prepared picture while it still exists: no second decode, and a failure here
+            // never fails the file (the step records it on its own scan row).
+            if let faceStep, case .images(false, let ready) = prepared.payload {
+                faceStep.scan(ready.map { item in
+                    let file = prepared.batch[item.slot]
+                    return FaceStep.Item(path: file.path, size: file.size, mtime: file.mtime,
+                                         taken: item.image.taken, picture: item.image.path)
+                })
+            }
             let seconds = Date().timeIntervalSince(started)
             if modelWasRunning { measure(prepared, seconds: seconds) }   // else it's seconds of the model starting
             committed(index, job, results, seconds / Double(job.files.count))

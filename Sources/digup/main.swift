@@ -26,6 +26,8 @@ let usage = """
                                               a picture's look-alike fingerprint for those indexed before schema 7
                                               (Find similar's groups use them; one read each, no embedding; the
                                               threads default to the cores minus one)
+      digup faces [status|group|groups|people|name <group> <name>|undo]
+                                              people in photos: group the faces found, name a group
       digup status                            what's in the index
       digup speed [--model [--if-needed] [--when-quiet S] [--tries N]] [--json]
                                               this machine's speed next to the M4 Pro behind the estimates, and
@@ -513,9 +515,20 @@ func indexService(_ args: Arguments) throws -> Int32 {
     let model = SharedEmbedder {
         try makeIndexEmbedder(log: args.indexFolder.appendingPathComponent("worker.log"))
     }
+    // Faces are off unless asked for (--faces: the person turned them on in Settings).
+    var faces: FaceStep?
+    if args.flags.contains("--faces") {
+        let models = ProcessInfo.processInfo.environment["DIGUP_MODELS"].map { URL(fileURLWithPath: $0) }
+            ?? ModelFiles.installed
+        let (step, why) = FaceStep.locate(directory: args.indexFolder, models: models,
+                                          helper: Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]))
+        faces = step
+        if let why { emit(["event": "faces", "state": "unavailable", "why": why]) }
+    }
     func part(_ file: String, options: IndexOptions, roots: [URL]) throws -> IndexService.Part {
         let store = try IndexStore(directory: args.indexFolder, file: file)
         let indexer = try Indexer(store: store, options: options, makeEmbedder: { try model.embedder() })
+        if file == IndexStore.mainFile { indexer.faceStep = faces }
         indexer.costsFolder = args.indexFolder   // what indexing costs here, for later estimates
         // Several workers embed a batch faster than one thread reads the next: keep that many picture batches ready.
         indexer.prepareAhead = max(1, indexWorkerCount())
@@ -558,6 +571,7 @@ func indexService(_ args: Arguments) throws -> Int32 {
                                code: codeRoots.isEmpty ? nil : try part(IndexStore.codeFile, options: codeOptions,
                                                                         roots: codeRoots),
                                folder: args.indexFolder,
+                               faces: faces,
                                model: model,
                                modelReady: { embedderSource() == nil || LlamaModels.complete },
                                backfill: args.flags.contains("--backfill"),
@@ -851,6 +865,7 @@ do {
     case "index": try index(args)
     case "search": try search(args)
     case "tags": try tags(args)
+    case "faces": exit(try facesCommand(args))
     case "mcp": exit(try mcpService(args))
     case "repick": exit(try repick(args))
     case "forget": exit(try forget(args))

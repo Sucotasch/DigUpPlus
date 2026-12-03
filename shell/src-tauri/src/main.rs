@@ -528,7 +528,7 @@ const ASK_OPS: [&str; 10] = ["search", "embed_ahead", "text", "render", "prewarm
 #[tauri::command]
 async fn ask(shell: State<'_, Arc<Shell>>, request: Value) -> Result<Value, String> {
     let op = request.get("op").and_then(Value::as_str).unwrap_or_default();
-    if !ASK_OPS.contains(&op) {
+    if !ASK_OPS.contains(&op) && !op.starts_with("faces_") {
         return Err(format!("not a question the panel asks: {op}"));
     }
     if shell.index_busy.load(Ordering::SeqCst) {

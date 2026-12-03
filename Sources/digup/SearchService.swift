@@ -82,6 +82,9 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
     private var searcher: Searcher
     private var codeStore: IndexStore?
     private var codeSearcher: Searcher?
+    /// The face store, opened only when `faces.sqlite` exists: a file move must follow the faces, but must not create
+    /// the file for someone who never turned faces on.
+    private var faceStore: FaceStore?
     private var roots: [String], skipped: [String], types: Set<String>, codeRoots: [String], codeSkipped: [String]
     /// How far a meaning match must stand out (`Searcher.zGate`), as Settings → Search has it: a request may still
     /// override it, which is what the window's and the panel's own requests do when they try a looser gate.
@@ -200,7 +203,13 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                     }
                     continue
                 }
-                reply = try lock.withLock { try handle(op, request) }
+                // The People window's questions: reading groups and names, and the user's confirmations.
+                if op.hasPrefix("faces_") {
+                    if faceStore == nil { faceStore = try FaceStore(directory: directory, role: .search) }
+                    reply = try lock.withLock { try faceOp(op, request, store: faceStore!) }
+                } else {
+                    reply = try lock.withLock { try handle(op, request) }
+                }
             } catch {
                 reply = ["ok": false, "error": String("\(error)".prefix(500))]
             }
@@ -209,6 +218,15 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
         }
         lock.withLock { stopEncoder() }
         return 0
+    }
+
+    /// The face store, if faces have ever been used here; nil otherwise (and no `faces.sqlite` is created).
+    private func openedFaceStore() -> FaceStore? {
+        if faceStore == nil {
+            guard FileManager.default.fileExists(atPath: directory.appendingPathComponent(FaceStore.file).path) else { return nil }
+            faceStore = try? FaceStore(directory: directory, role: .search)
+        }
+        return faceStore
     }
 
     private func handle(_ op: String, _ request: [String: Any]) throws -> [String: Any] {
@@ -374,6 +392,10 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             }
             var changed = false
             var results: [[String: Any]] = []
+            // The face store is kept by path: a moved photo's faces move with it, a deleted one's go. Collected here
+            // and applied once after the index batch, in the face store's own transaction.
+            var faceMoved: [(from: String, to: String)] = []
+            var faceRemoved: [String] = []
             // A destination folder is judged once per request, not once per file: a batch lands in a handful of them.
             var walkedFolders: [String: Bool] = [:]
             // One commit for the whole batch (thousands of moves are thousands of fsyncs otherwise). Each file still
@@ -389,6 +411,7 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                     }
                     if kind == "delete" {
                         try store.delete(row.id)
+                        faceRemoved.append(from)
                         changed = true
                         results.append(["from": from, "ok": true, "index": "removed"])
                         continue
@@ -402,11 +425,13 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                         try store.move(row.id, to: to, inode: u64(item["inode"]), device: u64(item["device"]),
                                        size: (item["size"] as? NSNumber)?.int64Value,
                                        mtime: (item["mtime"] as? NSNumber)?.doubleValue)
+                        faceMoved.append((from: from, to: to))
                         changed = true
                         results.append(["from": from, "to": to, "ok": true, "index": "moved"])
                     } else {
                         // Outside the folders the crawl walks: the file isn't searchable there.
                         try store.delete(row.id)
+                        faceRemoved.append(from)
                         changed = true
                         results.append(["from": from, "to": to, "ok": true, "index": "removed"])
                     }
@@ -414,6 +439,11 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                     results.append(["from": from, "ok": false, "error": String("\(error)".prefix(300))])
                 }
             }
+            }
+            // The index rows have moved or gone; the face rows follow. A failure here costs the faces, never the files,
+            // and the next scan/prune settles it.
+            if !faceMoved.isEmpty || !faceRemoved.isEmpty {
+                _ = try? openedFaceStore()?.follow(moved: faceMoved, removed: faceRemoved)
             }
             // `ok` is for the request as a whole: the shell turns `ok: false` into one error for every file in it, which
             // would hide the files that did follow. Each file's own answer is in `results`.
