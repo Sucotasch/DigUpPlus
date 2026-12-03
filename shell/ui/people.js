@@ -114,6 +114,20 @@ async function renderGroups() {
   const singles = await ask({ op: "faces_ungrouped", limit: 24 });
   if (singles.faces.length > 0) box.append(singlesCard(singles.faces));
   $("groups-count").textContent = reply.total > 0 ? String(reply.total) : "";
+  if (reply.total > reply.groups.length) {
+    let shown = reply.groups.length;
+    const more = el("button", { class: "plain" }, "Show more groups");
+    more.onclick = async () => {
+      try {
+        const next = await ask({ op: "faces_groups", limit: 60, sample: 6, offset: shown });
+        for (const group of next.groups) box.append(groupCard(group));
+        shown += next.groups.length;
+        $("groups-count").textContent = String(next.total);
+        if (shown >= next.total) more.remove();
+      } catch (error) { say(String(error), true); }
+    };
+    box.append(more);
+  }
 }
 
 function singlesCard(faces) {
@@ -291,7 +305,7 @@ async function showAlbum(person) {
   const reply = await ask({ op: "faces_album", person: person.id, limit: 120 });
   const grid = el("div", { class: "photos" });
   const refresh = async () => { await showAlbum(person); await refreshCounts(); };
-  for (const entry of reply.photos) {
+  const tile = (entry) => {
     const image = el("img", { loading: "lazy", title: entry.path });
     if (direct.test(entry.path)) image.src = fileURL(entry.path);
     else ask({ op: "render", path: entry.path, kind: "image", pixels: 256 }).then((r) => { image.src = fileURL(r.image); }).catch(() => {});
@@ -328,9 +342,21 @@ async function showAlbum(person) {
       };
       actions.append(someoneElse);
     }
-    grid.append(el("figure", { class: "photo" }, image, badge, actions));
-  }
+    return el("figure", { class: "photo" }, image, badge, actions);
+  };
+  for (const entry of reply.photos) grid.append(tile(entry));
   box.append(el("p", { class: "sub" }, `${plural(reply.total, "photo", "photos")}${reply.total > reply.photos.length ? `, the newest ${reply.photos.length} shown` : ""}`), grid);
+  if (reply.total > reply.photos.length) {
+    const more = el("button", { class: "plain" }, "Show more photos");
+    more.onclick = async () => {
+      try {
+        const next = await ask({ op: "faces_album", person: person.id, limit: 120, offset: grid.children.length });
+        for (const entry of next.photos) grid.append(tile(entry));
+        if (grid.children.length >= next.total) more.remove();
+      } catch (error) { say(String(error), true); }
+    };
+    box.append(more);
+  }
 }
 
 // MARK: The window

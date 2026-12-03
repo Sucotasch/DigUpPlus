@@ -72,6 +72,37 @@ import Testing
         #expect(try reopened.taggedIDs("Jane") == [photo])
     }
 
+    @Test func promptSuggestionsStayDismissedUntilTheTagIsAdded() throws {
+        let store = try IndexStore(directory: folder)
+        let photo = try file(store, "prompt.jpg")
+        try store.mutePromptTerm(file: photo, term: "Beach")
+        #expect(try store.promptMutedTerms(file: photo) == ["beach"])
+        try store.addTags(["Beach"], toFile: photo)
+        #expect(try store.promptMutedTerms(file: photo).isEmpty)
+    }
+
+    @Test func theManagerSnapshotRestoresATagRename() throws {
+        let store = try IndexStore(directory: folder)
+        let photo = try file(store, "snapshot.jpg")
+        try store.addTags(["Beach"], toFile: photo)
+        try store.mutePromptTerm(file: photo, term: "Sunset")
+        let snapshot = try store.snapshotTags()
+        try store.renameTag("Beach", to: "Sea")
+        #expect(try store.tags(ofFile: photo).map(\.name) == ["Sea"])
+        try store.restoreTags(snapshot)
+        #expect(try store.tags(ofFile: photo).map(\.name) == ["Beach"])
+        #expect(try store.promptMutedTerms(file: photo) == ["sunset"])
+    }
+
+    @Test func theLastManagerEditIsLoggedAndPopped() throws {
+        let store = try IndexStore(directory: folder)
+        let snapshot = try store.snapshotTags()
+        try store.logTagEdit(operation: "rename", detail: "Beach → Sea", tags: snapshot, persons: "[]")
+        let undone = try store.undoTagEdit()
+        #expect(undone?.detail == "Beach → Sea")
+        #expect(try store.undoTagEdit() == nil)
+    }
+
     @Test func aRemovedImportedTagStaysRemovedAndAddingItBackLiftsTheMute() throws {
         let store = try IndexStore(directory: folder)
         let photo = try file(store, "beach.jpg")

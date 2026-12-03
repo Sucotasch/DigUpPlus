@@ -1878,7 +1878,7 @@ function renderBatch() {
   $batchToggle.textContent = any ? "Deselect All" : "Select All";
   $batchToggle.title = any ? "Deselect All (Ctrl+Shift+A)" : "Select All (Ctrl+A)";
   $batchToggle.setAttribute("aria-keyshortcuts", any ? "Control+Shift+A" : "Control+A");
-  for (const id of ["batch-paths", "batch-tag", "batch-copy", "batch-move", "batch-delete"]) {
+  for (const id of ["batch-paths", "batch-tag", "batch-untag", "batch-copy", "batch-move", "batch-delete"]) {
     $(id).hidden = !items.length;
     $(id).disabled = !chosen.length;
   }
@@ -4608,6 +4608,7 @@ $("people").onclick = () => invoke("open_people").catch(failed);
 $("settings").onmousedown = (event) => event.preventDefault();
 $("settings").onclick = () => invoke("open_settings").catch(failed);
 $("settings").title = `Settings (${MOD},)`;
+$("query").placeholder = "Search your files, or tag:People/Helena wedding";
 $("more").onmousedown = (event) => event.preventDefault();
 $("more").onclick = () => ($menu.hidden ? showMainMenu() : hideMenu());
 $more.onmousedown = (event) => event.preventDefault();
@@ -4624,7 +4625,8 @@ $("batch-paths").onclick = () => copyPaths();
 $("batch-copy").onclick = () => moveOrCopy("copy");
 $("batch-move").onclick = () => moveOrCopy("move");
 $("batch-delete").onclick = () => confirmDelete();
-$("batch-tag").onclick = () => tagSelected();
+$("batch-tag").onclick = () => tagSelected("add");
+$("batch-untag").onclick = () => tagSelected("remove");
 $("batch-tc").onclick = () => toTotalCommander(false);
 $("batch-tc-all").onclick = () => toTotalCommander(true);
 
@@ -5216,7 +5218,17 @@ function tagsBlock(hit) {
         const chip = element("button", "tag-chip suggested", "+ " + name);
         chip.title = "Add this tag";
         chip.onclick = () => addTagTo(hit.path, name);
-        line.append(chip);
+        const dismiss = element("button", "tag-remove", "\u00d7");
+        dismiss.title = "Not this suggestion";
+        dismiss.onclick = async (event) => {
+          event.stopPropagation();
+          try {
+            await invoke("file_operation", { request: { kind: "tags", action: "mute_suggestion",
+              items: [{ path: hit.path, term: name }] } });
+            renderSide();
+          } catch (error) { failed(error); }
+        };
+        line.append(chip, dismiss);
       }
       box.append(line);
     }
@@ -5291,11 +5303,11 @@ async function removeTagFrom(path, name) {
   }
 }
 
-async function tagSelected() {
+async function tagSelected(mode = "add") {
   const chosen = selectedHits();
   if (!chosen.length) return;
   const box = element("div", "modal-box");
-  box.append(element("h2", "", "Tag " + countOf(chosen.length, "file")));
+  box.append(element("h2", "", (mode === "remove" ? "Untag " : "Tag ") + countOf(chosen.length, "file")));
   const input = element("input", "tag-input");
   input.placeholder = "Tag name";
   input.setAttribute("list", "tag-suggestions");
@@ -5306,15 +5318,16 @@ async function tagSelected() {
   const actions = element("div", "modal-actions");
   const cancel = element("button", "", "Cancel");
   cancel.onclick = hideModal;
-  const go = element("button", "primary", "Add Tag");
+  const go = element("button", "primary", mode === "remove" ? "Remove Tag" : "Add Tag");
   go.onclick = async () => {
     const name = input.value.trim();
     if (!name) { input.focus(); return; }
     try {
       await invoke("file_operation", {
-        request: { kind: "tags", items: chosen.map((hit) => ({ path: hit.path, add: [name] })) },
+        request: { kind: "tags", items: chosen.map((hit) => mode === "remove"
+          ? { path: hit.path, remove: [name] } : { path: hit.path, add: [name] }) },
       });
-      rememberTag(name);
+      if (mode !== "remove") rememberTag(name);
       hideModal();
       state.tagCounts = null;
       loadTagCounts(true);
@@ -5335,13 +5348,21 @@ async function tagManager() {
   try { tags = (await ask({ op: "tag_counts" })).tags || []; } catch (error) { failed(error); return; }
   const box = element("div", "modal-box tag-manager");
   box.append(element("h2", "", "Tags"));
+  const search = element("input", "tag-input");
+  search.placeholder = "Filter tags";
+  search.setAttribute("aria-label", "Filter tags");
+  search.oninput = () => fill();
+  box.append(search);
   const list = element("div", "tag-manager-list");
   const collapsed = new Set();
   const fill = () => {
     list.replaceChildren();
     if (!tags.length) list.append(element("div", "tag-empty", "No tags yet"));
-    const ordered = [...tags].sort((left, right) => left.name.localeCompare(right.name));
-    const tagNames = new Set(tags.map((tag) => tag.name.toLowerCase()));
+    const query = search.value.trim().toLowerCase();
+    const visible = query ? tags.filter((tag) => tag.name.toLowerCase().includes(query)) : tags;
+    if (!visible.length && tags.length) list.append(element("div", "tag-empty", "No tags match"));
+    const ordered = [...visible].sort((left, right) => left.name.localeCompare(right.name));
+    const tagNames = new Set(visible.map((tag) => tag.name.toLowerCase()));
     const seen = new Set();
     // A path is a tree: `People/Helena` sits under a People heading, and a heading collapses its branch.
     const hidden = (name) => {
@@ -5441,9 +5462,23 @@ async function tagManager() {
   };
   fill();
   const actions = element("div", "modal-actions");
+  const undo = element("button", "link", "Undo");
+  undo.title = "Undo the last rename or delete";
+  undo.onclick = async () => {
+    try {
+      const reply = await invoke("file_operation", { request: { kind: "tags", action: "undo" } });
+      if (!reply.undone) return;
+      state.tagCounts = null;
+      loadTagCounts(true);
+      tags = (await ask({ op: "tag_counts" })).tags || [];
+      fill();
+      renderBar();
+      if (state.tag) run(true);
+    } catch (error) { failed(error); }
+  };
   const close = element("button", "primary", "Close");
   close.onclick = hideModal;
-  actions.append(close);
+  actions.append(undo, close);
   box.append(list, actions);
   showModal(box);
 }

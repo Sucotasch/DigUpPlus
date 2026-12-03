@@ -292,6 +292,13 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
         return ids
     }
 
+    /// The people's own tag names before a manager edit, as JSON: the undo puts both databases back together.
+    private func personTagSnapshot() -> String {
+        guard let faceStore, let people = try? faceStore.people() else { return "[]" }
+        let rows: [[String: Any]] = people.map { ["id": $0.id, "tag": $0.tagName ?? NSNull()] }
+        return String(decoding: (try? JSONSerialization.data(withJSONObject: rows)) ?? Data("[]".utf8), as: UTF8.self)
+    }
+
     /// The person a tag name belongs to, when it is one: a per-file removal of that tag is a correction to the person.
     private func personTagged(_ name: String) -> Int64? {
         guard let faceStore, let key = IndexStore.tagName(name)?.key, let people = try? faceStore.people() else {
@@ -449,12 +456,39 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             }
             if kind == "tags" {
                 let action = request["action"] as? String ?? "edit"
+                if action == "undo" {
+                    guard let undone = try store.undoTagEdit() else {
+                        return ["ok": true, "kind": "tags", "undone": NSNull()]
+                    }
+                    try store.restoreTags(undone.tags)
+                    if let faceStore = openedFaceStore() {
+                        let rows = (try? JSONSerialization.jsonObject(with: Data(undone.persons.utf8))) as? [[String: Any]] ?? []
+                        for row in rows {
+                            guard let id = (row["id"] as? NSNumber)?.int64Value else { continue }
+                            try faceStore.setTagName(person: id, row["tag"] as? String)
+                        }
+                    }
+                    return ["ok": true, "kind": "tags", "undone": undone.detail]
+                }
+                if action == "mute_suggestion" {
+                    var results: [[String: Any]] = []
+                    for item in request["items"] as? [[String: Any]] ?? [] {
+                        let path = item["path"] as? String ?? ""
+                        guard let row = try store.file(at: path), let term = item["term"] as? String else { continue }
+                        try store.mutePromptTerm(file: row.id, term: term)
+                        results.append(["path": path, "ok": true])
+                    }
+                    return ["ok": true, "kind": "tags", "results": results]
+                }
                 if action == "rename" {
                     guard let from = request["from"] as? String, let to = request["to"] as? String else {
                         throw CLIError("a rename needs from and to")
                     }
+                    let snapshot = try store.snapshotTags()
+                    let people = personTagSnapshot()
                     let persons = retagPersons(from: from, to: to)
                     try store.renameTag(from, to: to)
+                    try store.logTagEdit(operation: "rename", detail: "\(from) → \(to)", tags: snapshot, persons: people)
                     for person in persons { syncPersonTag(person) }
                     return ["ok": true, "kind": "tags", "results": [["from": from, "to": to, "ok": true]]]
                 }
@@ -462,8 +496,11 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                     guard let name = request["name"] as? String else { throw CLIError("a delete needs a name") }
                     // Deleting a person's tag turns their tag off; the faces and the name stay. Deleting an imported
                     // tag mutes it, so the next scan does not bring it back.
+                    let snapshot = try store.snapshotTags()
+                    let people = personTagSnapshot()
                     let persons = retagPersons(from: name, to: "")
                     try store.deleteTag(name)
+                    try store.logTagEdit(operation: "delete", detail: name, tags: snapshot, persons: people)
                     for person in persons { syncPersonTag(person) }
                     return ["ok": true, "kind": "tags", "results": [["name": name, "ok": true]]]
                 }
@@ -587,8 +624,13 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             for key in ["ai_source", "ai_positive", "ai_negative", "ai_params"] {
                 if let value = info[key] { ai[String(key.dropFirst(3))] = value }
             }
+            let file = try store.file(at: path)
+            let muted = file.map { (try? store.promptMutedTerms(file: $0.id)) ?? [] } ?? []
+            let suggested = suggestedTags(info["ai_positive"]).filter {
+                !muted.contains(IndexStore.tagName($0)?.key ?? $0.lowercased())
+            }
             return ["tags": tags.map { ["name": $0.name, "source": $0.source] },
-                    "suggested": suggestedTags(info["ai_positive"]), "ai": ai]
+                    "suggested": suggested, "ai": ai]
         case "tag_counts":
             return ["tags": try store.tagCounts().map {
                 ["name": $0.name, "count": $0.count, "sources": $0.sources] as [String: Any]

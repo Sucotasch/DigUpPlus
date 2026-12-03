@@ -105,3 +105,14 @@ index after the migration; the release notes say so.
 
 The three open face gates (G13 live window, G14 6k backfill/regroup, G15 #185) stay in `GATES-faces.md`;
 this plan adds gates for the hierarchy (migration, tree, no tag loss) and the tag manager.
+
+## Progress, 2026-12-03
+
+- **A hierarchy** (commit `69e1373`): schema 14, `tagName` `|`→`/`, migration of tags/aliases/mutes, tree in
+  the manager, `tag:` both spellings. A SQLite copy of the real 6,044-file index went 11 → 14 with the same
+  files and 164,681 vectors.
+- **B manager** (this pass): filter box, Undo that restores the tag tables **and** the people's tag names
+  (`tag_log`, schema 15), batch **Untag:**, per-file prompt-suggestion dismissal (`prompt_mutes`, schema 15),
+  and the `tag:` hint in the query box. Faces groups/albums page with `offset` and Show more.
+- **Next**: A identity (aliases/synonyms, same-name rendering), C Suggested/orphan review/per-folder faces/
+  video, D XMP export (needs the write/sidecar decision), then G13–G15.

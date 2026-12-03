@@ -33,7 +33,7 @@ public struct FileRecord: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 14
+    static let schemaVersion: Int64 = 15
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -154,6 +154,7 @@ public final class IndexStore {
             if (1...11).contains(version) { try migrateTags() }
             if (1...12).contains(version) { try migrateTagRules() }
             if (1...13).contains(version) { try migrateTagHierarchy() }
+            if (1...14).contains(version) { try migrateTagLog() }
         }
         try checkPhashRecipe()
     }
@@ -220,6 +221,22 @@ public final class IndexStore {
                 key TEXT NOT NULL,
                 file INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(key, file)
+            );
+            -- The last manager edits: a full snapshot of the tag tables and the people's tag names, so rename/delete
+            -- can be undone across both databases (the SearchService applies the people).
+            CREATE TABLE tag_log(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                operation TEXT NOT NULL,
+                detail TEXT NOT NULL,
+                tags TEXT NOT NULL,
+                persons TEXT NOT NULL,
+                date INTEGER NOT NULL
+            );
+            -- Prompt terms the person said no to, per file; adding the tag clears it.
+            CREATE TABLE prompt_mutes(
+                file INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+                term TEXT NOT NULL,
+                PRIMARY KEY(file, term)
             );
             CREATE VIRTUAL TABLE fts USING fts5(\(Self.ftsColumns));
             INSERT INTO meta(key, value) VALUES('phash_recipe', '\(Phash256.recipe)');
@@ -469,6 +486,28 @@ public final class IndexStore {
         try db.execute("PRAGMA user_version = 14")
     }
 
+    /// Schema 14 → 15: the tag manager's Undo. A manager rename or delete is destructive (a merge moves rows, a
+    /// delete takes a tag from every file), and it also changes a person's own tag name. One log row keeps the whole
+    /// tag tables and the people's tag names before the edit, so both databases can be put back together.
+    private func migrateTagLog() throws {
+        try db.execute("""
+            CREATE TABLE IF NOT EXISTS tag_log(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                operation TEXT NOT NULL,
+                detail TEXT NOT NULL,
+                tags TEXT NOT NULL,
+                persons TEXT NOT NULL,
+                date INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS prompt_mutes(
+                file INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+                term TEXT NOT NULL,
+                PRIMARY KEY(file, term)
+            );
+            PRAGMA user_version = 15;
+            """)
+    }
+
     /// The fingerprint recipe changed: every stored hash was made the old way, and two recipes together would group
     /// nothing. They go, to be computed again; the pictures and their vectors are untouched.
     private func checkPhashRecipe() throws {
@@ -620,6 +659,23 @@ public final class IndexStore {
         try clearTagMute(key, file: id)
     }
 
+    /// Prompt terms this file's person said no to; adding the tag clears its term.
+    public func promptMutedTerms(file id: Int64) throws -> Set<String> {
+        var out = Set<String>()
+        try db.query("SELECT term FROM prompt_mutes WHERE file = ?", [.int(id)]) { out.insert($0.text(0) ?? "") }
+        return out
+    }
+
+    public func mutePromptTerm(file id: Int64, term: String) throws {
+        guard let key = Self.tagName(term)?.key else { return }
+        try db.run("INSERT OR IGNORE INTO prompt_mutes(file, term) VALUES(?, ?)", [.int(id), .text(key)])
+    }
+
+    public func clearPromptTerm(file id: Int64, term: String) throws {
+        guard let key = Self.tagName(term)?.key else { return }
+        try db.run("DELETE FROM prompt_mutes WHERE file = ? AND term = ?", [.int(id), .text(key)])
+    }
+
     /// The tags on a file, embedded ones included.
     public func tags(ofFile id: Int64) throws -> [FileTag] {
         var out: [FileTag] = []
@@ -700,8 +756,10 @@ public final class IndexStore {
         try db.transaction {
             for raw in names {
                 guard let (name, key) = Self.tagName(raw) else { continue }
-                // Adding it back is a new decision: the earlier per-file removal no longer hides it.
+                // Adding it back is a new decision: the earlier per-file removal no longer hides it, and a prompt
+                // term the person had dismissed is no longer a suggestion either.
                 try clearTagMute(key, file: id)
+                try db.run("DELETE FROM prompt_mutes WHERE file = ? AND term = ?", [.int(id), .text(key)])
                 let tag = try tagID(name: name, key: key)
                 if source == "user" {
                     try db.run("""
@@ -808,6 +866,85 @@ public final class IndexStore {
             // A tag hidden under the old name stays hidden under the new one.
             try db.run("UPDATE OR IGNORE tag_mutes SET key = ? WHERE key = ?", [.text(newKey), .text(oldKey)])
             try db.run("DELETE FROM tag_mutes WHERE key = ?", [.text(oldKey)])
+        }
+    }
+
+    /// The tag tables as one JSON snapshot: the manager's Undo restores it, so a rename/delete cannot lose the
+    /// sources, aliases or mutes it touched.
+    public func snapshotTags() throws -> String {
+        var tags: [[String: Any]] = [], fileTags: [[String: Any]] = [], aliases: [[String: Any]] = [], mutes: [[String: Any]] = []
+        try db.query("SELECT id, name, key FROM tags ORDER BY id") {
+            tags.append(["id": $0.int(0), "name": $0.text(1) ?? "", "key": $0.text(2) ?? ""])
+        }
+        try db.query("SELECT file, tag, source FROM file_tags") {
+            fileTags.append(["file": $0.int(0), "tag": $0.int(1), "source": $0.text(2) ?? "user"])
+        }
+        try db.query("SELECT old_key, new_key FROM tag_aliases") {
+            aliases.append(["old": $0.text(0) ?? "", "new": $0.text(1) ?? ""])
+        }
+        try db.query("SELECT key, file FROM tag_mutes") {
+            mutes.append(["key": $0.text(0) ?? "", "file": $0.int(1)])
+        }
+        let object: [String: Any] = ["tags": tags, "file_tags": fileTags, "aliases": aliases, "mutes": mutes]
+        return String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+    }
+
+    /// Records the state before a manager edit; the last 20 are kept.
+    public func logTagEdit(operation: String, detail: String, tags: String, persons: String) throws {
+        try db.run("INSERT INTO tag_log(operation, detail, tags, persons, date) VALUES(?, ?, ?, ?, ?)",
+                   [.text(operation), .text(detail), .text(tags), .text(persons), .int(Int64(Date().timeIntervalSince1970))])
+        try db.run("DELETE FROM tag_log WHERE id NOT IN (SELECT id FROM tag_log ORDER BY id DESC LIMIT 20)")
+    }
+
+    /// The newest manager edit and its snapshots, removed from the log; nil when there is nothing to undo.
+    public func undoTagEdit() throws -> (detail: String, tags: String, persons: String)? {
+        var id: Int64 = 0, detail = "", tags = "", persons = ""
+        try db.query("SELECT id, detail, tags, persons FROM tag_log ORDER BY id DESC LIMIT 1") {
+            (id, detail, tags, persons) = ($0.int(0), $0.text(1) ?? "", $0.text(2) ?? "", $0.text(3) ?? "")
+        }
+        guard id > 0 else { return nil }
+        try db.run("DELETE FROM tag_log WHERE id = ?", [.int(id)])
+        return (detail, tags, persons)
+    }
+
+    /// Puts the tag tables back from `snapshotTags`. A file deleted since the snapshot is skipped (its rows would
+    /// fail the foreign key); everything else returns exactly as it was.
+    public func restoreTags(_ json: String) throws {
+        guard let object = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else {
+            throw Database.Failure(message: "the tag undo snapshot is not readable")
+        }
+        let tags = object["tags"] as? [[String: Any]] ?? []
+        let fileTags = object["file_tags"] as? [[String: Any]] ?? []
+        let aliases = object["aliases"] as? [[String: Any]] ?? []
+        let mutes = object["mutes"] as? [[String: Any]] ?? []
+        try db.transaction {
+            try db.run("DELETE FROM file_tags")
+            try db.run("DELETE FROM tags")
+            try db.run("DELETE FROM tag_aliases")
+            try db.run("DELETE FROM tag_mutes")
+            for tag in tags {
+                try db.run("INSERT INTO tags(id, name, key) VALUES(?, ?, ?)",
+                           [.int((tag["id"] as? NSNumber)?.int64Value ?? 0),
+                            .text(tag["name"] as? String ?? ""), .text(tag["key"] as? String ?? "")])
+            }
+            for row in fileTags {
+                let file = (row["file"] as? NSNumber)?.int64Value ?? 0
+                var exists = false
+                try db.query("SELECT 1 FROM files WHERE id = ?", [.int(file)]) { _ in exists = true }
+                guard exists else { continue }
+                try db.run("INSERT OR IGNORE INTO file_tags(file, tag, source) VALUES(?, ?, ?)",
+                           [.int(file), .int((row["tag"] as? NSNumber)?.int64Value ?? 0),
+                            .text(row["source"] as? String ?? "user")])
+            }
+            for alias in aliases {
+                try db.run("INSERT OR IGNORE INTO tag_aliases(old_key, new_key) VALUES(?, ?)",
+                           [.text(alias["old"] as? String ?? ""), .text(alias["new"] as? String ?? "")])
+            }
+            for mute in mutes {
+                try db.run("INSERT OR IGNORE INTO tag_mutes(key, file) VALUES(?, ?)",
+                           [.text(mute["key"] as? String ?? ""),
+                            .int((mute["file"] as? NSNumber)?.int64Value ?? 0)])
+            }
         }
     }
 

@@ -26,8 +26,9 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
     case "faces_groups":
         let sample = min(max(request["sample"] as? Int ?? 6, 1), 12)
         let limit = request["limit"] as? Int ?? 100
+        let offset = max(0, request["offset"] as? Int ?? 0)
         let groups = try store.unnamedGroups(sample: sample)
-        return ["total": groups.count, "groups": groups.prefix(limit).map {
+        return ["total": groups.count, "groups": groups.dropFirst(offset).prefix(limit).map {
             ["id": $0.group.id, "faces": $0.group.faceIDs.count, "photos": $0.group.photos, "samples": $0.samples.map(cropJSON)] as [String: Any]
         }]
     case "faces_group":
@@ -52,7 +53,8 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
     case "faces_album":
         let id = try int("person")
         let entries = try store.album(of: id)
-        return ["photos": entries.prefix(request["limit"] as? Int ?? 200).map { entry in
+        let offset = max(0, request["offset"] as? Int ?? 0)
+        return ["photos": entries.dropFirst(offset).prefix(request["limit"] as? Int ?? 200).map { entry in
             ["path": entry.path, "taken": entry.taken, "copies": entry.copies.count,
              "source": entry.source.rawValue, "face": entry.faceID.map { $0 as Any } ?? NSNull()] as [String: Any]
         }, "total": entries.count]
