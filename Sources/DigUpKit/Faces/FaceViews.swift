@@ -71,20 +71,29 @@ extension FaceStore {
         return out
     }
 
-    /// Groups still waiting for a name (no face of them is labelled yet), the biggest first, each with its faces, the clearest first.
+    /// Groups still waiting for a name, the biggest first, each with its unnamed faces, the clearest first. A face
+    /// already confirmed (a person, a group named earlier) is not offered again, but does not hide the rest of its
+    /// group: naming or assigning one face leaves the others to name.
     public func unnamedGroups(sample: Int) throws -> [(group: Group, samples: [FaceCrop])] {
-        // Only a confirmation takes a group off "To name": a matcher suggestion must not hide the rest of it.
         let named = try confirmedFaceIDs()
         let t = try thresholds()
         var out: [(Group, [FaceCrop])] = []
-        // `groups()` already left out ignored faces; a group that fell under the size a group needs goes with them.
-        for group in try groups() where group.faceIDs.count >= t.groupFaces && group.photos >= t.groupPhotos
-            && !group.faceIDs.contains(where: named.contains) {
-            let faces = try crops(ids: group.faceIDs).sorted { (min($0.box.w, $0.box.h) * $0.confidence) > (min($1.box.w, $1.box.h) * $1.confidence) }
+        for group in try groups() {
+            let remaining = group.faceIDs.filter { !named.contains($0) }
+            guard remaining.count >= t.groupFaces else { continue }
+            let marks = Array(repeating: "?", count: remaining.count).joined(separator: ",")
+            var photos = 0
+            try db.query("SELECT COUNT(DISTINCT COALESCE(content_key, path)) FROM face WHERE id IN (\(marks))",
+                         remaining.map { .int($0) }) { photos = Int($0.int(0)) }
+            guard photos >= t.groupPhotos else { continue }
+            let faces = try crops(ids: remaining).sorted { (min($0.box.w, $0.box.h) * $0.confidence) > (min($1.box.w, $1.box.h) * $1.confidence) }
             // Samples from different photos first, so the picture shows the variety and not one burst.
             var seen = Set<String>(), picked: [FaceCrop] = []
             for face in faces where seen.insert(face.path).inserted && picked.count < sample { picked.append(face) }
-            out.append((group, picked))
+            var shown = group
+            shown.faceIDs = remaining
+            shown.photos = photos
+            out.append((shown, picked))
         }
         return out.sorted { ($0.0.faceIDs.count, -$0.0.id) > ($1.0.faceIDs.count, -$1.0.id) }.map { (group: $0.0, samples: $0.1) }
     }

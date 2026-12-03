@@ -448,7 +448,7 @@ function groupCard(group) {
 
   const actions = el("div", { class: "actions" }, input, name);
   if (people.length > 0) {
-    const select = el("select", { title: "Someone already named" }, el("option", { value: "" }, "or: this is…"),
+    const select = el("select", { title: "Someone already named" }, el("option", { value: "" }, "The whole group is…"),
       ...people.map((person) => el("option", { value: String(person.id) }, person.name)));
     select.onchange = () => {
       if (select.value) finish(() => ask({ op: "faces_name", group: group.id, person: Number(select.value) }), `Added to ${select.selectedOptions[0].textContent}`);

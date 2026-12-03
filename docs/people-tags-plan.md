@@ -192,6 +192,9 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
     or `×` on one ban (that one group only). No group-wide restore. Verified on the real copy: group 238 went
     28 → 27, stayed 27 after a full regroup (12.2 s); ticking one face cleared only its own mark, and ticking
     two faces of a group banned exactly those two.
+  - **Naming one face does not hide the rest of its group**: `unnamedGroups` now leaves confirmed faces out of the
+    count, the samples and Show all, instead of dropping the whole group when any face was named — otherwise
+    assigning one face from a selection made its group vanish.
   - **Show all** appends the faces the six samples don't already show (no reload, no flash) and pages with
     Show more; a face leaves the group through the selection, not a per-tile ×.
   - **The 15-second refresh** no longer exists: the window listens to the helper's `faces` events (see

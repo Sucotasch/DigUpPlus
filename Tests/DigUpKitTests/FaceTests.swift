@@ -300,6 +300,21 @@ import Testing
         #expect(skipped == 1)
     }
 
+    @Test func namingOneFaceLeavesTheRestOfItsGroupToName() throws {
+        let index = try index(), search = try search()
+        let faces = try photos(index, of: 1, count: 6)
+        _ = try index.recluster()
+        let person = try search.enrol(faces: [faces[0]], as: "Priya")
+        try search.assign(faces: [faces[1], faces[2]], to: person)
+        let groups = try index.unnamedGroups(sample: 6)
+        #expect(groups.count == 1)
+        #expect(groups[0].group.faceIDs.count == 3)
+        #expect(groups[0].samples.allSatisfy { ![faces[1], faces[2]].contains($0.id) })
+        // Naming the rest takes the group off "To name" entirely.
+        try search.assign(faces: [faces[3], faces[4], faces[5]], to: person)
+        #expect(try index.unnamedGroups(sample: 6).isEmpty)
+    }
+
     @Test func aSelectionAssignedToAPersonIsOneOperation() throws {
         let index = try index(), search = try search()
         let faces = try photos(index, of: 1, count: 4)

@@ -38,8 +38,11 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
         guard let group = try store.groups().first(where: { $0.id == id }) else { throw CLIError("there is no group \(id)") }
         let limit = request["limit"] as? Int ?? 80
         let offset = max(0, request["offset"] as? Int ?? 0)
-        return ["faces": try store.crops(ids: Array(group.faceIDs.dropFirst(offset).prefix(limit))).map(cropJSON),
-                "total": group.faceIDs.count]
+        // The faces still waiting for a name, as the card counts them: a face already confirmed is not offered again.
+        let named = try store.confirmedFaceIDs()
+        let waiting = group.faceIDs.filter { !named.contains($0) }
+        return ["faces": try store.crops(ids: Array(waiting.dropFirst(offset).prefix(limit))).map(cropJSON),
+                "total": waiting.count]
     case "faces_people":
         return ["people": try store.summaries().map { person in
             var row: [String: Any] = ["id": person.id, "name": person.name, "aliases": person.aliases,
