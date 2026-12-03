@@ -247,7 +247,8 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                         case "faces_split":
                             if let old = (request["person"] as? NSNumber)?.int64Value { syncPersonTag(old) }
                             if let new = (reply["person"] as? NSNumber)?.int64Value { syncPersonTag(new) }
-                        case "faces_ignore", "faces_ignore_group", "faces_restore", "faces_undo":
+                        case "faces_ignore", "faces_ignore_group", "faces_restore", "faces_undo",
+                             "faces_review_forget":
                             syncAllPersonTags()
                         default: break
                         }

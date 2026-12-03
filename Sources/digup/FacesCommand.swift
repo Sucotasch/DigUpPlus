@@ -97,6 +97,19 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         try store.setAliases(person: person, aliases)
         return ["ok": true, "person": person]
+    case "faces_review":
+        // Labels whose face could not be found again after a change: the photo still carries the name.
+        let labels = try store.reviewList()
+        var names: [Int64: String] = [:]
+        for person in try store.people() { names[person.id] = person.name }
+        return ["total": labels.count, "labels": labels.prefix(max(0, request["limit"] as? Int ?? 200)).map { label in
+            ["id": label.id, "path": label.path, "x": label.box.x, "y": label.box.y, "w": label.box.w,
+             "h": label.box.h, "person": label.personID.flatMap { names[$0] } ?? "",
+             "source": label.source.rawValue] as [String: Any]
+        }]
+    case "faces_review_forget":
+        try store.forget(labels: (request["labels"] as? [NSNumber] ?? []).map(\.int64Value))
+        return ["ok": true]
     case "faces_merge":
         try store.merge(person: try int("from"), into: try int("into"))
         return ["ok": true]

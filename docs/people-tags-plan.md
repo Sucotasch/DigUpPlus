@@ -86,8 +86,10 @@ Confirmed/Suggested is the v1 review, a separate Suggested tab is a later UI. **
 existing 60/80/120 caps become pages, not silent limits.
 
 **D10 — Orphan labels get a review list.** After a model change, a label whose face cannot be reattached
-waits in `reviewList`; the People window shows it with the old crop and Confirm/Forget. **Consequence:** the
-face store keeps the label anchor and embedding copy, as the fork designed; no file is read again.
+waits in `reviewList`; the People window shows it with the old crop, the person's name and one action,
+**Remove label** (`faces_review_forget`, undoable). The photo still carries the name until it is removed,
+so the card says so. **Consequence:** no file is read again — the label kept its box and embedding copy; a
+re-scan that now matches takes it back on its own.
 
 **D11 — One-way schemas.** Index 17 (faces bit, alias source), faces 2 (`tag_name`), tag log/prompt mutes
 15. Each is a backup point; the Windows shell and helper must ship together. **Consequence:**
@@ -135,4 +137,7 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
   People card edits them, the manager says `2 people, N photos` rather than counting files as people. An
   exact tag of the same name still wins, and a synonym row is owned by its person (`tag_aliases.source`,
   schema 17), so a hand rename survives an alias being removed.
-- **Next**: C Suggested/orphan review, video key frames, then G13–G15 and the live manager Undo/Untag run.
+- **C review** (this pass): the People window's **Needs review** card lists labels whose face could not be
+  found again, with the old crop and one **Remove label** action (`faces_review_forget`, undoable). The
+  photo keeps the name until it is removed, and a re-scan that matches takes the label back by itself.
+- **Next**: a Suggested tab, video key frames, then G13–G15 and the live manager Undo/Untag run.

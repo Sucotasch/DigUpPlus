@@ -217,14 +217,39 @@ function groupCard(group) {
 
 // MARK: The people
 
+/// Labels that lost their face after a model change wait in the review list; the photo still carries the name
+/// until the person clears it (docs/people-tags-plan.md, D10).
+async function reviewCard() {
+  const reply = await ask({ op: "faces_review", limit: 120 });
+  if (!reply.labels.length) return null;
+  const card = el("div", { class: "card" });
+  card.append(el("div", { class: "name" }, `Needs review (${reply.total})`),
+    el("p", { class: "sub" }, "These photos kept their name but the face could not be found again after the face model changed."));
+  const grid = el("div", { class: "photos" });
+  for (const label of reply.labels) {
+    const remove = el("button", { class: "link" }, "Remove label");
+    remove.onclick = async () => {
+      try { await ask({ op: "faces_review_forget", labels: [label.id] }); await show("people"); }
+      catch (error) { say(String(error), true); }
+    };
+    grid.append(el("figure", { class: "photo" }, faceCanvas(label),
+      el("div", { class: "sub" }, label.person || "Someone"),
+      el("div", { class: "photo-actions" }, remove)));
+  }
+  card.append(grid);
+  return card;
+}
+
 async function renderPeople() {
   const box = $("people");
   box.replaceChildren();
+  const review = await reviewCard();
   if (people.length === 0) {
     box.append(el("p", { class: "note" }, "Nobody is named yet. Name a group under “To name”."));
-    return;
+  } else {
+    for (const person of people) box.append(personCard(person));
   }
-  for (const person of people) box.append(personCard(person));
+  if (review) box.append(review);
 }
 
 function personCard(person) {

@@ -19,6 +19,26 @@ import Testing
         return value
     }
 
+    @Test func aLabelWhoseFaceIsGoneWaitsInTheReviewListAndCanBeCleared() throws {
+        let scan = try FaceStore(directory: folder, role: .index)
+        let faces = try FaceStore(directory: folder, role: .search)
+        try scan.recordScan(path: "/face/moved.jpg", size: 10, mtime: 1, signature: "one",
+                            detections: [Detection(box: FaceBox(x: 0, y: 0, w: 100, h: 100),
+                                                   confidence: 0.9, sharpness: 10, embedding: unit())])
+        let person = try faces.enrol(faces: try faces.allFaces().map(\.id), as: "Helena")
+        // A new face model reads the photo again: the old face row goes, the label finds no match, and it waits.
+        var other = [Float](repeating: 0, count: 128)
+        other[64] = 1
+        try scan.recordScan(path: "/face/moved.jpg", size: 10, mtime: 1, signature: "two",
+                            detections: [Detection(box: FaceBox(x: 10, y: 10, w: 90, h: 90),
+                                                   confidence: 0.9, sharpness: 10, embedding: other)])
+        let review = try faces.reviewList()
+        #expect(review.count == 1)
+        #expect(review.first?.personID == person)
+        try faces.forget(labels: review.map(\.id))
+        #expect(try faces.reviewList().isEmpty)
+    }
+
     @Test func aPersonsAliasesAreTagSynonyms() throws {
         let index = try IndexStore(directory: folder)
         let photo = try index.insert(Candidate(path: "/face/alias.jpg", kind: .image, size: 10, mtime: 1, inode: 3, device: 1))

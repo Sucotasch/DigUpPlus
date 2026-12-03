@@ -242,6 +242,15 @@ extension FaceStore {
         }
     }
 
+    /// Review-list labels the person cleared: the photo stops carrying the name. Undoable, like any label edit.
+    public func forget(labels ids: [Int64]) throws {
+        guard !ids.isEmpty else { return }
+        try requireOwner(.search, "a label")
+        try operation("forget", "\(ids.count) labels") { j in
+            for id in ids { try deleteLabel(id, j) }
+        }
+    }
+
     /// The user confirms a face for a person (a suggestion, or a face from a group): a `user` label. A "not this person" on the pair is lifted.
     public func confirm(face id: Int64, person: Int64) throws { try move(face: id, to: person) }
 
