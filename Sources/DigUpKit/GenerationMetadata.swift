@@ -194,7 +194,9 @@ enum GenerationParser {
     static func splitPayload(_ raw: String) -> (String, String)? {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         for prefix in ["prompt:", "workflow:"] {
-            if value.count >= prefix.count, value.prefix(prefix.count).lowercased() == prefix {
+            // `lowercased()` once, then `hasPrefix`: the `prefix(n).lowercased() == prefix` form made Swift 6.4's
+            // release optimizer fail SIL verification (OwnershipModelEliminator) on this function.
+            if value.lowercased().hasPrefix(prefix) {
                 return (String(prefix.dropLast()), String(value.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces))
             }
         }
