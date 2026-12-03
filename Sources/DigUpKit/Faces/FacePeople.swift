@@ -382,9 +382,17 @@ extension FaceStore {
         }
     }
 
+    /// The group's unconfirmed faces; a face already named keeps its name (a group can now be offered with some of
+    /// its faces confirmed, so "Not a person" must not take those).
     public func ignore(group id: Int64) throws {
         guard let group = try groups().first(where: { $0.id == id }) else { throw Failure(message: "there is no group \(id)") }
-        try ignore(faces: group.faceIDs)
+        var targets: [Int64] = []
+        for face in try faceRecords(ids: group.faceIDs) {
+            let existing = try label(forFace: face.id)
+            if existing?.source == .user || existing?.source == .group { continue }
+            targets.append(face.id)
+        }
+        try ignore(faces: targets)
     }
 
     public func restore(faces ids: [Int64]) throws {

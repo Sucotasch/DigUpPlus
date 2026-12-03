@@ -315,6 +315,19 @@ import Testing
         #expect(try index.unnamedGroups(sample: 6).isEmpty)
     }
 
+    @Test func notAPersonOnAPartlyNamedGroupKeepsTheNames() throws {
+        let index = try index(), search = try search()
+        let faces = try photos(index, of: 1, count: 5)
+        let group = try index.recluster()[0]
+        let person = try search.enrol(faces: [faces[0]], as: "Priya")
+        try search.assign(faces: [faces[1]], to: person)
+        try search.ignore(group: group.id)
+        #expect(try search.label(forFace: faces[0])?.source == .user)
+        #expect(try search.label(forFace: faces[1])?.source == .user)
+        #expect(try search.label(forFace: faces[2])?.source == .ignored)
+        #expect(try search.label(forFace: faces[3])?.source == .ignored)
+    }
+
     @Test func aSelectionAssignedToAPersonIsOneOperation() throws {
         let index = try index(), search = try search()
         let faces = try photos(index, of: 1, count: 4)
