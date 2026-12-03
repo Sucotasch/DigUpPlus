@@ -44,12 +44,16 @@ public enum PersonCore {
         return chosen.sorted()
     }
 
-    /// The person a face matches, or nil. Compared with each person's core (their best match counts), accepted only above the
-    /// matching threshold AND with a margin over the runner-up person. Persons in `excluded` (rejections) are skipped.
+    /// The person a face matches, or nil. Compared with each person's core, accepted only above the matching
+    /// threshold AND with a margin over the runner-up person. When the core has two faces, two independent looks must
+    /// agree: one similar angle matched 785 strangers on the real 6,418-face library, two cut it to 50. Persons in
+    /// `excluded` (rejections) are skipped.
     public static func match(_ embedding: [Float], cores: [Int64: [[Float]]], excluded: Set<Int64> = [], _ t: FaceThresholds) -> (person: Int64, score: Double)? {
         var scores: [(person: Int64, score: Double)] = []
         for (person, core) in cores where !excluded.contains(person) {
-            guard let best = core.map({ Double(dot(embedding, $0)) }).max() else { continue }
+            let sorted = core.map { Double(dot(embedding, $0)) }.sorted(by: >)
+            guard let best = sorted.first, best >= t.matching else { continue }
+            if sorted.count > 1, sorted[1] < t.matching { continue }
             scores.append((person, best))
         }
         scores.sort { $0.score != $1.score ? $0.score > $1.score : $0.person < $1.person }

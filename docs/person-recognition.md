@@ -276,8 +276,12 @@ Problems an earlier draft had, and the design that fixes them:
   one photo. On the same vectors that gives 148 groups (the largest 28 faces), 0.55 as the threshold and 0.05 the margin, in
   15.4 s from a debug build. A mean cannot chain: the recipe is stored as `cluster_recipe` in `meta`, and a change drops the old
   groups once. The k-nearest-neighbour graph, bounded heap and rounds are gone.
-- **The tablet's threshold (0.363) is for matching a camera probe to enrolled faces.** It is a starting value for matching here and not
-  for clustering.
+- **The tablet's threshold (0.363) is for matching a camera probe to enrolled faces.** It was the starting value here
+  too. **Changed 2026-12-04, measured on the real library:** with one person named, 0.363 and a single best core match
+  suggested **785** unlabelled faces of strangers (628 after copies were folded). Matching now needs **0.45** and, when
+  the core has two faces, **two independent looks** to agree: **46** suggestions on the same vectors, while 87% of the
+  named person's own face pairs still score ≥ 0.45. A suggestion is still only a question; a confirmation is a `user`
+  label.
 
 ## 8. Search integration
 

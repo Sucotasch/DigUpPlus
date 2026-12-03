@@ -16,7 +16,8 @@ public enum FaceClustering {
     public struct Cancelled: Error {}
 
     /// The recipe recorded in `faces.sqlite`: a changed recipe drops the groups made by the old one and regroups.
-    public static let recipe = "centroid-margin/1"
+    /// `/2` also changed the matching threshold and the two-look rule, so stored thresholds are reset once.
+    public static let recipe = "centroid-margin/2"
 
     /// The groups as lists of indices into `faces`, each sorted, the groups ordered by their first index. Singletons
     /// are included (the caller decides what a group must hold). Two faces of one photo never share a group.

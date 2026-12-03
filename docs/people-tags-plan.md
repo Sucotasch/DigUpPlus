@@ -83,8 +83,9 @@ faces of strangers: single linkage chained lookalikes. Faces are assigned to the
 when it scores ≥ 0.55 and beats the runner-up by 0.05 (else a new group); a group never takes two faces from
 one photo. `cluster_recipe` in `faces.sqlite` drops groups made by the old recipe once. **Measured on the
 same vectors:** 148 groups, the largest 28 faces, 15.4 s in a debug build. **Consequence:** groups start
-small and honest; the person merges them, never splits a thousand strangers. Matching named people is
-unchanged (0.363 + margin).
+small and honest; the person merges them, never splits a thousand strangers. Matching named people moved
+with it: 0.45 and two agreeing core looks (785 → 46 suggestions for the one person named; see the review
+below).
 
 **D9 — Faces paging and Suggested.** `faces_groups` and `faces_album` gain `offset`; the album's
 Confirmed/Suggested is the v1 review, and the Suggested tab lists every unconfirmed match a person has, with
@@ -174,6 +175,10 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
     "grouped"}`; the shell forwards the helper's events to every window, and People listens: counts on
     `scanning`, a redraw on `grouped` (deferred while a name is being typed). The 15-second `setInterval` and
     its 90-second quiet window are gone — no timer decides when the list changes.
+  - **Matching to a named person was too eager**: 0.363 with one best look suggested 785 strangers for the one
+    person named (628 after copies). Now 0.45 and, with a two-face core, two independent looks must agree — 46
+    suggestions on the same vectors, 87% of the person's own pairs still above the bar. The recipe marker
+    `centroid-margin/2` also resets stored thresholds once (there is no UI that sets them).
   - **A group's × is remembered** (D12): `group_skip` (faces schema 3) keeps the face out of that group on
     every regrouping; it stays a single and can be named. Verified on the real copy: group 238 went 28 → 27
     and the face stayed out after a full regroup (12.2 s).

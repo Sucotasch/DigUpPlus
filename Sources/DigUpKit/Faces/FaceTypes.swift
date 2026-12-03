@@ -114,7 +114,7 @@ public struct FaceThresholds: Codable, Equatable, Sendable {
     public var usablePixels = 40.0
     public var usableSharpness = 0.0
     /// Matching a face to a person (the tablet's 0.363 is the starting value) and the runner-up margin.
-    public var matching = 0.363
+    public var matching = 0.45
     public var margin = 0.05
     /// Clustering unnamed faces is stricter than matching, and a separate setting.
     public var clustering = 0.55

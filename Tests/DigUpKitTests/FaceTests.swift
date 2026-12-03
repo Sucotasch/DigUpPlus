@@ -317,6 +317,16 @@ import Testing
         #expect(again[0].faceIDs.count == 4)
     }
 
+    @Test func oneLookalikeAngleIsNotEnoughWhenTheCoreHasTwo() throws {
+        let a = vector(1), b = vector(2), c = vector(3)
+        let cores: [Int64: [[Float]]] = [1: [a, b], 2: [c]]
+        // A face like `a` only: person 1 needs both independent looks to agree, person 2 does not look like it.
+        #expect(PersonCore.match(a, cores: cores, FaceThresholds()) == nil)
+        // A face between the two looks still matches the full core.
+        let ab = zip(a, b).map { $0 + $1 }
+        #expect(PersonCore.match(ab, cores: cores, FaceThresholds())?.person == 1)
+    }
+
     @Test func anIgnoredFaceLeavesItsGroupBeforeTheNextRegroup() throws {
         let index = try index(), search = try search()
         let faces = try photos(index, of: 1, count: 5)
