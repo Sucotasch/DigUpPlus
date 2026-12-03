@@ -15,8 +15,6 @@ let tab = "groups";
 let people = [];
 /// null until `settings_info` answers; false shows the "turn it on" card instead of the tabs' errors.
 let facesOn = null;
-/// When the person last changed something here: the 15-second refresh must not rebuild the list under their hands.
-let editedAt = 0;
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -255,7 +253,7 @@ function groupCard(group) {
   const name = el("button", { class: "primary", disabled: true }, "Name");
   input.oninput = () => { name.disabled = input.value.trim() === ""; };
   const finish = async (work, message) => {
-    try { await work(); say(message); card.remove(); editedAt = Date.now(); await refreshCounts(); }
+    try { await work(); say(message); card.remove(); await refreshCounts(); }
     catch (error) { say(String(error), true); }
   };
   name.onclick = () => finish(() => ask({ op: "faces_name", group: group.id, name: input.value.trim() }), `Named ${input.value.trim()}`);
@@ -287,7 +285,6 @@ function groupCard(group) {
           try {
             await ask({ op: "faces_group_exclude", group: group.id, face: crop.id });
             cell.remove();
-            editedAt = Date.now();
             await refreshCounts();
             await refreshSingles();
           } catch (error) { say(String(error), true); }
@@ -332,7 +329,7 @@ async function reviewCard() {
   for (const label of reply.labels) {
     const remove = el("button", { class: "link" }, "Remove label");
     remove.onclick = async () => {
-      try { await ask({ op: "faces_review_forget", labels: [label.id] }); editedAt = Date.now(); await show("people"); }
+      try { await ask({ op: "faces_review_forget", labels: [label.id] }); await show("people"); }
       catch (error) { say(String(error), true); }
     };
     grid.append(el("figure", { class: "photo" }, faceCanvas(label),
@@ -619,8 +616,36 @@ $("undo").onclick = async () => {
 window.addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "w") tauri.core.invoke("close_window");
 });
-// New groups can arrive while the window is open (indexing goes on): a look when it is brought back, but a redraw only
-// when the number changed — switching windows must not reload every thumbnail.
+// New groups can arrive while the window is open (indexing goes on). The index helper says so: the shell forwards its
+// events to every window, so there is nothing to poll. `scanning` updates the counts; `grouped` redraws, unless a name
+// is being typed — then the redraw waits for the field to lose focus, so it can't clear what the person wrote.
+let seenGroups = -1;
+let deferGroups = false;
+
+async function onFacesEvent(event) {
+  if (facesOn === false) return;
+  if (event.state === "scanning") {
+    if (!document.activeElement?.matches("input, select")) await refreshCounts();
+    return;
+  }
+  if (event.state !== "grouped") return;
+  if (typeof event.groups === "number") seenGroups = event.groups;
+  if (document.activeElement?.matches("input, select")) { deferGroups = true; return; }
+  await show(tab === "album" ? "groups" : tab);
+}
+
+tauri.event.listen("helper", ({ payload }) => {
+  if (payload?.from !== "index") return;
+  const event = payload.event || {};
+  if (event.event === "faces") onFacesEvent(event).catch(() => {});
+});
+
+document.addEventListener("focusout", () => {
+  if (!deferGroups || document.activeElement?.matches("input, select")) return;
+  deferGroups = false;
+  show(tab === "album" ? "groups" : tab);
+});
+
 window.addEventListener("focus", async () => {
   if (tab === "album" || document.activeElement?.matches("input")) return;
   try {
@@ -630,25 +655,6 @@ window.addEventListener("focus", async () => {
     seenGroups = status.groups;
   } catch { /* the next look tries again */ }
 });
-
-// DOWNSTREAM-FORK (2026-11-18): while DigUp is still going through the photos, the counts and the groups to name are looked at again every 15 seconds,
-// unless a name is being typed (a refresh would clear it).
-let seenGroups = -1;
-setInterval(async () => {
-  if (document.hidden || tab === "album" || facesOn === false || document.activeElement?.matches("input, select")) return;
-  try {
-    const status = await ask({ op: "faces_status" });
-    // The first look only learns the number: the window has just drawn it, and drawing again would be for nothing.
-    if (seenGroups !== -1 && status.groups !== seenGroups) {
-      // A person who just left a face out or named a group must not see the list rebuild and the card close.
-      if (Date.now() - editedAt < 90000) return;
-      await show(tab);
-    } else {
-      await refreshCounts();
-    }
-    seenGroups = status.groups;
-  } catch { /* the next look tries again */ }
-}, 15000);
 
 async function initScan() {
   try {

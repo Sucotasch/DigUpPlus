@@ -202,11 +202,19 @@ extension FaceStore {
         for pair in pairs where ids[pair.new] == nil && !usedOld.contains(pair.old) {
             ids[pair.new] = pair.old; usedOld.insert(pair.old)
         }
+        var skips: [Int64: Set<Int64>] = [:]
+        try db.query("SELECT group_id, face_id FROM group_skip") { skips[$0.int(0), default: []].insert($0.int(1)) }
         var groups: [Group] = []
         for (k, group) in fresh.enumerated() {
             var id = ids[k]
             if id == nil { id = nextID; nextID += 1 }
-            groups.append(Group(id: id!, faceIDs: group.faces.map(\.id), photos: group.photos))
+            // A face the person took out of this group stays out, however the grouping came out this time; the group
+            // may fall under the minimum without it, and then it is not offered at all.
+            let kept = group.faces.filter { skips[id!]?.contains($0.id) != true }
+            let photos = Set(kept.map(\.photo)).count
+            if kept.count >= t.groupFaces && photos >= t.groupPhotos {
+                groups.append(Group(id: id!, faceIDs: kept.map(\.id), photos: photos))
+            }
         }
         let run = Int64(try meta("group_run") ?? "0") ?? 0
         try db.transaction {
@@ -216,6 +224,8 @@ extension FaceStore {
                 try db.run("INSERT INTO grp(id, run) VALUES (?, ?)", [.int(group.id), .int(run + 1)])
                 for face in group.faceIDs { try db.run("INSERT INTO grp_face(group_id, face_id) VALUES (?, ?)", [.int(group.id), .int(face)]) }
             }
+            // A group that is gone takes its exclusions with it; a surviving id keeps them.
+            try db.run("DELETE FROM group_skip WHERE group_id NOT IN (SELECT id FROM grp)")
             try setMeta("next_group_id", String(nextID))
             try setMeta("group_run", String(run + 1))
             try setMeta("cluster_recipe", FaceClustering.recipe)
@@ -223,11 +233,14 @@ extension FaceStore {
         return groups
     }
 
-    /// Takes a face out of one group without hiding it: the face stays in the pool as a single, and the next grouping
-    /// may place it with the faces it really belongs to. This is the × on a group — "not one of these" — not "ignore"
-    /// (which is kept for a face that is not a person at all). The group is a cache, so a write here is safe.
+    /// Takes a face out of one group for good: the row is remembered, the group's id carries across regroupings by
+    /// overlap, and `recluster` puts the face out of that group again on every run. Nothing is written to the face
+    /// itself, so it stays a single, can be named, and may join another group.
     public func exclude(face id: Int64, from group: Int64) throws {
-        try db.run("DELETE FROM grp_face WHERE group_id = ? AND face_id = ?", [.int(group), .int(id)])
+        try db.transaction {
+            try db.run("DELETE FROM grp_face WHERE group_id = ? AND face_id = ?", [.int(group), .int(id)])
+            try db.run("INSERT OR IGNORE INTO group_skip(group_id, face_id) VALUES (?, ?)", [.int(group), .int(id)])
+        }
     }
 
     public func groups() throws -> [Group] {
@@ -236,8 +249,10 @@ extension FaceStore {
         // An ignored face is out of its group at once, not at the next regrouping: this cache is what the window reads,
         // and a face the person left out must not come back when the window redraws.
         let ignored = try Set(labels(where: "source = 'ignored'").compactMap(\.faceID))
+        var skipped: [Int64: Set<Int64>] = [:]
+        try db.query("SELECT group_id, face_id FROM group_skip") { skipped[$0.int(0), default: []].insert($0.int(1)) }
         return try byGroup.keys.sorted().compactMap { id in
-            let faces = try faceRecords(ids: byGroup[id]!.filter { !ignored.contains($0) })
+            let faces = try faceRecords(ids: byGroup[id]!.filter { !ignored.contains($0) && skipped[id]?.contains($0) != true })
             guard !faces.isEmpty else { return nil }
             return Group(id: id, faceIDs: faces.map(\.id), photos: Set(faces.map(\.photo)).count)
         }

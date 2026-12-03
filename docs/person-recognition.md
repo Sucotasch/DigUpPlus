@@ -185,6 +185,7 @@ one file. The price is the missing foreign key, paid with the keys above. Revisi
 | `face` | id, path, size, mtime, box and landmarks (in the prepared picture, with its scale and orientation), confidence, size and sharpness **with their units**, embedding (see below). **Every detection above a low confidence floor is stored**; "usable" is computed from the thresholds in `meta`, not stored |
 | `content` | content key (size, taken date, first-64 KB hash), the paths that have it (duplicates, §5.2) |
 | `group` | id, the face ids in it, a clustering run number: **a cache**, recomputed freely (§7) |
+| `group_skip` | group id + face id: a face taken out of that group by hand, kept out of it across regroupings (schema 3) |
 | `person` | id, name, aliases, private flag |
 | `label` | **anchor** (path, box, embedding copy, face id when the face row exists), person id (none when ignored), **source** (`user`, `group`, `auto` or `ignored`), confidence, date |
 | `rejection` | the same **anchor**, person id: "this is not that person" |

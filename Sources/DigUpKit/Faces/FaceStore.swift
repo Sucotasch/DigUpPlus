@@ -14,7 +14,7 @@ public final class FaceStore {
     }
 
     public static let file = "faces.sqlite"
-    public static let schemaVersion: Int64 = 2
+    public static let schemaVersion: Int64 = 3
 
     public let db: Database
     public let role: Role
@@ -59,6 +59,15 @@ public final class FaceStore {
                 try db.execute("ALTER TABLE person ADD COLUMN tag_name TEXT; PRAGMA user_version = 2;")
                 return
             }
+            if version == 2 {
+                // A face taken out of a group by hand must not return to it on the next grouping.
+                try db.execute("""
+                    CREATE TABLE IF NOT EXISTS group_skip (group_id INTEGER NOT NULL, face_id INTEGER NOT NULL,
+                                                           PRIMARY KEY (group_id, face_id));
+                    PRAGMA user_version = 3;
+                    """)
+                return
+            }
             guard version == 0 else { return }
             try db.execute("""
                 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -76,6 +85,9 @@ public final class FaceStore {
                 CREATE INDEX content_path ON content(path);
                 CREATE TABLE grp (id INTEGER PRIMARY KEY, run INTEGER NOT NULL);
                 CREATE TABLE grp_face (group_id INTEGER NOT NULL, face_id INTEGER NOT NULL, PRIMARY KEY (group_id, face_id));
+                -- A face the person took out of a group: the group's id carries across regroupings, and this row keeps
+                -- the face out of it for good (the face itself stays available everywhere else).
+                CREATE TABLE group_skip (group_id INTEGER NOT NULL, face_id INTEGER NOT NULL, PRIMARY KEY (group_id, face_id));
                 CREATE TABLE person (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, aliases TEXT NOT NULL DEFAULT '',
                     private INTEGER NOT NULL DEFAULT 0, tag_name TEXT);

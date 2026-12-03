@@ -287,6 +287,19 @@ import Testing
         #expect(try search.label(forFace: a[5]) == nil)       // the rejected face stays out of the person
     }
 
+    @Test func aFacesFileFromSchemaTwoGainsGroupSkips() throws {
+        let store = try index()
+        try store.db.execute("DROP TABLE group_skip; PRAGMA user_version = 2")
+        let reopened = try index()
+        var version: Int64 = 0
+        try reopened.db.query("PRAGMA user_version") { version = $0.int(0) }
+        #expect(version == 3)
+        try reopened.exclude(face: 1, from: 2)   // the table exists and takes the row
+        var skipped = 0
+        try reopened.db.query("SELECT COUNT(*) FROM group_skip") { skipped = Int($0.int(0)) }
+        #expect(skipped == 1)
+    }
+
     @Test func aFaceTakenOutOfAGroupStaysInThePool() throws {
         let index = try index()
         let faces = try photos(index, of: 1, count: 5)
@@ -296,6 +309,12 @@ import Testing
         // Not ignored: the face is offered as a single, and a later grouping may place it elsewhere.
         #expect(try index.label(forFace: faces[0]) == nil)
         #expect(try index.ungroupedFaces(limit: 20).map(\.id).contains(faces[0]))
+        // The exclusion is remembered: a regrouping of the same faces keeps it out of the same group.
+        let again = try index.recluster()
+        #expect(again.count == 1)
+        #expect(again[0].id == group.id)
+        #expect(again[0].faceIDs.contains(faces[0]) == false)
+        #expect(again[0].faceIDs.count == 4)
     }
 
     @Test func anIgnoredFaceLeavesItsGroupBeforeTheNextRegroup() throws {

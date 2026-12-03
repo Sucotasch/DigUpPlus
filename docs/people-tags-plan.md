@@ -99,17 +99,19 @@ waits in `reviewList`; the People window shows it with the old crop, the person'
 so the card says so. **Consequence:** no file is read again — the label kept its box and embedding copy; a
 re-scan that now matches takes it back on its own.
 
-**D11 — One-way schemas.** Index 17 (faces bit, alias source), faces 2 (`tag_name`), tag log/prompt mutes
+**D11 — One-way schemas.** Index 17 (faces bit, alias source), faces 3 (`group_skip`), tag log/prompt mutes
 15. Each is a backup point; the Windows shell and helper must ship together. **Consequence:**
 0.1.26/0.1.27 cannot open the index after the migration; the release notes say so.
 
-**D12 — A group's × means "not this group", not "ignore" (changed 2026-12-04).** The first version sent the face to
+**D12 — A group's × means "not this group", and it sticks (changed 2026-12-04).** The first version sent the face to
 `faces_ignore`, which hides a face from every group and from matching for good — wrong for a face that simply
-belongs to someone else. Now × deletes it from that group's cache: the face is unlabelled, appears under
-**Single faces** at once, can be named there, and the next grouping may place it with the faces it really
-matches. `ignore` stays for "this is not a person" (the group's **Not a person**). **Consequence:** a face
-taken out today can return to the same group after a regrouping if it is genuinely similar; the durable
-answer for "this is another person" is to name it from Singles — then it is a `user` label and matching owns it.
+belongs to someone else. Now × deletes it from that group's cache **and** writes `group_skip(group_id, face_id)`
+(faces schema 3). The group's id is carried across regroupings by overlap, so `recluster` puts the face out of
+that group every time; a group that falls under 3 faces/2 photos without it is not offered. Nothing is written
+to the face: it is unlabelled, appears under **Single faces** at once, can be named there, and may join a
+different group. `ignore` stays for "this is not a person" (**Not a person**). **Consequence:** the person
+says "not my mother" once. If the group later becomes a person, matching may still *suggest* the face for that
+person — a suggestion is a separate, confirmable question; "Not this person" on the photo is the durable no.
 
 ## 4. First slice: one hierarchy
 
@@ -168,13 +170,17 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
   - **Clustering** replaced as D8 says; the 1,762-face group is gone (148 groups, largest 28).
   - **Ignored faces leave their group at once**: `groups()` filters `ignored` labels, and `unnamedGroups`
     applies the 3-faces/2-photos minimum, so a redraw can no longer bring a face back.
-  - **A group's × is "not this group"** (D12): it deletes the face from the group's cache instead of ignoring
-    it; the face shows under **Single faces** immediately and can be named there. Ignore stays for
-    **Not a person**.
+  - **The window is event-driven, not polled.** The index helper already says `{"event":"faces","state":"scanning"|
+    "grouped"}`; the shell forwards the helper's events to every window, and People listens: counts on
+    `scanning`, a redraw on `grouped` (deferred while a name is being typed). The 15-second `setInterval` and
+    its 90-second quiet window are gone — no timer decides when the list changes.
+  - **A group's × is remembered** (D12): `group_skip` (faces schema 3) keeps the face out of that group on
+    every regrouping; it stays a single and can be named. Verified on the real copy: group 238 went 28 → 27
+    and the face stayed out after a full regroup (12.2 s).
   - **Show all** appends the faces the six samples don't already show (no reload, no flash) and pages with
     Show more; a removed face stays removed.
-  - **The 15-second refresh** no longer rebuilds the list within 90 s of an edit, so naming or leaving a
-    face out cannot close the card under the person's hands.
+  - **The 15-second refresh** no longer exists: the window listens to the helper's `faces` events (see
+    above), so naming or leaving a face out cannot be interrupted by a timer.
   - **The People window** opened with face recognition off now says so on one card with **Turn on face
     recognition** (the tabs showed "Can't read faces" three times).
   - **A face's whole photo** opens on double-click or Space, with the face spotlighted; Esc or a click
