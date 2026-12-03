@@ -5168,20 +5168,25 @@ function tagsBlock(hit) {
     list.replaceChildren();
     for (const tag of reply.tags || []) {
       const wrap = element("span", "tag");
-      const chip = element("button", "tag-chip" + (tag.source === "embedded" ? " embedded" : ""), tag.name);
-      chip.title = tag.source === "embedded" ? "From the file's metadata" : "Your tag";
+      const fromPerson = tag.source.startsWith("face:");
+      const chip = element("button", "tag-chip" + (tag.source === "embedded" ? " embedded" : "")
+        + (fromPerson ? " face" : ""), tag.name);
+      chip.title = tag.source === "embedded" ? "From the file's metadata"
+        : fromPerson ? "From a person" : "Your tag";
       chip.onclick = () => setTag(tag.name);
       const favorite = isFavoriteTag(tag.name);
       const star = element("button", "tag-star" + (favorite ? " on" : ""), favorite ? "\u2605" : "\u2606");
       star.title = favorite ? "Remove from favorites" : "Add to favorites";
       star.onclick = (event) => { event.stopPropagation(); toggleFavoriteTag(tag.name); };
       wrap.append(chip, star);
-      if (tag.source === "user") {
-        const remove = element("button", "tag-remove", "Remove");
-        remove.title = "Remove this tag from the file";
-        remove.onclick = () => removeTagFrom(hit.path, tag.name);
-        wrap.append(remove);
-      }
+      // Removing any tag does what it says: a user tag goes, an imported one is muted, and a person's tag is the
+      // face correction "not this person". Nothing is blocked and no one has to find another window.
+      const remove = element("button", "tag-remove", "Remove");
+      remove.title = fromPerson ? "This photo is not this person"
+        : tag.source === "embedded" ? "Remove it from DigUp Plus; the file's metadata is unchanged"
+        : "Remove this tag from the file";
+      remove.onclick = () => removeTagFrom(hit.path, tag.name);
+      wrap.append(remove);
       list.append(wrap);
     }
     if (!(reply.tags || []).length) list.append(element("span", "tag-empty", "No tags yet"));
@@ -5342,7 +5347,12 @@ async function tagManager() {
       const star = element("button", "tag-star" + (favorite ? " on" : ""), favorite ? "\u2605" : "\u2606");
       star.title = favorite ? "Remove from favorites" : "Add to favorites";
       star.onclick = () => { toggleFavoriteTag(tag.name); fill(); };
+      const sourceText = Object.entries(tag.sources || {}).map(([source, count]) =>
+        source.startsWith("face:") ? `${count} from people`
+          : source === "embedded" ? `${count} from files` : `${count} yours`).join(" · ");
       const name = element("span", "tag-manager-name", tag.name);
+      const text = element("div", "tag-manager-text", name,
+        element("div", "tag-manager-sources", sourceText));
       const count = element("span", "tag-manager-count", String(tag.count));
       const rename = element("button", "link", "Rename");
       const remove = element("button", "link danger", "Delete");
@@ -5354,10 +5364,17 @@ async function tagManager() {
         const commit = async () => {
           const to = input.value.trim();
           if (!to || to === tag.name) { fill(); return; }
+          const target = tags.find((other) => sameTagName(other.name, to) && !sameTagName(other.name, tag.name));
+          if (target && !window.confirm(`Merge "${tag.name}" into "${target.name}" (${target.count} files)?`)) return;
           try {
             await invoke("file_operation", { request: { kind: "tags", action: "rename", from: tag.name, to } });
-            if (state.tag === tag.name) state.tag = to;
+            if (sameTagName(state.tag || "", tag.name)) state.tag = to;
+            state.favoriteTags = new Set([...state.favoriteTags].map((name) =>
+              sameTagName(name, tag.name) ? to : name));
+            state.recentTags = state.recentTags.map((name) => sameTagName(name, tag.name) ? to : name);
+            saveTagPreferences();
             state.tagCounts = null;
+            loadTagCounts(true);
             tags = (await ask({ op: "tag_counts" })).tags || [];
             fill();
             renderBar();
@@ -5371,17 +5388,25 @@ async function tagManager() {
         input.focus();
       };
       remove.onclick = async () => {
-        if (!window.confirm(`Delete the tag "${tag.name}" from every file?`)) return;
+        const sources = Object.keys(tag.sources || {});
+        const note = sources.some((source) => source.startsWith("face:"))
+          ? " The people it names stay; their tag goes off."
+          : sources.includes("embedded") ? " The files' metadata is unchanged; the tag stays hidden." : "";
+        if (!window.confirm(`Delete the tag "${tag.name}" from every file?${note}`)) return;
         try {
           await invoke("file_operation", { request: { kind: "tags", action: "delete", name: tag.name } });
-          if (state.tag === tag.name) { state.tag = null; run(true); }
+          if (sameTagName(state.tag || "", tag.name)) { state.tag = null; run(true); }
+          state.favoriteTags = new Set([...state.favoriteTags].filter((name) => !sameTagName(name, tag.name)));
+          state.recentTags = state.recentTags.filter((name) => !sameTagName(name, tag.name));
+          saveTagPreferences();
           state.tagCounts = null;
+          loadTagCounts(true);
           tags = (await ask({ op: "tag_counts" })).tags || [];
           fill();
           renderBar();
         } catch (error) { failed(error); }
       };
-      row.append(star, name, count, rename, remove);
+      row.append(star, text, count, rename, remove);
       list.append(row);
     }
   };

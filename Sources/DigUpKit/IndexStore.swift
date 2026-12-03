@@ -33,7 +33,7 @@ public struct FileRecord: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 12
+    static let schemaVersion: Int64 = 13
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -152,6 +152,7 @@ public final class IndexStore {
             if (1...9).contains(version) { try migrateDocumentResult() }
             if (1...10).contains(version) { try migrateSearchIndexes() }
             if (1...11).contains(version) { try migrateTags() }
+            if (1...12).contains(version) { try migrateTagRules() }
         }
         try checkPhashRecipe()
     }
@@ -208,6 +209,17 @@ public final class IndexStore {
                 PRIMARY KEY(file, tag)
             );
             CREATE INDEX file_tags_tag ON file_tags(tag);
+            -- What the person did to an imported or derived tag, so the next scan or person sync honours it:
+            -- an alias maps an imported key to its renamed tag, a mute hides it (file 0 = every file).
+            CREATE TABLE tag_aliases(
+                old_key TEXT PRIMARY KEY,
+                new_key TEXT NOT NULL
+            );
+            CREATE TABLE tag_mutes(
+                key TEXT NOT NULL,
+                file INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(key, file)
+            );
             CREATE VIRTUAL TABLE fts USING fts5(\(Self.ftsColumns));
             INSERT INTO meta(key, value) VALUES('phash_recipe', '\(Phash256.recipe)');
             PRAGMA user_version = \(Self.schemaVersion);
@@ -396,6 +408,24 @@ public final class IndexStore {
         }
     }
 
+    /// Schema 12 → 13: a rename or a delete of an imported or face-derived tag is a decision, not a guess. An alias
+    /// maps the file's own key to the renamed tag, a mute hides it (for one file, or for all), so the next scan or
+    /// person sync honours what the person did instead of bringing the old tag back.
+    private func migrateTagRules() throws {
+        try db.execute("""
+            CREATE TABLE IF NOT EXISTS tag_aliases(
+                old_key TEXT PRIMARY KEY,
+                new_key TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS tag_mutes(
+                key TEXT NOT NULL,
+                file INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(key, file)
+            );
+            PRAGMA user_version = 13;
+            """)
+    }
+
     /// The fingerprint recipe changed: every stored hash was made the old way, and two recipes together would group
     /// nothing. They go, to be computed again; the pictures and their vectors are untouched.
     private func checkPhashRecipe() throws {
@@ -476,10 +506,15 @@ public final class IndexStore {
         public let source: String
     }
 
-    /// One tag and how many files carry it.
+    /// One tag and how many files carry it, by source (`user`, `embedded`, `face:<id>`), so the manager can say
+    /// where a tag comes from without blocking what the person does to it.
     public struct TagCount: Sendable, Equatable {
         public let name: String
         public let count: Int
+        public var sources: [String: Int]
+        public init(name: String, count: Int, sources: [String: Int] = [:]) {
+            (self.name, self.count, self.sources) = (name, count, sources)
+        }
     }
 
     /// A tag's display name and its case-insensitive key. Whitespace is collapsed and control characters go; a name
@@ -501,6 +536,44 @@ public final class IndexStore {
         return id
     }
 
+    /// Where an imported key goes now: through the person's renames. A cycle is treated as unusable rather than
+    /// followed forever.
+    private func effectiveTagKey(_ key: String) throws -> String? {
+        var current = key
+        var seen = Set<String>()
+        for _ in 0..<8 {
+            guard seen.insert(current).inserted else { return nil }
+            var next: String?
+            try db.query("SELECT new_key FROM tag_aliases WHERE old_key = ?", [.text(current)]) {
+                next = $0.text(0)
+            }
+            guard let next else { return current }
+            current = next
+        }
+        return nil
+    }
+
+    private func isTagMuted(_ key: String, file: Int64) throws -> Bool {
+        var muted = false
+        try db.query("SELECT 1 FROM tag_mutes WHERE key = ? AND (file = 0 OR file = ?) LIMIT 1",
+                     [.text(key), .int(file)]) { _ in muted = true }
+        return muted
+    }
+
+    private func setTagMute(_ key: String, file: Int64) throws {
+        try db.run("INSERT OR IGNORE INTO tag_mutes(key, file) VALUES(?, ?)", [.text(key), .int(file)])
+    }
+
+    private func clearTagMute(_ key: String, file: Int64) throws {
+        try db.run("DELETE FROM tag_mutes WHERE key = ? AND file = ?", [.text(key), .int(file)])
+    }
+
+    /// A confirmed face puts its tag back even if an earlier per-file removal hid it.
+    public func clearFileTagMute(_ name: String, file id: Int64) throws {
+        guard let (_, key) = Self.tagName(name) else { return }
+        try clearTagMute(key, file: id)
+    }
+
     /// The tags on a file, embedded ones included.
     public func tags(ofFile id: Int64) throws -> [FileTag] {
         var out: [FileTag] = []
@@ -520,13 +593,20 @@ public final class IndexStore {
     /// connected drive in the app) applies: a tag used only outside it isn't offered.
     public func tagCounts() throws -> [TagCount] {
         let join = try scopeJoin()
-        var out: [TagCount] = []
+        var byTag: [Int64: (name: String, count: Int, sources: [String: Int])] = [:]
         try db.query("""
-            SELECT t.name, COUNT(*) FROM tags t JOIN file_tags ft ON ft.tag = t.id
+            SELECT t.id, t.name, ft.source, COUNT(*) FROM tags t JOIN file_tags ft ON ft.tag = t.id
             JOIN files ON files.id = ft.file\(join)
-            GROUP BY t.id ORDER BY COUNT(*) DESC, t.key
-            """) { out.append(TagCount(name: $0.text(0) ?? "", count: Int($0.int(1)))) }
-        return out
+            GROUP BY t.id, ft.source
+            """) {
+            let id = $0.int(0), source = $0.text(2) ?? "user", count = Int($0.int(3))
+            var entry = byTag[id] ?? ($0.text(1) ?? "", 0, [:])
+            entry.count += count
+            entry.sources[source, default: 0] += count
+            byTag[id] = entry
+        }
+        return byTag.values.map { TagCount(name: $0.name, count: $0.count, sources: $0.sources) }
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.name < $1.name }
     }
 
     /// The key a typed tag stands for: its exact key, or the only tag ending in `/name` (so `tag:Helena` finds
@@ -541,7 +621,9 @@ public final class IndexStore {
             else if candidate.hasSuffix("/" + key) { suffix.append(candidate) }
         }
         if exact { return key }
-        return suffix.count == 1 ? suffix[0] : nil
+        if suffix.count == 1 { return suffix[0] }
+        // A search for a tag's old name after a rename: the alias is still the person's tag.
+        return try effectiveTagKey(key)
     }
 
     /// The files carrying a tag, newest first: the tag-only list and the engine's tag filter both start here.
@@ -572,6 +654,8 @@ public final class IndexStore {
         try db.transaction {
             for raw in names {
                 guard let (name, key) = Self.tagName(raw) else { continue }
+                // Adding it back is a new decision: the earlier per-file removal no longer hides it.
+                try clearTagMute(key, file: id)
                 let tag = try tagID(name: name, key: key)
                 if source == "user" {
                     try db.run("""
@@ -586,7 +670,8 @@ public final class IndexStore {
         }
     }
 
-    /// Removes one source's tags from a file: a person's own by default, or a face's `face:<id>` rows.
+    /// Removes one source's tags from a file: a person's own by default, or a face's `face:<id>` rows. The removal is
+    /// remembered as a per-file mute, so the same tag is not imported back from the file's metadata or a face.
     public func removeTags(_ names: [String], fromFile id: Int64, source: String = "user") throws {
         try db.transaction {
             for raw in names {
@@ -595,6 +680,7 @@ public final class IndexStore {
                     DELETE FROM file_tags WHERE file = ? AND source = ?
                     AND tag = (SELECT id FROM tags WHERE key = ?)
                     """, [.int(id), .text(source), .text(key)])
+                try setTagMute(key, file: id)
             }
         }
     }
@@ -607,7 +693,7 @@ public final class IndexStore {
             try db.run("DELETE FROM file_tags WHERE source = ?", [.text(source)])
             if !files.isEmpty, let (name, key) = Self.tagName(tag) {
                 let tagID = try tagID(name: name, key: key)
-                for file in files {
+                for file in files where try !isTagMuted(key, file: file) {
                     try db.run("INSERT OR IGNORE INTO file_tags(file, tag, source) VALUES(?, ?, ?)",
                                [.int(file), .int(tagID), .text(source)])
                 }
@@ -643,7 +729,9 @@ public final class IndexStore {
             try db.run("DELETE FROM file_tags WHERE file = ? AND source = 'embedded'", [.int(id)])
             for raw in names {
                 guard let (name, key) = Self.tagName(raw) else { continue }
-                let tag = try tagID(name: name, key: key)
+                // The person's rename (alias) and removal (mute) win over what the file still says.
+                guard let effective = try effectiveTagKey(key), try !isTagMuted(effective, file: id) else { continue }
+                let tag = try tagID(name: name, key: effective)
                 try db.run("INSERT OR IGNORE INTO file_tags(file, tag, source) VALUES(?, ?, 'embedded')",
                            [.int(id), .int(tag)])
             }
@@ -667,13 +755,24 @@ public final class IndexStore {
             try db.run("DELETE FROM file_tags WHERE tag = ?", [.int(oldID)])
             try db.run("DELETE FROM tags WHERE id = ?", [.int(oldID)])
             try db.run("UPDATE tags SET name = ? WHERE id = ?", [.text(newName), .int(newID)])
+            // The next scan imports the old key into the new tag; a later rename of one's target follows.
+            try db.run("INSERT INTO tag_aliases(old_key, new_key) VALUES(?, ?) ON CONFLICT(old_key) DO UPDATE SET new_key = excluded.new_key",
+                       [.text(oldKey), .text(newKey)])
+            try db.run("UPDATE tag_aliases SET new_key = ? WHERE new_key = ?", [.text(newKey), .text(oldKey)])
+            // A tag hidden under the old name stays hidden under the new one.
+            try db.run("UPDATE OR IGNORE tag_mutes SET key = ? WHERE key = ?", [.text(newKey), .text(oldKey)])
+            try db.run("DELETE FROM tag_mutes WHERE key = ?", [.text(oldKey)])
         }
     }
 
-    /// Deletes a tag and its links.
+    /// Deletes a tag and its links. A global mute keeps the file's own metadata (and a person's sync) from bringing
+    /// it back; the person can re-add it by hand, which clears the per-file mute only.
     public func deleteTag(_ name: String) throws {
         guard let (_, key) = Self.tagName(name) else { return }
-        try db.run("DELETE FROM tags WHERE key = ?", [.text(key)])
+        try db.transaction {
+            try db.run("INSERT OR IGNORE INTO tag_mutes(key, file) VALUES(?, 0)", [.text(key)])
+            try db.run("DELETE FROM tags WHERE key = ?", [.text(key)])
+        }
     }
 
     private func tagIDIfExists(key: String) throws -> Int64? {

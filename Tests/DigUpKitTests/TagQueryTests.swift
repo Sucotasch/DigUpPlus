@@ -45,6 +45,40 @@ import Testing
         #expect(Set(try store.taggedIDs("Sam")) == Set([photo]))
     }
 
+    @Test func aRemovedImportedTagStaysRemovedAndAddingItBackLiftsTheMute() throws {
+        let store = try IndexStore(directory: folder)
+        let photo = try file(store, "beach.jpg")
+        try store.replaceEmbeddedTags(["Beach"], forFile: photo)
+        #expect(try store.tags(ofFile: photo).map(\.source) == ["embedded"])
+        try store.removeTags(["Beach"], fromFile: photo, source: "embedded")
+        try store.replaceEmbeddedTags(["Beach"], forFile: photo)
+        #expect(try store.tags(ofFile: photo).isEmpty)
+        try store.addTags(["Beach"], toFile: photo)
+        try store.replaceEmbeddedTags(["Beach"], forFile: photo)
+        #expect(try store.tags(ofFile: photo).map(\.source) == ["user"])
+    }
+
+    @Test func anImportedTagRenameFollowsTheNextScanAndTheOldSearch() throws {
+        let store = try IndexStore(directory: folder)
+        let photo = try file(store, "beach.jpg")
+        try store.replaceEmbeddedTags(["Beach"], forFile: photo)
+        try store.renameTag("Beach", to: "Sea")
+        try store.replaceEmbeddedTags(["Beach"], forFile: photo)
+        #expect(try store.tags(ofFile: photo).map(\.name) == ["Sea"])
+        #expect(try store.taggedIDs("Beach") == [photo])   // the alias answers the old name
+        #expect(try store.taggedIDs("Sea") == [photo])
+    }
+
+    @Test func deletingAnImportedTagHidesItFromTheNextScan() throws {
+        let store = try IndexStore(directory: folder)
+        let photo = try file(store, "beach.jpg")
+        try store.replaceEmbeddedTags(["Beach"], forFile: photo)
+        try store.deleteTag("Beach")
+        try store.replaceEmbeddedTags(["Beach"], forFile: photo)
+        #expect(try store.tags(ofFile: photo).isEmpty)
+        #expect(try store.tagCounts().isEmpty)
+    }
+
     @Test func deletingFaceDataRemovesEveryFaceTagButLeavesAManualOne() throws {
         let store = try IndexStore(directory: folder)
         let photo = try file(store, "helena.jpg")

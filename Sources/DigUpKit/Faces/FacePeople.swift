@@ -32,8 +32,9 @@ extension FaceStore {
 
     public func people() throws -> [Person] {
         var out: [Person] = []
-        try db.query("SELECT id, name, aliases, private FROM person ORDER BY id") {
-            out.append(Person(id: $0.int(0), name: $0.text(1) ?? "", aliases: Self.splitAliases($0.text(2) ?? ""), isPrivate: $0.int(3) != 0))
+        try db.query("SELECT id, name, aliases, private, tag_name FROM person ORDER BY id") {
+            out.append(Person(id: $0.int(0), name: $0.text(1) ?? "", aliases: Self.splitAliases($0.text(2) ?? ""),
+                              isPrivate: $0.int(3) != 0, tagName: $0.text(4)))
         }
         return out
     }
@@ -44,7 +45,8 @@ extension FaceStore {
             let entries = try album(of: person.id)
             let confirmed = entries.filter { $0.source != .auto }.count
             return PersonSummary(id: person.id, name: person.name, aliases: person.aliases,
-                                 photos: confirmed, suggested: entries.count - confirmed)
+                                 photos: confirmed, suggested: entries.count - confirmed,
+                                 tag: FaceTags.name(of: person))
         }
     }
 
@@ -223,6 +225,16 @@ extension FaceStore {
         try operation("rename", "person \(person) to \(name)") { j in try changePerson(person, j, "UPDATE person SET name = ? WHERE id = ?", [.text(name)]) }
     }
 
+    /// The tag the bridge writes for this person: nil follows the name, "" turns it off, a value is the person's own
+    /// (a tag-manager rename, or another hierarchy). The faces and the person's name are untouched.
+    public func setTagName(person id: Int64, _ name: String?) throws {
+        try requirePerson(id)
+        try requireOwner(.search, "a person's tag")
+        let clean = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        try db.run("UPDATE person SET tag_name = ? WHERE id = ?",
+                   [clean.map { .text($0) } ?? .null, .int(id)])
+    }
+
     public func setAliases(person: Int64, _ aliases: [String]) throws {
         try requirePerson(person)
         try operation("aliases", "person \(person)") { j in
@@ -251,6 +263,16 @@ extension FaceStore {
     }
 
     /// "Not this person": a rejection that re-clustering and re-matching respect. If the face was labelled with that person it returns to the pool.
+    /// Every face of this person on one photo: "not this person" from the tag, without needing the face id.
+    public func reject(person id: Int64, onPath path: String) throws {
+        try requirePerson(id)
+        for face in try faceRecords(path: path) {
+            if try label(forFace: face.id)?.personID == id {
+                try reject(face: face.id, notPerson: id)
+            }
+        }
+    }
+
     public func reject(face id: Int64, notPerson person: Int64) throws {
         try requirePerson(person)
         let face = try face(id)

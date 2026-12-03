@@ -102,15 +102,25 @@ hierarchy, history or source-aware manager.
     `code:` silent.
 12. **Embedded shadow removal.** Removing a user tag reveals the embedded tag only after a rescan.
 
-## The first patch I would make
+## Correction pass, 2026-12-03: honour the edit
 
-1. Normalise `lr:hierarchicalSubject` `A|B` to `A/B` on import, and make `tag:` resolve both separators;
-   add a tag tree (collapsible) in the manager, built from `/`.
-2. Tag manager rows show source and disable Rename/Delete for `embedded` and `face:` tags (with a line
-   saying why); the side pane labels a `face:` tag "From a person" and links to the People window.
-3. A merge confirmation with "N files will move"; a tag operation log with Undo (rename/delete/merge).
-4. Favourites/Recent follow a rename and drop a deleted tag; a `tags-changed` event refreshes the main
-   window's counts/datalist when the People window writes.
-5. Prompt suggestions get a small "not this" that is remembered per file; compare names case-insensitively.
+The first proposal blocked Rename/Delete for `embedded` and `face:` tags and sent the person to another
+window. That was wrong: the person already said what they want, so the store now persists the intent.
 
-Write/export to XMP remains the last phase, as `docs/tags-plan.md` says.
+- **Imported tags.** Index schema 13 adds `tag_aliases` and `tag_mutes`. A rename records the alias;
+  `replaceEmbeddedTags` maps the file's key to the new tag on every scan. A delete records a global mute; a
+  per-file Remove records a file mute (file 0 is every file). Adding the tag back clears the file mute.
+  `tag:` follows the alias, so the old name still finds the tag.
+- **Face tags.** Faces schema 2 adds `person.tag_name`: NULL follows the person's name (`People/<name>`),
+  `""` turns the tag off, a value is the person's own tag (a tag-manager rename, or another hierarchy). A
+  tag-manager rename or delete updates it and the bridge follows; the person and the faces stay. The
+  person card shows "Tag off — turn on" and restores it.
+- **Side pane.** Remove works for every source: a `face:` tag rejects the person on that photo (the album's
+  "not this person"), an `embedded` tag is muted, a `user` tag is removed; a user tag that matches a person
+  also corrects that person. The chip says where it comes from.
+- **Manager.** Rows show `N yours · N from files · N from people`, never disable Rename/Delete, and the
+  delete text says what stays (people/faces, file metadata). A merge asks with the target's file count.
+  Favorites and Recent follow a rename and drop a deleted tag.
+
+Still open: tag undo/history, `A|B` → `A/B` normalization and a tree, synonyms/aliases, batch
+remove/rename, prompt-suggestion dismissal, and XMP export (the last phase in `docs/tags-plan.md`).

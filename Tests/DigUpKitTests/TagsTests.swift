@@ -23,7 +23,7 @@ import Testing
         let store = try IndexStore(directory: folder)
         var version: Int64 = 0
         try store.db.query("PRAGMA user_version") { version = $0.int(0) }
-        #expect(version == 12)
+        #expect(version == 13)
 
         let first = try file(store, "a.jpg", inode: 1)
         let second = try file(store, "b.jpg", inode: 2)
@@ -69,7 +69,10 @@ import Testing
         try store.renameTag("Old", to: "New")
         #expect(try store.tags(ofFile: first).map(\.name) == ["New"])
         #expect(try store.tags(ofFile: second).map(\.name) == ["New"])
-        #expect(try store.tagCounts() == [IndexStore.TagCount(name: "New", count: 2)])
+        let counts = try store.tagCounts()
+        #expect(counts.map(\.name) == ["New"])
+        #expect(counts.map(\.count) == [2])
+        #expect(counts.first?.sources == ["user": 2])
 
         try store.deleteTag("New")
         #expect(try store.tags(ofFile: first).isEmpty)

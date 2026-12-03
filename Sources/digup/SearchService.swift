@@ -239,7 +239,7 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                             let person = (reply["person"] as? NSNumber)?.int64Value
                                 ?? (request["person"] as? NSNumber)?.int64Value
                             if let person { syncPersonTag(person) }
-                        case "faces_rename":
+                        case "faces_rename", "faces_tag":
                             if let person = (request["person"] as? NSNumber)?.int64Value { syncPersonTag(person) }
                         case "faces_merge":
                             if let from = (request["from"] as? NSNumber)?.int64Value { syncPersonTag(from) }
@@ -276,6 +276,28 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
     private func syncAllPersonTags() {
         guard let faceStore else { return }
         try? FaceTags.syncAll(faces: faceStore, index: store)
+    }
+
+    /// The people whose tag is this one: a tag-manager rename or delete is their tag's name, not a separate label.
+    private func retagPersons(from old: String, to new: String) -> [Int64] {
+        guard let faceStore, let people = try? faceStore.people(), let oldKey = IndexStore.tagName(old)?.key else {
+            return []
+        }
+        var ids: [Int64] = []
+        for person in people {
+            guard let current = FaceTags.name(of: person), IndexStore.tagName(current)?.key == oldKey else { continue }
+            try? faceStore.setTagName(person: person.id, new)
+            ids.append(person.id)
+        }
+        return ids
+    }
+
+    /// The person a tag name belongs to, when it is one: a per-file removal of that tag is a correction to the person.
+    private func personTagged(_ name: String) -> Int64? {
+        guard let faceStore, let key = IndexStore.tagName(name)?.key, let people = try? faceStore.people() else {
+            return nil
+        }
+        return people.first { FaceTags.name(of: $0).flatMap { IndexStore.tagName($0)?.key } == key }?.id
     }
 
     /// The face store, if faces have ever been used here; nil otherwise (and no `faces.sqlite` is created).
@@ -431,15 +453,22 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                     guard let from = request["from"] as? String, let to = request["to"] as? String else {
                         throw CLIError("a rename needs from and to")
                     }
+                    let persons = retagPersons(from: from, to: to)
                     try store.renameTag(from, to: to)
+                    for person in persons { syncPersonTag(person) }
                     return ["ok": true, "kind": "tags", "results": [["from": from, "to": to, "ok": true]]]
                 }
                 if action == "delete" {
                     guard let name = request["name"] as? String else { throw CLIError("a delete needs a name") }
+                    // Deleting a person's tag turns their tag off; the faces and the name stay. Deleting an imported
+                    // tag mutes it, so the next scan does not bring it back.
+                    let persons = retagPersons(from: name, to: "")
                     try store.deleteTag(name)
+                    for person in persons { syncPersonTag(person) }
                     return ["ok": true, "kind": "tags", "results": [["name": name, "ok": true]]]
                 }
                 var results: [[String: Any]] = []
+                var faceRejects: [(person: Int64, path: String)] = []
                 for item in request["items"] as? [[String: Any]] ?? [] {
                     let path = item["path"] as? String ?? ""
                     guard let row = try store.file(at: path) else {
@@ -447,8 +476,29 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                         continue
                     }
                     if let add = item["add"] as? [String] { try store.addTags(add, toFile: row.id) }
-                    if let remove = item["remove"] as? [String] { try store.removeTags(remove, fromFile: row.id) }
+                    if let remove = item["remove"] as? [String] {
+                        let existing = try store.tags(ofFile: row.id)
+                        for name in remove {
+                            let source = existing.first {
+                                IndexStore.tagName($0.name)?.key == IndexStore.tagName(name)?.key
+                            }?.source
+                            if let source, source.hasPrefix("face:"), let person = Int64(source.dropFirst(5)),
+                               openedFaceStore() != nil {
+                                // The tag is the person's: removing it from a photo means "not this person", which
+                                // the face store remembers and the person's album follows.
+                                faceRejects.append((person, path))
+                            } else {
+                                if let person = personTagged(name) { faceRejects.append((person, path)) }
+                                try store.removeTags([name], fromFile: row.id, source: source ?? "user")
+                            }
+                        }
+                    }
                     results.append(["path": path, "ok": true])
+                }
+                for reject in faceRejects {
+                    guard let faceStore = openedFaceStore() else { continue }
+                    try faceStore.reject(person: reject.person, onPath: reject.path)
+                    syncPersonTag(reject.person)
                 }
                 return ["ok": true, "kind": "tags", "results": results]
             }
@@ -540,7 +590,9 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             return ["tags": tags.map { ["name": $0.name, "source": $0.source] },
                     "suggested": suggestedTags(info["ai_positive"]), "ai": ai]
         case "tag_counts":
-            return ["tags": try store.tagCounts().map { ["name": $0.name, "count": $0.count] }]
+            return ["tags": try store.tagCounts().map {
+                ["name": $0.name, "count": $0.count, "sources": $0.sources] as [String: Any]
+            }]
         case "folders":
             if let value = request["roots"] as? [String] { roots = value.map { Arguments.folderURL($0).path } }
             if let value = request["skipped"] as? [String] { skipped = value.map { Arguments.folderURL($0).path } }

@@ -48,6 +48,25 @@ import Testing
         #expect(try index.taggedIDs("Helena").isEmpty)
         #expect(Set(try index.taggedIDs("People/Helena S")) == Set([first, second]))
 
+        // A tag-manager rename of a person's tag is kept as the person's own, not replaced by the auto name.
+        try faces.setTagName(person: person, "Family/Helena")
+        try FaceTags.sync(person: person, faces: faces, index: index)
+        #expect(Set(try index.taggedIDs("Family/Helena")) == Set([first, second]))
+        #expect(try index.taggedIDs("People/Helena S").isEmpty)
+        // Turning it off leaves the person and the faces; the tag goes.
+        try faces.setTagName(person: person, "")
+        try FaceTags.sync(person: person, faces: faces, index: index)
+        #expect(try index.tags(ofFile: first).isEmpty)
+        // And the person page can turn the auto tag back on.
+        try faces.setTagName(person: person, nil)
+        try FaceTags.sync(person: person, faces: faces, index: index)
+        #expect(Set(try index.taggedIDs("Helena S")) == Set([first, second]))
+
+        // Removing the tag from one photo is "not this person" for that photo only.
+        try faces.reject(person: person, onPath: "/face/a.jpg")
+        try FaceTags.sync(person: person, faces: faces, index: index)
+        #expect(Set(try index.taggedIDs("Helena S")) == Set([second]))
+
         try faces.dissolve(person: person)
         try FaceTags.sync(person: person, faces: faces, index: index)
         #expect(try index.tags(ofFile: first).isEmpty)

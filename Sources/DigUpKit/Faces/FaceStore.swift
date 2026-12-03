@@ -14,7 +14,7 @@ public final class FaceStore {
     }
 
     public static let file = "faces.sqlite"
-    public static let schemaVersion: Int64 = 1
+    public static let schemaVersion: Int64 = 2
 
     public let db: Database
     public let role: Role
@@ -41,6 +41,11 @@ public final class FaceStore {
         defer { try? db.execute("PRAGMA busy_timeout = 5000") }
         try db.transaction {
             try db.query("PRAGMA user_version") { version = $0.int(0) }
+            if version == 1 {
+                // The tag a person writes: NULL follows the name, "" turns the tag off, a value is the person's own.
+                try db.execute("ALTER TABLE person ADD COLUMN tag_name TEXT; PRAGMA user_version = 2;")
+                return
+            }
             guard version == 0 else { return }
             try db.execute("""
                 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -59,7 +64,8 @@ public final class FaceStore {
                 CREATE TABLE grp (id INTEGER PRIMARY KEY, run INTEGER NOT NULL);
                 CREATE TABLE grp_face (group_id INTEGER NOT NULL, face_id INTEGER NOT NULL, PRIMARY KEY (group_id, face_id));
                 CREATE TABLE person (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, aliases TEXT NOT NULL DEFAULT '', private INTEGER NOT NULL DEFAULT 0);
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, aliases TEXT NOT NULL DEFAULT '',
+                    private INTEGER NOT NULL DEFAULT 0, tag_name TEXT);
                 CREATE TABLE label (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL,
                     x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL, embedding BLOB NOT NULL,

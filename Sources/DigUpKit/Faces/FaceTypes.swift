@@ -63,6 +63,9 @@ public struct Person: Equatable, Sendable {
     public var name: String
     public var aliases: [String]
     public var isPrivate: Bool
+    /// The tag the bridge writes: nil follows the name (`People/<name>`), "" turns the tag off, a value is the
+    /// person's own tag name (a rename in the tag manager, or a different hierarchy).
+    public var tagName: String?
 }
 
 public struct PersonSummary: Equatable, Sendable {
@@ -73,6 +76,8 @@ public struct PersonSummary: Equatable, Sendable {
     public var photos: Int
     /// Photos the matcher suggests for this person but nobody confirmed yet.
     public var suggested: Int
+    /// The tag the bridge writes, or nil when the person's ticket is off.
+    public var tag: String?
 }
 
 /// What a label looks like to a caller. A label is anchored by path and box with its own copy of the embedding, so it

@@ -220,8 +220,21 @@ function personCard(person) {
   const counts = person.suggested > 0
     ? `${plural(person.photos, "photo", "photos")} confirmed, ${plural(person.suggested, "suggested", "suggested")}`
     : plural(person.photos, "photo", "photos");
+  const tagLine = person.tag
+    ? el("div", { class: "sub" }, `Tag: ${person.tag}`)
+    : el("button", { class: "link" }, "Tag off — turn on");
+  if (!person.tag) {
+    tagLine.onclick = async () => {
+      try {
+        await ask({ op: "faces_tag", person: person.id, name: null });
+        say(`${person.name}'s tag is on`);
+        await refreshCounts();
+        await show("people");
+      } catch (error) { say(String(error), true); }
+    };
+  }
   const row = el("div", { class: "person" }, picture,
-    el("div", { class: "text" }, name, el("div", { class: "sub" }, counts)));
+    el("div", { class: "text" }, name, el("div", { class: "sub" }, counts), tagLine));
   const photos = el("button", { class: "plain" }, "Photos");
   photos.onclick = () => showAlbum(person);
   const rename = el("button", { class: "plain" }, "Rename");

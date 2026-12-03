@@ -1298,6 +1298,7 @@ svg { display: block; }
   border-radius: 9px; padding: 1px 7px; font: inherit; font-size: 12px; cursor: pointer; }
 .tag-chip:hover { border-color: var(--accent, #3a6ea5); }
 .tag-chip.embedded { border-style: dashed; opacity: .8; }
+.tag-chip.face { border-color: var(--leaf, #4f8058); }
 .tag-chip.suggested { border-style: dotted; opacity: .8; }
 .tag-remove { border: 0; background: none; color: inherit; opacity: .55; font-size: 11px; cursor: pointer;
   padding: 0 2px; }
@@ -1318,7 +1319,9 @@ svg { display: block; }
 .ai-prompt-text.params { font-family: ui-monospace, Consolas, monospace; font-size: 11px; opacity: .7; }
 .tag-manager-list { max-height: 50vh; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
 .tag-manager-row { display: flex; align-items: center; gap: 8px; }
-.tag-manager-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tag-manager-text { flex: 1; min-width: 0; }
+.tag-manager-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag-manager-sources { font-size: 11px; opacity: .6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tag-manager-count { opacity: .6; font-size: 12px; }
 
 .tag-star { border: 0; background: none; color: inherit; opacity: .45; font-size: 12px; cursor: pointer;

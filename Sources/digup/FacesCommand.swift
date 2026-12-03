@@ -38,7 +38,8 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
     case "faces_people":
         return ["people": try store.summaries().map { person in
             var row: [String: Any] = ["id": person.id, "name": person.name, "aliases": person.aliases,
-                                      "photos": person.photos, "suggested": person.suggested]
+                                      "photos": person.photos, "suggested": person.suggested,
+                                      "tag": person.tag ?? NSNull()]
             if let face = try store.sampleFaces(ofPerson: person.id, limit: 1).first { row["sample"] = cropJSON(face) }
             return row
         }]
@@ -68,6 +69,11 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
         return ["person": try store.name(group: group, as: try name())]
     case "faces_confirm":
         try store.confirm(face: try int("face"), person: try int("person"))
+        return ["ok": true]
+    case "faces_tag":
+        // nil follows the person's name, "" turns the tag off, a value is the person's own tag name.
+        let name = (request["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        try store.setTagName(person: try int("person"), name)
         return ["ok": true]
     case "faces_split":
         let person = try int("person")
