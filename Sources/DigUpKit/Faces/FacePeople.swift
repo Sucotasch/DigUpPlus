@@ -38,9 +38,14 @@ extension FaceStore {
         return out
     }
 
-    /// Names with the number of photos each has (one per content key), for the panel and the CLI.
+    /// Names with the number of confirmed and suggested photos each has (one per content key), for the panel and the CLI.
     public func summaries() throws -> [PersonSummary] {
-        try people().map { PersonSummary(id: $0.id, name: $0.name, aliases: $0.aliases, photos: try album(of: $0.id).count) }
+        try people().map { person in
+            let entries = try album(of: person.id)
+            let confirmed = entries.filter { $0.source != .auto }.count
+            return PersonSummary(id: person.id, name: person.name, aliases: person.aliases,
+                                 photos: confirmed, suggested: entries.count - confirmed)
+        }
     }
 
     static func splitAliases(_ text: String) -> [String] { text.split(separator: "\n").map(String.init) }
@@ -52,10 +57,18 @@ extension FaceStore {
             FROM label l JOIN face f ON f.id = l.face_id
             WHERE l.person_id = ? AND l.source IN ('user', 'group'\(includeSuggested ? ", 'auto'" : ""))
             """
-        var byKey: [String: (taken: Int64, paths: Set<String>)] = [:]
-        try db.query("SELECT f.path, COALESCE(f.content_key, f.path), COALESCE(f.taken, f.mtime) \(own)", [.int(person)]) {
+        var byKey: [String: (taken: Int64, paths: Set<String>, rank: Int, source: LabelSource, faceID: Int64?)] = [:]
+        try db.query("SELECT f.path, COALESCE(f.content_key, f.path), COALESCE(f.taken, f.mtime), l.source, f.id \(own)",
+                     [.int(person)]) {
             let key = $0.text(1) ?? ""
-            var entry = byKey[key] ?? ($0.int(2), [])
+            let source = LabelSource(rawValue: $0.text(3) ?? "") ?? .auto
+            let rank = source == .auto ? 1 : 2   // a confirmation outranks a suggestion
+            var entry = byKey[key] ?? ($0.int(2), [], 0, LabelSource.auto, nil)
+            if rank > entry.rank {
+                entry.rank = rank
+                entry.source = source
+                entry.faceID = $0.int(4)
+            }
             entry.paths.insert($0.text(0) ?? "")
             byKey[key] = entry
         }
@@ -66,7 +79,8 @@ extension FaceStore {
         }
         return byKey.values.map { entry in
             let paths = entry.paths.sorted()
-            return AlbumEntry(path: paths[0], copies: Array(paths.dropFirst()), taken: entry.taken)
+            return AlbumEntry(path: paths[0], copies: Array(paths.dropFirst()), taken: entry.taken,
+                              source: entry.source, faceID: entry.faceID)
         }.sorted { $0.taken != $1.taken ? $0.taken > $1.taken : $0.path < $1.path }
     }
 

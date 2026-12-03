@@ -6,6 +6,7 @@
 
 const tauri = window.__TAURI__;
 const ask = (request) => tauri.core.invoke("ask", { request });
+const invoke = (command, args) => tauri.core.invoke(command, args);
 const fileURL = (path) => tauri.core.convertFileSrc(path);
 const $ = (id) => document.getElementById(id);
 
@@ -101,7 +102,7 @@ async function renderGroups() {
     const status = await ask({ op: "faces_status" });
     const [title, lines] = status.faces === 0 && status.scanned === 0
       ? ["No faces yet", ["DigUp looks for faces while it indexes, once “Recognize people in photos” is on in Settings, and groups the similar ones here for you to name."]]
-      : status.groups === 0 && status.people === 0
+      : (status.pending ?? 0) > 0
         ? ["Still going through your photos",
            [`${status.scanned.toLocaleString()} photos looked at so far, ${plural(status.faces, "face", "faces")} found.`,
             "A group shows up here once at least 3 faces from 2 photos look alike. This list updates as more photos are scanned."]]
@@ -109,7 +110,45 @@ async function renderGroups() {
     box.append(el("div", { class: "empty" }, el("div", { class: "mark" }, "☺"), el("h2", {}, title), ...lines.map((text) => el("p", {}, text))));
   }
   for (const group of reply.groups) box.append(groupCard(group));
+  // A family with one photo of someone never reaches the three-face group: those faces are offered one by one.
+  const singles = await ask({ op: "faces_ungrouped", limit: 24 });
+  if (singles.faces.length > 0) box.append(singlesCard(singles.faces));
   $("groups-count").textContent = reply.total > 0 ? String(reply.total) : "";
+}
+
+function singlesCard(faces) {
+  const grid = el("div", { class: "faces big singles" });
+  const card = el("div", { class: "card" },
+    el("div", { class: "head" }, el("span", { class: "title" }, "Single faces"),
+      el("span", { class: "sub" }, "No group holds them")),
+    grid);
+  let selected = null, selectedID = null;
+  for (const crop of faces) {
+    const cell = el("div", { class: "face" }, faceCanvas(crop));
+    cell.onclick = () => {
+      if (selected) selected.classList.remove("selected");
+      selected = cell;
+      selectedID = crop.id;
+      cell.classList.add("selected");
+      name.disabled = input.value.trim() === "";
+    };
+    grid.append(cell);
+  }
+  const input = el("input", { type: "text", placeholder: "Name this face", maxLength: 200 });
+  const name = el("button", { class: "primary", disabled: true }, "Name");
+  input.oninput = () => { name.disabled = !selected || input.value.trim() === ""; };
+  input.onkeydown = (event) => { if (event.key === "Enter" && !name.disabled) name.click(); };
+  name.onclick = async () => {
+    if (!selectedID) return;
+    try {
+      await ask({ op: "faces_name", faces: [selectedID], name: input.value.trim() });
+      say(`Named ${input.value.trim()}`);
+      await refreshCounts();
+      await show("groups");
+    } catch (error) { say(String(error), true); }
+  };
+  card.append(el("div", { class: "actions" }, input, name));
+  return card;
 }
 
 function groupCard(group) {
@@ -178,8 +217,11 @@ function personCard(person) {
   const picture = person.sample ? faceCanvas(person.sample) : el("canvas");
   const name = el("div", { class: "name" }, person.name);
   const card = el("div", { class: "card" });
+  const counts = person.suggested > 0
+    ? `${plural(person.photos, "photo", "photos")} confirmed, ${plural(person.suggested, "suggested", "suggested")}`
+    : plural(person.photos, "photo", "photos");
   const row = el("div", { class: "person" }, picture,
-    el("div", { class: "text" }, name, el("div", { class: "sub" }, plural(person.photos, "photo", "photos"))));
+    el("div", { class: "text" }, name, el("div", { class: "sub" }, counts)));
   const photos = el("button", { class: "plain" }, "Photos");
   photos.onclick = () => showAlbum(person);
   const rename = el("button", { class: "plain" }, "Rename");
@@ -211,6 +253,17 @@ function personCard(person) {
     };
     row.append(merge);
   }
+  const forget = el("button", { class: "plain" }, "Forget");
+  forget.onclick = async () => {
+    if (!confirm(`Forget ${person.name}? Their faces go back to the unnamed pool; the photos stay.`)) return;
+    try {
+      await ask({ op: "faces_dissolve", person: person.id });
+      say(`Forgot ${person.name}`);
+      await refreshCounts();
+      await show("people");
+    } catch (error) { say(String(error), true); }
+  };
+  row.append(forget);
   card.append(row);
   return card;
 }
@@ -224,11 +277,45 @@ async function showAlbum(person) {
   box.replaceChildren(el("div", { class: "actions" }, back, el("strong", {}, person.name)));
   const reply = await ask({ op: "faces_album", person: person.id, limit: 120 });
   const grid = el("div", { class: "photos" });
+  const refresh = async () => { await showAlbum(person); await refreshCounts(); };
   for (const entry of reply.photos) {
     const image = el("img", { loading: "lazy", title: entry.path });
     if (direct.test(entry.path)) image.src = fileURL(entry.path);
     else ask({ op: "render", path: entry.path, kind: "image", pixels: 256 }).then((r) => { image.src = fileURL(r.image); }).catch(() => {});
-    grid.append(image);
+    const suggested = entry.source === "auto";
+    const badge = el("span", { class: `badge ${suggested ? "suggested" : "confirmed"}` },
+                        suggested ? "Suggested" : "Confirmed");
+    const actions = el("div", { class: "photo-actions" });
+    const act = (label, work) => {
+      const button = el("button", { class: "link" }, label);
+      button.onclick = async () => {
+        try { await work(); await refresh(); } catch (error) { say(String(error), true); }
+      };
+      return button;
+    };
+    if (entry.face != null) {
+      if (suggested) {
+        actions.append(act("Confirm", () => ask({ op: "faces_confirm", face: entry.face, person: person.id })));
+      }
+      actions.append(act("Not this person", () => ask({ op: "faces_not_person", face: entry.face, person: person.id })));
+      actions.append(act("Ignore", () => ask({ op: "faces_ignore", faces: [entry.face] })));
+      const someoneElse = el("button", { class: "link" }, "Someone else");
+      someoneElse.onclick = () => {
+        const input = el("input", { type: "text", placeholder: "Who?", maxLength: 200 });
+        const go = el("button", { class: "link" }, "Name");
+        actions.replaceChildren(input, go);
+        input.focus();
+        go.onclick = async () => {
+          const text = input.value.trim();
+          if (!text) return;
+          try { await ask({ op: "faces_split", person: person.id, faces: [entry.face], name: text }); await refresh(); }
+          catch (error) { say(String(error), true); }
+        };
+        input.onkeydown = (event) => { if (event.key === "Enter") go.click(); };
+      };
+      actions.append(someoneElse);
+    }
+    grid.append(el("figure", { class: "photo" }, image, badge, actions));
   }
   box.append(el("p", { class: "sub" }, `${plural(reply.total, "photo", "photos")}${reply.total > reply.photos.length ? `, the newest ${reply.photos.length} shown` : ""}`), grid);
 }
@@ -241,9 +328,13 @@ async function refreshCounts() {
   $("people-count").textContent = people.length > 0 ? String(people.length) : "";
   $("groups-count").textContent = status.groups > 0 ? String(status.groups) : "";
   const left = status.faces - status.named_faces;
-  $("status").textContent = status.faces === 0 ? (status.scanned > 0 ? `${status.scanned.toLocaleString()} photos looked at so far, no faces yet` : "")
-    : `${plural(status.faces, "face", "faces")} in ${plural(status.photos, "photo", "photos")}, ${left.toLocaleString()} not named yet`
-      + (status.scanned > status.photos ? ` (${status.scanned.toLocaleString()} photos looked at so far)` : "");
+  const pending = status.pending ?? 0;
+  const total = status.total ?? 0;
+  $("status").textContent = pending > 0
+    ? `Finding faces: ${(status.scanned ?? 0).toLocaleString()} of ${total.toLocaleString()} photos (it goes on while this window is closed)`
+    : status.faces === 0
+      ? (status.scanned > 0 ? `${status.scanned.toLocaleString()} photos looked at, no faces found` : "")
+      : `${plural(status.faces, "face", "faces")} in ${plural(status.photos, "photo", "photos")}, ${left.toLocaleString()} not named yet`;
 }
 
 async function show(name) {
@@ -287,4 +378,22 @@ setInterval(async () => {
   } catch { /* the next look tries again */ }
 }, 15000);
 
+async function initScan() {
+  try {
+    const info = await invoke("settings_info");
+    if (!info.faces) return;
+    $("scan").hidden = false;
+    $("scan").onclick = async () => {
+      $("scan").disabled = true;
+      try {
+        await invoke("set_faces", { on: true });
+        say("Looking for faces...");
+        await refreshCounts();
+      } catch (error) { say(String(error), true); }
+      $("scan").disabled = false;
+    };
+  } catch { $("scan").hidden = true; }
+}
+
+initScan();
 show("groups");

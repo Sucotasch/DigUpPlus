@@ -2,6 +2,9 @@
 // stdin and stdout, one JSON line each way, in the manner of `EmbeddingWorker`. It sends paths of pictures the sandboxed decode already wrote,
 // never pixels. A program that dies or takes too long is ended, and the caller records the files as failed: a face problem never fails a file.
 import Foundation
+#if os(Windows)
+import WinSDK
+#endif
 
 public enum FaceWorkerError: Error, CustomStringConvertible {
     case notFound(String), died(String), failed(String), timedOut
@@ -35,7 +38,7 @@ public final class FaceWorker {
     private let timeout: TimeInterval
 
     /// `executable`: `digup-faces`. `models`: the folder holding `yunet.onnx` and `sface.onnx` (the program checks their hashes and refuses others).
-    public init(executable: URL, models: URL, threads: Int = 2, log: URL? = nil, timeout: TimeInterval = 120,
+    public init(executable: URL, models: URL, threads: Int = 2, log: URL? = nil, timeout: TimeInterval = 30,
                 qos: QualityOfService = .utility) throws {
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw FaceWorkerError.notFound("the face program is missing: \(executable.path)")
@@ -54,6 +57,13 @@ public final class FaceWorker {
             process.standardError = FileHandle.nullDevice
         }
         try process.run()
+        #if os(Windows)
+        // Two threads below normal: a face pass must not compete with the person's own work.
+        if let handle = OpenProcess(DWORD(PROCESS_SET_INFORMATION), false, DWORD(bitPattern: process.processIdentifier)) {
+            _ = SetPriorityClass(handle, DWORD(bitPattern: BELOW_NORMAL_PRIORITY_CLASS))
+            CloseHandle(handle)
+        }
+        #endif
         let ready = try readReply(waiting: 60)
         guard ready["ready"] as? Bool == true else {
             close()
@@ -80,7 +90,7 @@ public final class FaceWorker {
         } catch {
             throw FaceWorkerError.died("cannot write to it\(logTail())")
         }
-        let reply = try readReply(waiting: timeout * Double(max(1, paths.count)) / 8 + 10)
+        let reply = try readReply(waiting: timeout + 5 * Double(max(1, paths.count)))
         guard reply["id"] as? Int == id, reply["ok"] as? Bool == true, let results = reply["results"] as? [[String: Any]] else {
             throw FaceWorkerError.failed((reply["error"] as? String) ?? "no results")
         }

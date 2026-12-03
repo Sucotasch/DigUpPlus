@@ -616,6 +616,18 @@ public final class IndexStore {
         }
     }
 
+    /// Forgets every face-derived tag: "Delete face data" must not leave the people's names behind as tags.
+    @discardableResult
+    public func clearFaceTags() throws -> Int {
+        var removed = 0
+        try db.transaction {
+            try db.query("SELECT COUNT(*) FROM file_tags WHERE source LIKE 'face:%'") { removed = Int($0.int(0)) }
+            try db.run("DELETE FROM file_tags WHERE source LIKE 'face:%'")
+            try db.run("DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag FROM file_tags)")
+        }
+        return removed
+    }
+
     /// Forgets a person's face-derived tags (the person was deleted or dissolved).
     public func clearFaceTags(person: Int64) throws {
         try db.transaction {

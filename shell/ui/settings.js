@@ -204,6 +204,7 @@ wire($("login"), "set_open_at_login");
 wire($("center"), "set_center_panel");
 wire($("processor"), "set_processor_only");
 wire($("faces"), "set_faces");
+$("open-people").onclick = () => invoke("open_people");
 $("delete-faces").onclick = async () => {
   if (!confirm("Delete every face, group and name DigUp Plus found? This cannot be undone.")) return;
   $("problem").hidden = true;

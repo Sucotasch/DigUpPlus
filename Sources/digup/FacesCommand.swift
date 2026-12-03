@@ -37,10 +37,13 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
         return ["faces": try store.crops(ids: Array(group.faceIDs.prefix(limit))).map(cropJSON), "total": group.faceIDs.count]
     case "faces_people":
         return ["people": try store.summaries().map { person in
-            var row: [String: Any] = ["id": person.id, "name": person.name, "aliases": person.aliases, "photos": person.photos]
+            var row: [String: Any] = ["id": person.id, "name": person.name, "aliases": person.aliases,
+                                      "photos": person.photos, "suggested": person.suggested]
             if let face = try store.sampleFaces(ofPerson: person.id, limit: 1).first { row["sample"] = cropJSON(face) }
             return row
         }]
+    case "faces_ungrouped":
+        return ["faces": try store.ungroupedFaces(limit: request["limit"] as? Int ?? 40).map(cropJSON)]
     case "faces_person":
         let id = try int("person")
         let limit = request["limit"] as? Int ?? 60
@@ -48,16 +51,34 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
     case "faces_album":
         let id = try int("person")
         let entries = try store.album(of: id)
-        return ["photos": entries.prefix(request["limit"] as? Int ?? 200).map { ["path": $0.path, "taken": $0.taken, "copies": $0.copies.count] as [String: Any] },
-                "total": entries.count]
+        return ["photos": entries.prefix(request["limit"] as? Int ?? 200).map { entry in
+            ["path": entry.path, "taken": entry.taken, "copies": entry.copies.count,
+             "source": entry.source.rawValue, "face": entry.faceID.map { $0 as Any } ?? NSNull()] as [String: Any]
+        }, "total": entries.count]
     case "faces_name":
-        // A group becomes a new person, or (with `person`) joins one that exists: its faces are confirmed one by one for that person.
+        // A group becomes a new person, or (with `person`) joins one that exists; a chosen face can be named alone.
+        if let chosen = request["faces"] as? [NSNumber] {
+            return ["person": try store.enrol(faces: chosen.map(\.int64Value), as: try name())]
+        }
         let group = try int("group")
         if let person = (request["person"] as? NSNumber)?.int64Value {
             try store.add(group: group, to: person)
             return ["person": person]
         }
         return ["person": try store.name(group: group, as: try name())]
+    case "faces_confirm":
+        try store.confirm(face: try int("face"), person: try int("person"))
+        return ["ok": true]
+    case "faces_split":
+        let person = try int("person")
+        let faces = (request["faces"] as? [NSNumber] ?? []).map(\.int64Value)
+        return ["person": try store.split(person: person, faces: faces, as: try name())]
+    case "faces_dissolve":
+        try store.dissolve(person: try int("person"))
+        return ["ok": true]
+    case "faces_restore":
+        try store.restore(faces: (request["faces"] as? [NSNumber] ?? []).map(\.int64Value))
+        return ["ok": true]
     case "faces_rename":
         try store.rename(person: try int("person"), to: try name())
         return ["ok": true]
@@ -89,6 +110,12 @@ func facesCommand(_ args: Arguments) throws -> Int32 {
         let data = (try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys])) ?? Data()
         print(String(decoding: data, as: UTF8.self))
     }
+    if what == "forget-tags" {
+        let index = try IndexStore(directory: args.indexFolder, file: IndexStore.mainFile)
+        let removed = try index.clearFaceTags()
+        show(["ok": true, "tags": removed])
+        return 0
+    }
     if what == "group" {
         // The index service's job done by hand: match faces to people, then cluster the rest into groups.
         let store = try FaceStore(directory: args.indexFolder, role: .index)
@@ -104,6 +131,7 @@ func facesCommand(_ args: Arguments) throws -> Int32 {
     switch what {
     case "status": show(try faceOp("faces_status", [:], store: store))
     case "groups": show(try faceOp("faces_groups", ["limit": args.values["-n"].flatMap(Int.init) ?? 20], store: store))
+    case "ungrouped": show(try faceOp("faces_ungrouped", ["limit": args.values["-n"].flatMap(Int.init) ?? 40], store: store))
     case "people": show(try faceOp("faces_people", [:], store: store))
     case "name":
         guard rest.count >= 2, let group = Int64(rest[0]) else { throw CLIError("usage: digup faces name <group> <name…>") }

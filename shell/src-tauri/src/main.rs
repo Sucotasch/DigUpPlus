@@ -1674,6 +1674,9 @@ fn delete_face_data(shell: State<'_, Arc<Shell>>) -> Result<(), String> {
     }
     shell.index.stop();
     shell.search.stop();
+    // The names also live in index.sqlite as `People/…` tags: clear them first, so "Delete face data" leaves no names.
+    run_index_command(&shell, "faces", &["forget-tags".to_string()])
+        .map_err(|error| format!("can't remove the face tags: {error}"))?;
     if let Some(index) = shell.index_folder() {
         for end in ["", "-wal", "-shm"] {
             let file = index.join(format!("faces.sqlite{end}"));

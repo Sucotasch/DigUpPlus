@@ -15,9 +15,12 @@ public enum FaceTags {
             return
         }
         var files: [Int64] = []
-        // Confirmed labels only: a suggestion is the model's, and a tag is the user's.
+        // Confirmed labels only: a suggestion is the model's, and a tag is the user's. A copy of the photo carries
+        // the tag too, so the tag's files and the album's entry cover the same pictures.
         for entry in try faces.album(of: id, includeSuggested: false) {
-            if let file = try index.file(at: entry.path) { files.append(file.id) }
+            for path in [entry.path] + entry.copies {
+                if let file = try index.file(at: path) { files.append(file.id) }
+            }
         }
         try index.setFaceTags(person: id, tag: name(of: person), files: files)
     }

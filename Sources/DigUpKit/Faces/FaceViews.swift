@@ -29,6 +29,15 @@ extension FaceStore {
         return out
     }
 
+    /// Faces a person confirmed (a user label or a named group): a suggestion does not make a group named.
+    public func confirmedFaceIDs() throws -> Set<Int64> {
+        var out = Set<Int64>()
+        try db.query("SELECT face_id FROM label WHERE face_id IS NOT NULL AND source IN ('user', 'group')") {
+            out.insert($0.int(0))
+        }
+        return out
+    }
+
     /// Faces with a label of any kind that names a person (suggestions included).
     public func labelledFaceIDs() throws -> Set<Int64> {
         var out = Set<Int64>()
@@ -47,9 +56,23 @@ extension FaceStore {
         return out
     }
 
+    /// Single faces nobody named and no group holds: a family with one photo of someone can still name them.
+    public func ungroupedFaces(limit: Int) throws -> [FaceCrop] {
+        var out: [FaceCrop] = []
+        try db.query("""
+            SELECT f.id, f.path, f.x, f.y, f.w, f.h, f.confidence FROM face f
+            LEFT JOIN grp_face g ON g.face_id = f.id
+            LEFT JOIN label l ON l.face_id = f.id
+            WHERE g.face_id IS NULL AND (l.id IS NULL OR (l.source = 'auto' AND l.person_id IS NULL))
+            ORDER BY MIN(f.w, f.h) * f.confidence DESC, f.id LIMIT ?
+            """, [.int(Int64(limit))]) { out.append(Self.crop($0)) }
+        return out
+    }
+
     /// Groups still waiting for a name (no face of them is labelled yet), the biggest first, each with its faces, the clearest first.
     public func unnamedGroups(sample: Int) throws -> [(group: Group, samples: [FaceCrop])] {
-        let named = try labelledFaceIDs()
+        // Only a confirmation takes a group off "To name": a matcher suggestion must not hide the rest of it.
+        let named = try confirmedFaceIDs()
         var out: [(Group, [FaceCrop])] = []
         for group in try groups() where !group.faceIDs.contains(where: named.contains) {
             let faces = try crops(ids: group.faceIDs).sorted { (min($0.box.w, $0.box.h) * $0.confidence) > (min($1.box.w, $1.box.h) * $1.confidence) }

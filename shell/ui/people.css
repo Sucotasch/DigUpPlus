@@ -73,5 +73,12 @@ main { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 24px 28px; user-s
 .person .text { flex: 1; min-width: 0; }
 .person .name { font-weight: 600; font-size: 15px; }
 .person .sub { color: var(--secondary); font-size: 12px; }
-.photos { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.photos img { height: 120px; border-radius: 8px; background: var(--fill); }
+.photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; margin-top: 10px; }
+.photos img { width: 100%; height: 150px; object-fit: cover; border-radius: 10px; background: var(--fill); display: block; }
+.photo { margin: 0; position: relative; }
+.photo .badge { position: absolute; top: 6px; left: 6px; padding: 2px 8px; border-radius: 8px; font-size: 11px; font-weight: 600; color: white; background: var(--moss); }
+.photo .badge.suggested { background: #d97b1a; }
+.photo-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.photo-actions input { min-width: 0; flex: 1; font: inherit; font-size: 12px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); }
+.singles .face { cursor: pointer; }
+.singles .face.selected { outline: 3px solid var(--leaf); outline-offset: 2px; border-radius: 12px; }

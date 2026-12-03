@@ -69,7 +69,10 @@ public struct PersonSummary: Equatable, Sendable {
     public var id: Int64
     public var name: String
     public var aliases: [String]
+    /// Photos whose label the user confirmed (or a named group did).
     public var photos: Int
+    /// Photos the matcher suggests for this person but nobody confirmed yet.
+    public var suggested: Int
 }
 
 /// What a label looks like to a caller. A label is anchored by path and box with its own copy of the embedding, so it
@@ -89,6 +92,10 @@ public struct AlbumEntry: Equatable, Sendable {
     /// Other paths with the same content key (copies, shown as copies and not as other photos).
     public var copies: [String]
     public var taken: Int64
+    /// The strongest label on this photo: a user/group confirmation, or the matcher's suggestion.
+    public var source: LabelSource
+    /// The face the strongest label is on, for Confirm / Not this person / Ignore.
+    public var faceID: Int64?
 }
 
 /// The numbers every decision uses. One source of truth (rows 6 and 9 of §17): stored in `meta`, defaults only here.

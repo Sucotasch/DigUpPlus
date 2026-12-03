@@ -45,6 +45,16 @@ import Testing
         #expect(Set(try store.taggedIDs("Sam")) == Set([photo]))
     }
 
+    @Test func deletingFaceDataRemovesEveryFaceTagButLeavesAManualOne() throws {
+        let store = try IndexStore(directory: folder)
+        let photo = try file(store, "helena.jpg")
+        try store.setFaceTags(person: 7, tag: "People/Helena", files: [photo])
+        try store.addTags(["Holiday"], toFile: photo)
+        #expect(try store.clearFaceTags() == 1)
+        #expect(try store.tags(ofFile: photo).map(\.name) == ["Holiday"])
+        #expect(try store.taggedIDs("Helena").isEmpty)
+    }
+
     @Test func aTagPoolStandardisesInsideItself() {
         let scores: [Float] = [0.9, 0.8, 0.1, 0.0]
         let modality: [Modality] = [.text, .text, .text, .text]

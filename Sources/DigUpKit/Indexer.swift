@@ -384,7 +384,8 @@ public final class Indexer {
                 faceStep.scan(ready.map { item in
                     let file = prepared.batch[item.slot]
                     return FaceStep.Item(path: file.path, size: file.size, mtime: file.mtime,
-                                         taken: item.image.taken, picture: item.image.path)
+                                         taken: item.image.taken, picture: item.image.path,
+                                         contentKey: item.phash?.data.base64EncodedString())
                 })
             }
             let seconds = Date().timeIntervalSince(started)

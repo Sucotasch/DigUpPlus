@@ -228,16 +228,13 @@ final class IndexService: @unchecked Sendable {
                 guard finishLongFiles() else { break }
                 if lock.withLock({ syncRequested || codeSyncRequested }) { continue }
             }
-            // Faces of photos indexed before faces were turned on, once everything else is done and the person is
-            // away (the same idle gate as the rest of long files). Resumable: each photo's scan row is its place.
+            // Faces of photos indexed before faces were turned on, once everything else is done. The person asked
+            // for them: two worker threads run below normal priority, so this does not wait for an idle machine.
+            // Resumable: each photo's scan row is its place.
             if let faces, lock.withLock({ backfillAllowed }),
                (try? main.store.pendingCount()) ?? 1 == 0,
                (try? code?.store.pendingCount() ?? 0) ?? 1 == 0,
                (try? main.store.unfinishedCount().files) ?? 0 == 0 {
-                if !RestPacing.mayStart(idle: Idle.seconds(), after: idleWait) {
-                    guard waitForIdle() else { break }
-                    continue
-                }
                 faceBackfill(faces)
                 if lock.withLock({ syncRequested || codeSyncRequested && code != nil }) { continue }
             }
@@ -410,7 +407,6 @@ final class IndexService: @unchecked Sendable {
         faces.backfill(files, minSide: main.indexer.minImageSide, shouldStop: { [self] in
             lock.withLock {
                 stopRequested || !backfillAllowed
-                    || !RestPacing.mayStart(idle: Idle.seconds(), after: idleWait)
                     || Date() >= yieldAt && (syncRequested || codeSyncRequested && code != nil)
             }
         }, progress: { done, total in
@@ -433,17 +429,6 @@ final class IndexService: @unchecked Sendable {
             if lock.withLock({ stopRequested }) { return false }
             if lock.withLock({ syncRequested || codeSyncRequested && code != nil }) { return true }
             if (try? main.store.unfinishedCount().files) ?? 0 == 0 { return true }
-            if RestPacing.mayStart(idle: Idle.seconds(), after: idleWait) { return true }
-            _ = wake.wait(timeout: .now() + 5)
-        }
-    }
-
-    /// Waits for the person to leave the computer, or for something to do, without the long-file condition: the face
-    /// backfill has its own work, so zero unfinished long files is not "ready" for it.
-    private func waitForIdle() -> Bool {
-        while true {
-            if lock.withLock({ stopRequested }) { return false }
-            if lock.withLock({ syncRequested || codeSyncRequested && code != nil }) { return true }
             if RestPacing.mayStart(idle: Idle.seconds(), after: idleWait) { return true }
             _ = wake.wait(timeout: .now() + 5)
         }

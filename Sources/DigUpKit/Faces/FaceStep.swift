@@ -104,8 +104,11 @@ public final class FaceStep {
         public var taken: String?
         /// The prepared picture to read: at most 1024 px, written by the sandboxed decode, removed by the caller afterwards.
         public var picture: String
-        public init(path: String, size: Int64, mtime: Double, taken: String?, picture: String) {
-            (self.path, self.size, self.mtime, self.taken, self.picture) = (path, size, mtime, taken, picture)
+        /// The picture's look-alike fingerprint: copies of one photo share it, so the album counts them once.
+        public var contentKey: String?
+        public init(path: String, size: Int64, mtime: Double, taken: String?, picture: String, contentKey: String? = nil) {
+            (self.path, self.size, self.mtime, self.taken, self.picture, self.contentKey) =
+                (path, size, mtime, taken, picture, contentKey)
         }
     }
 
@@ -133,10 +136,10 @@ public final class FaceStep {
                     continue
                 }
                 let taken = item.taken.flatMap(Self.epoch)
-                // The fork's content key (FNV of size, date and the first 64 KB) is an unverified assumption (its
-                // spike F6): v1 keeps every path its own photo, and pHash groups copies later.
+                // The index's own pHash, computed from the prepared picture: copies of one photo share it, so the
+                // album and its groups count them once.
                 try store.recordScan(path: item.path, size: item.size, mtime: Int64(item.mtime), taken: taken,
-                                     contentKey: nil,
+                                     contentKey: item.contentKey,
                                      signature: FaceWorker.signature, detections: result.detections)
                 scanned += 1
                 recorded += 1
@@ -185,7 +188,9 @@ public final class FaceStep {
                 try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 do {
                     let picture = try ImageExtractor.prepare(URL(fileURLWithPath: file.path), maxPixel: 1024, minSide: minSide, to: folder, png: false)
-                    items.append(Item(path: file.path, size: file.size, mtime: file.mtime, taken: picture.taken, picture: picture.path))
+                    let contentKey = Phash256.ofFile(picture.path)?.data.base64EncodedString()
+                    items.append(Item(path: file.path, size: file.size, mtime: file.mtime, taken: picture.taken,
+                                      picture: picture.path, contentKey: contentKey))
                 } catch let error as ExtractError {
                     if case .tooSmall = error {
                         // Too small for the model to have embedded either: nothing to find, and not tried again.

@@ -31,11 +31,17 @@ import Testing
                                                        confidence: 0.9, sharpness: 10, embedding: unit())])
         }
         let faces = try FaceStore(directory: folder, role: .search)
-        let person = try faces.enrol(faces: try faces.allFaces().map(\.id), as: "Helena")
+        let faceIDs = try faces.allFaces().map(\.id)
+        // Before a name, both are single faces the window offers one by one.
+        #expect(Set(try faces.ungroupedFaces(limit: 10).map(\.id)) == Set(faceIDs))
+        let person = try faces.enrol(faces: faceIDs, as: "Helena")
+        #expect(try faces.ungroupedFaces(limit: 10).isEmpty)
 
         try FaceTags.sync(person: person, faces: faces, index: index)
         #expect(Set(try index.taggedIDs("Helena")) == Set([first, second]))
         #expect(try index.tags(ofFile: first).map(\.source) == ["face:\(person)"])
+        let album = try faces.album(of: person, includeSuggested: false)
+        #expect(album.allSatisfy { $0.source != .auto && $0.faceID != nil })
 
         try faces.rename(person: person, to: "Helena S")
         try FaceTags.sync(person: person, faces: faces, index: index)

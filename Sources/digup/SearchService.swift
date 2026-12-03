@@ -215,6 +215,7 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                             reply = ["faces": 0, "photos": 0, "scanned": 0, "failed": 0, "groups": 0,
                                      "people": 0, "named_faces": 0, "unnamed_faces": 0]
                         case "faces_groups": reply = ["total": 0, "groups": [Any]()]
+                        case "faces_ungrouped": reply = ["faces": [Any]()]
                         case "faces_people": reply = ["people": [Any]()]
                         default: throw CLIError("faces are not on yet")
                         }
@@ -225,16 +226,28 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                             faceTagsSynced = true
                         }
                         reply = try lock.withLock { try faceOp(op, request, store: faceStore!) }
+                        if op == "faces_status", let scanned = (reply["scanned"] as? NSNumber)?.intValue {
+                            let images = (try? store.files(under: roots))?.filter {
+                                $0.kind == .image && $0.state == "done"
+                            }.count ?? 0
+                            reply["total"] = images
+                            reply["pending"] = max(0, images - scanned)
+                        }
                         // A confirmed person is a `People/…` tag; the change is mirrored after the face store accepted it.
                         switch op {
-                        case "faces_name":
-                            if let person = (reply["person"] as? NSNumber)?.int64Value { syncPersonTag(person) }
-                        case "faces_rename", "faces_not_person":
+                        case "faces_name", "faces_confirm", "faces_not_person", "faces_dissolve":
+                            let person = (reply["person"] as? NSNumber)?.int64Value
+                                ?? (request["person"] as? NSNumber)?.int64Value
+                            if let person { syncPersonTag(person) }
+                        case "faces_rename":
                             if let person = (request["person"] as? NSNumber)?.int64Value { syncPersonTag(person) }
                         case "faces_merge":
                             if let from = (request["from"] as? NSNumber)?.int64Value { syncPersonTag(from) }
                             if let into = (request["into"] as? NSNumber)?.int64Value { syncPersonTag(into) }
-                        case "faces_undo":
+                        case "faces_split":
+                            if let old = (request["person"] as? NSNumber)?.int64Value { syncPersonTag(old) }
+                            if let new = (reply["person"] as? NSNumber)?.int64Value { syncPersonTag(new) }
+                        case "faces_ignore", "faces_ignore_group", "faces_restore", "faces_undo":
                             syncAllPersonTags()
                         default: break
                         }
