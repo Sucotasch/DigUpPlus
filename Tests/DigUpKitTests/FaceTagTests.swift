@@ -19,6 +19,29 @@ import Testing
         return value
     }
 
+    @Test func aPersonsAliasesAreTagSynonyms() throws {
+        let index = try IndexStore(directory: folder)
+        let photo = try index.insert(Candidate(path: "/face/alias.jpg", kind: .image, size: 10, mtime: 1, inode: 3, device: 1))
+        let scan = try FaceStore(directory: folder, role: .index)
+        try scan.recordScan(path: "/face/alias.jpg", size: 10, mtime: 1, signature: "test",
+                            detections: [Detection(box: FaceBox(x: 0, y: 0, w: 100, h: 100),
+                                                   confidence: 0.9, sharpness: 10, embedding: unit())])
+        let faces = try FaceStore(directory: folder, role: .search)
+        let person = try faces.enrol(faces: try faces.allFaces().map(\.id), as: "Mary Ann")
+        try faces.setAliases(person: person, ["Mary", "M. Ann"])
+        try FaceTags.sync(person: person, faces: faces, index: index)
+        #expect(Set(try index.taggedIDs("Mary")) == [photo])
+        #expect(Set(try index.taggedIDs("M. Ann")) == [photo])
+        // An alias that is a real tag of its own is not redirected: the exact key wins.
+        try index.addTags(["Mary"], toFile: photo)
+        #expect(try index.tags(ofFile: photo).map(\.name).contains("Mary"))
+        // Removing the alias removes the synonym; the person's tag and its rename history stay.
+        try faces.setAliases(person: person, ["Mary Ann"])
+        try FaceTags.sync(person: person, faces: faces, index: index)
+        #expect(try index.taggedIDs("M. Ann").isEmpty)
+        #expect(Set(try index.taggedIDs("Mary Ann")) == [photo])
+    }
+
     @Test func aNamedPersonBecomesATagAndFollowsRenameAndDelete() throws {
         let index = try IndexStore(directory: folder)
         let first = try index.insert(Candidate(path: "/face/a.jpg", kind: .image, size: 10, mtime: 1, inode: 1, device: 1))

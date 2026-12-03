@@ -23,7 +23,7 @@ import Testing
         let store = try IndexStore(directory: folder)
         var version: Int64 = 0
         try store.db.query("PRAGMA user_version") { version = $0.int(0) }
-        #expect(version == 16)
+        #expect(version == 17)
 
         let first = try file(store, "a.jpg", inode: 1)
         let second = try file(store, "b.jpg", inode: 2)

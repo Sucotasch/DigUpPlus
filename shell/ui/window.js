@@ -5397,9 +5397,19 @@ async function tagManager() {
       const star = element("button", "tag-star" + (favorite ? " on" : ""), favorite ? "\u2605" : "\u2606");
       star.title = favorite ? "Remove from favorites" : "Add to favorites";
       star.onclick = () => { toggleFavoriteTag(tag.name); fill(); };
-      const sourceText = Object.entries(tag.sources || {}).map(([source, count]) =>
-        source.startsWith("face:") ? `${count} from people`
-          : source === "embedded" ? `${count} from files` : `${count} yours`).join(" · ");
+      // A face source is one person: two people called Sam share the tag, and the line says so by counting sources,
+      // not files (D2: the tag is a label, the People window tells the persons apart).
+      const faceSources = Object.entries(tag.sources || {}).filter(([source]) => source.startsWith("face:"));
+      const faceFiles = faceSources.reduce((sum, [, count]) => sum + count, 0);
+      const sourceParts = [];
+      if (faceSources.length) {
+        sourceParts.push(`${faceSources.length} ${faceSources.length === 1 ? "person" : "people"}, ${faceFiles} photos`);
+      }
+      for (const [source, count] of Object.entries(tag.sources || {})) {
+        if (source === "embedded") sourceParts.push(`${count} from files`);
+        else if (!source.startsWith("face:")) sourceParts.push(`${count} yours`);
+      }
+      const sourceText = sourceParts.join(" · ");
       const name = element("span", "tag-manager-name", tag.name);
       const text = element("div", "tag-manager-text", name,
         element("div", "tag-manager-sources", sourceText));

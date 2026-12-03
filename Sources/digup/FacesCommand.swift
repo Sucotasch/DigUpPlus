@@ -90,6 +90,13 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
     case "faces_rename":
         try store.rename(person: try int("person"), to: try name())
         return ["ok": true]
+    case "faces_aliases":
+        // Other names for the person, comma-separated in the window: they are also tag synonyms.
+        let person = try int("person")
+        let aliases = (request["aliases"] as? [String] ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        try store.setAliases(person: person, aliases)
+        return ["ok": true, "person": person]
     case "faces_merge":
         try store.merge(person: try int("from"), into: try int("into"))
         return ["ok": true]

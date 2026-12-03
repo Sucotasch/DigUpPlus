@@ -39,9 +39,12 @@ contains `|` becomes a hierarchy; `|` is not a safe literal in a path vocabulary
 reader already passes every tag through `tagName`, so only stored rows and aliases need the migration.
 
 **D2 — Same-name people share one tag.** The tag is a label, not an identity; `tag:Sam` returning both
-people's photos is honest. The People window counts two persons; the manager shows `2 from people`. A
-qualifier is only needed if a user asks; it must not be invented. **Checked:** `setFaceTags` is keyed by
-tag, so two persons with the same tag already share it; no data change.
+people's photos is honest. The People window counts two persons; the manager says `2 people, N photos`. A
+qualifier is only needed if a user asks; it must not be invented. A person's **aliases** are tag synonyms
+for their own tag (`tag:Mary` reaches `People/Mary Ann`) through `tag_aliases` rows with source `face:<id>`,
+so removing an alias can't delete a hand rename; an exact tag of the alias's name wins. **Checked:**
+`setFaceTags` is keyed by tag, so two persons with the same tag already share it; a synonym row is
+replaced by the next sync, never accumulated.
 
 **D3 — Tag undo is its own log.** Faces have `faces.sqlite` `op_log`; tags are in `index.sqlite` and must
 not depend on the face database. A `tag_log` (schema 15) records rename/delete/merge/batch edits; the
@@ -86,9 +89,9 @@ existing 60/80/120 caps become pages, not silent limits.
 waits in `reviewList`; the People window shows it with the old crop and Confirm/Forget. **Consequence:** the
 face store keeps the label anchor and embedding copy, as the fork designed; no file is read again.
 
-**D11 — One-way schemas.** Index 16 (faces bit), faces 2 (`tag_name`), tag log/prompt mutes 15. Each is a
-backup point; the Windows shell and helper must ship together. **Consequence:** 0.1.26/0.1.27 cannot open
-the index after the migration; the release notes say so.
+**D11 — One-way schemas.** Index 17 (faces bit, alias source), faces 2 (`tag_name`), tag log/prompt mutes
+15. Each is a backup point; the Windows shell and helper must ship together. **Consequence:**
+0.1.26/0.1.27 cannot open the index after the migration; the release notes say so.
 
 ## 4. First slice: one hierarchy
 
@@ -126,7 +129,10 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
   `lr:hierarchicalSubject` `.xmp` sidecars (the media's mtime is unchanged and the test asserts it), the
   reader takes them back so an export survives a rescan, and `--in-file` is refused until that decision.
   A folder's `Faces` checkbox (`facesPictures`, schema 16) keeps its pictures indexed but out of the face
-  scan; a changed bit rewrites only `files.faces_pictures`. The 6,044-file copy went 15 → 16 with the same
+  scan; a changed bit rewrites only `files.faces_pictures`. The 6,044-file copy went 15 → 17 with the same
   files and 164,681 vectors.
-- **Next**: A identity (aliases/synonyms, same-name rendering), C Suggested/orphan review, video key
-  frames, then G13–G15 and the live manager Undo/Untag run.
+- **A identity** (this pass): a person's aliases are tag synonyms (`tag:Mary` → `People/Mary Ann`), the
+  People card edits them, the manager says `2 people, N photos` rather than counting files as people. An
+  exact tag of the same name still wins, and a synonym row is owned by its person (`tag_aliases.source`,
+  schema 17), so a hand rename survives an alias being removed.
+- **Next**: C Suggested/orphan review, video key frames, then G13–G15 and the live manager Undo/Untag run.

@@ -22,6 +22,8 @@ public enum FaceTags {
             try index.clearFaceTags(person: id)
             return
         }
+        // A person's other names are tag synonyms: `tag:Mary` finds `People/Mary Ann`. An exact tag of that name wins.
+        try index.setFaceSynonyms(person: id, aliases: person.aliases, tag: tag)
         var files: [Int64] = []
         // Confirmed labels only: a suggestion is the model's, and a tag is the user's. A copy of the photo carries
         // the tag too, so the tag's files and the album's entry cover the same pictures.

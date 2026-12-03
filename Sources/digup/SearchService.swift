@@ -239,7 +239,7 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                             let person = (reply["person"] as? NSNumber)?.int64Value
                                 ?? (request["person"] as? NSNumber)?.int64Value
                             if let person { syncPersonTag(person) }
-                        case "faces_rename", "faces_tag":
+                        case "faces_rename", "faces_tag", "faces_aliases":
                             if let person = (request["person"] as? NSNumber)?.int64Value { syncPersonTag(person) }
                         case "faces_merge":
                             if let from = (request["from"] as? NSNumber)?.int64Value { syncPersonTag(from) }

@@ -79,6 +79,26 @@ import Testing
         #expect(try store.taggedFiles() == ["/tagquery/beach.jpg"])
     }
 
+    @Test func tagSynonymsResolveAShortNameAndSurviveTheSnapshots() throws {
+        let store = try IndexStore(directory: folder)
+        let photo = try file(store, "synonym.jpg")
+        try store.addTags(["People/Mary Ann"], toFile: photo)
+        try store.setFaceSynonyms(person: 7, aliases: ["Mary"], tag: "People/Mary Ann")
+        #expect(Set(try store.taggedIDs("Mary")) == [photo])
+        let snapshot = try store.snapshotTags()
+        try store.setFaceSynonyms(person: 7, aliases: [], tag: "People/Mary Ann")
+        #expect(try store.taggedIDs("Mary").isEmpty)
+        try store.restoreTags(snapshot)
+        #expect(Set(try store.taggedIDs("Mary")) == [photo])
+        // A person's rows go with the person; a hand rename's alias is left alone.
+        try store.db.run("INSERT INTO tag_aliases(old_key, new_key, source) VALUES('old', 'sea', '')", [])
+        try store.clearFaceTags(person: 7)
+        #expect(try store.taggedIDs("Mary").isEmpty)
+        var aliases: [String] = []
+        try store.db.query("SELECT old_key FROM tag_aliases ORDER BY old_key") { aliases.append($0.text(0) ?? "") }
+        #expect(aliases == ["old"])
+    }
+
     @Test func promptSuggestionsStayDismissedUntilTheTagIsAdded() throws {
         let store = try IndexStore(directory: folder)
         let photo = try file(store, "prompt.jpg")

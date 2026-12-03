@@ -35,7 +35,7 @@ public struct FileRecord: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 16
+    static let schemaVersion: Int64 = 17
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -158,6 +158,7 @@ public final class IndexStore {
             if (1...13).contains(version) { try migrateTagHierarchy() }
             if (1...14).contains(version) { try migrateTagLog() }
             if (1...15).contains(version) { try migrateFacesPictures() }
+            if (1...16).contains(version) { try migrateTagAliasSource() }
         }
         try checkPhashRecipe()
     }
@@ -219,7 +220,8 @@ public final class IndexStore {
             -- an alias maps an imported key to its renamed tag, a mute hides it (file 0 = every file).
             CREATE TABLE tag_aliases(
                 old_key TEXT PRIMARY KEY,
-                new_key TEXT NOT NULL
+                new_key TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT ''    -- '' a rename by the person, 'face:<id>' a person's alias
             );
             CREATE TABLE tag_mutes(
                 key TEXT NOT NULL,
@@ -437,7 +439,8 @@ public final class IndexStore {
         try db.execute("""
             CREATE TABLE IF NOT EXISTS tag_aliases(
                 old_key TEXT PRIMARY KEY,
-                new_key TEXT NOT NULL
+                new_key TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS tag_mutes(
                 key TEXT NOT NULL,
@@ -521,6 +524,17 @@ public final class IndexStore {
             try db.execute("ALTER TABLE files ADD COLUMN faces_pictures INTEGER NOT NULL DEFAULT 1")
         }
         try db.execute("PRAGMA user_version = 16")
+    }
+
+    /// Schema 16 → 17: a person's aliases are tag synonyms (`tag:Mary` reaches `People/Mary Ann`). The row says where
+    /// it came from, so removing an alias can't delete a rename the person made by hand.
+    private func migrateTagAliasSource() throws {
+        var has = false
+        try db.query("PRAGMA table_info(tag_aliases)") { has = has || $0.text(1) == "source" }
+        if !has {
+            try db.execute("ALTER TABLE tag_aliases ADD COLUMN source TEXT NOT NULL DEFAULT ''")
+        }
+        try db.execute("PRAGMA user_version = 17")
     }
 
     /// The fingerprint recipe changed: every stored hash was made the old way, and two recipes together would group
@@ -831,6 +845,24 @@ public final class IndexStore {
         }
     }
 
+    /// A person's aliases as tag synonyms: `tag:Mary` reaches `People/Mary Ann` through the alias table, the same way a
+    /// renamed tag's old name does. Only this person's rows are replaced, so a hand rename is left alone; a real tag
+    /// with an alias's name still wins, because `resolvedTagKey` checks the exact key first.
+    public func setFaceSynonyms(person: Int64, aliases: [String], tag: String) throws {
+        let source = "face:\(person)"
+        try db.transaction {
+            try db.run("DELETE FROM tag_aliases WHERE source = ?", [.text(source)])
+            guard let key = Self.tagName(tag)?.key else { return }
+            for alias in aliases {
+                guard let aliasKey = Self.tagName(alias)?.key, aliasKey != key else { continue }
+                try db.run("""
+                    INSERT INTO tag_aliases(old_key, new_key, source) VALUES(?, ?, ?)
+                    ON CONFLICT(old_key) DO UPDATE SET new_key = excluded.new_key, source = excluded.source
+                    """, [.text(aliasKey), .text(key), .text(source)])
+            }
+        }
+    }
+
     /// Forgets every face-derived tag: "Delete face data" must not leave the people's names behind as tags.
     @discardableResult
     public func clearFaceTags() throws -> Int {
@@ -838,15 +870,17 @@ public final class IndexStore {
         try db.transaction {
             try db.query("SELECT COUNT(*) FROM file_tags WHERE source LIKE 'face:%'") { removed = Int($0.int(0)) }
             try db.run("DELETE FROM file_tags WHERE source LIKE 'face:%'")
+            try db.run("DELETE FROM tag_aliases WHERE source LIKE 'face:%'")
             try db.run("DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag FROM file_tags)")
         }
         return removed
     }
 
-    /// Forgets a person's face-derived tags (the person was deleted or dissolved).
+    /// Forgets a person's face-derived tags (the person was deleted or dissolved) and their tag synonyms.
     public func clearFaceTags(person: Int64) throws {
         try db.transaction {
             try db.run("DELETE FROM file_tags WHERE source = ?", [.text("face:\(person)")])
+            try db.run("DELETE FROM tag_aliases WHERE source = ?", [.text("face:\(person)")])
             try db.run("DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag FROM file_tags)")
         }
     }
@@ -904,8 +938,8 @@ public final class IndexStore {
         try db.query("SELECT file, tag, source FROM file_tags") {
             fileTags.append(["file": $0.int(0), "tag": $0.int(1), "source": $0.text(2) ?? "user"])
         }
-        try db.query("SELECT old_key, new_key FROM tag_aliases") {
-            aliases.append(["old": $0.text(0) ?? "", "new": $0.text(1) ?? ""])
+        try db.query("SELECT old_key, new_key, source FROM tag_aliases") {
+            aliases.append(["old": $0.text(0) ?? "", "new": $0.text(1) ?? "", "source": $0.text(2) ?? ""])
         }
         try db.query("SELECT key, file FROM tag_mutes") {
             mutes.append(["key": $0.text(0) ?? "", "file": $0.int(1)])
@@ -962,8 +996,9 @@ public final class IndexStore {
                             .text(row["source"] as? String ?? "user")])
             }
             for alias in aliases {
-                try db.run("INSERT OR IGNORE INTO tag_aliases(old_key, new_key) VALUES(?, ?)",
-                           [.text(alias["old"] as? String ?? ""), .text(alias["new"] as? String ?? "")])
+                try db.run("INSERT OR IGNORE INTO tag_aliases(old_key, new_key, source) VALUES(?, ?, ?)",
+                           [.text(alias["old"] as? String ?? ""), .text(alias["new"] as? String ?? ""),
+                            .text(alias["source"] as? String ?? "")])
             }
             for mute in mutes {
                 try db.run("INSERT OR IGNORE INTO tag_mutes(key, file) VALUES(?, ?)",

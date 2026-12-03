@@ -247,8 +247,31 @@ function personCard(person) {
       } catch (error) { say(String(error), true); }
     };
   }
+  const aliasLine = el("div", { class: "sub" },
+                       person.aliases.length ? `Also: ${person.aliases.join(", ")}` : "");
+  const editAliases = el("button", { class: "plain" }, "Aliases");
+  editAliases.title = "Other names for this person; each one also finds their tag";
+  editAliases.onclick = () => {
+    const input = el("input", { type: "text", value: person.aliases.join(", "), maxLength: 400 });
+    input.placeholder = "Mary, M.";
+    aliasLine.replaceChildren(input);
+    input.focus();
+    const save = async () => {
+      const aliases = input.value.split(",").map((text) => text.trim()).filter(Boolean);
+      try {
+        await ask({ op: "faces_aliases", person: person.id, aliases });
+        person.aliases = aliases;
+      } catch (error) { say(String(error), true); }
+      aliasLine.textContent = person.aliases.length ? `Also: ${person.aliases.join(", ")}` : "";
+    };
+    input.onkeydown = (event) => {
+      if (event.key === "Enter") save();
+      if (event.key === "Escape") input.blur();
+    };
+    input.onblur = save;
+  };
   const row = el("div", { class: "person" }, picture,
-    el("div", { class: "text" }, name, el("div", { class: "sub" }, counts), tagLine));
+    el("div", { class: "text" }, name, el("div", { class: "sub" }, counts), tagLine, aliasLine));
   const photos = el("button", { class: "plain" }, "Photos");
   photos.onclick = () => showAlbum(person);
   const rename = el("button", { class: "plain" }, "Rename");
@@ -268,7 +291,7 @@ function personCard(person) {
     input.onkeydown = (event) => { if (event.key === "Enter") save(); if (event.key === "Escape") name.textContent = person.name; };
     input.onblur = save;
   };
-  row.append(photos, rename);
+  row.append(photos, rename, editAliases);
   if (people.length > 1) {
     const merge = el("select", { title: "The same person as…" }, el("option", { value: "" }, "Same as…"),
       ...people.filter((other) => other.id !== person.id).map((other) => el("option", { value: String(other.id) }, other.name)));
