@@ -1141,7 +1141,8 @@ svg { display: block; }
 .chip.tag-chip { border-style: dashed; }
 /* `#` in the search field: the tags that match what was typed, under the field. */
 .tag-suggest {
-  position: absolute; top: 100%; left: 14px; z-index: 40; width: min(460px, calc(100% - 28px)); max-height: 280px;
+  position: absolute; top: 100%; left: 14px; z-index: 40; width: max-content;
+  max-width: min(460px, calc(100% - 28px)); max-height: 280px;
   overflow-y: auto; padding: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 10px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
 }
