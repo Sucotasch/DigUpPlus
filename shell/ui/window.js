@@ -4432,6 +4432,12 @@ function tagsBlock(hit) {
   input.setAttribute("list", "tag-suggestions");
   input.setAttribute("aria-label", "Add a tag");
   const add = element("button", "tag-add", "Add");
+  const addTargets = () => {
+    const count = selectedHits().length;
+    return count > 1 ? `${count.toLocaleString()} chosen files` : "this file";
+  };
+  add.title = `Add the tag to ${addTargets()}`;
+  add.setAttribute("aria-label", add.title);
   const apply = async () => {
     const name = input.value.trim();
     if (!name) return;
@@ -4467,9 +4473,10 @@ function tagsBlock(hit) {
       // Removing any tag does what it says: a user tag goes, an imported one is muted, and a person's tag is the
       // face correction "not this person". Nothing is blocked and no one has to find another window.
       const remove = element("button", "tag-remove", "Remove");
-      remove.title = fromPerson ? "This photo is not this person"
+      const removeCount = selectedHits().length;
+      remove.title = (fromPerson ? "This photo is not this person"
         : tag.source === "embedded" ? "Remove it from DigUp Plus; the file's metadata is unchanged"
-        : "Remove this tag from the file";
+        : "Remove this tag from the file") + (removeCount > 1 ? ` (${removeCount.toLocaleString()} chosen files)` : "");
       remove.onclick = () => removeTagFrom(hit.path, tag.name);
       wrap.append(remove);
       list.append(wrap);
@@ -4488,8 +4495,8 @@ function tagsBlock(hit) {
         chip.title = "Show files with this tag";
         chip.onclick = () => setTag(name);
         const plus = element("button", "tag-add-one", "+");
-        plus.title = "Add this tag to the file";
-        plus.setAttribute("aria-label", `Add ${name} to this file`);
+        plus.title = `Add ${name} to ${addTargets()}`;
+        plus.setAttribute("aria-label", plus.title);
         plus.onclick = (event) => { event.stopPropagation(); addTagTo(hit.path, name); };
         line.append(chip, plus);
       }
@@ -4506,8 +4513,8 @@ function tagsBlock(hit) {
         chip.title = "Show files with this tag";
         chip.onclick = () => setTag(name);
         const add = element("button", "tag-add-one", "+");
-        add.title = "Add this tag to the file";
-        add.setAttribute("aria-label", `Add ${name} to this file`);
+        add.title = `Add ${name} to ${addTargets()}`;
+        add.setAttribute("aria-label", add.title);
         add.onclick = (event) => { event.stopPropagation(); addTagTo(hit.path, name); };
         const dismiss = element("button", "tag-remove", "\u00d7");
         dismiss.title = "Not this suggestion";
@@ -4570,15 +4577,25 @@ function fillTagDatalist() {
   for (const tag of state.tagCounts || []) add(tag.name, String(tag.count));
 }
 
+/// Tag actions in the side pane follow the selection, as Delete does: the ticked files when there are any, otherwise
+/// the file the pane shows. A "+" beside Recent used to add to the cursor alone while 98 files were ticked.
+function tagTargets(path) {
+  const chosen = selectedHits();
+  return chosen.length ? chosen.map((hit) => hit.path) : [path];
+}
+
 async function addTagTo(path, name) {
+  const paths = tagTargets(path);
   try {
-    await invoke("file_operation", { request: { kind: "tags", items: [{ path, add: [name] }] } });
+    await invoke("file_operation", { request: { kind: "tags",
+      items: paths.map((target) => ({ path: target, add: [name] })) } });
     rememberTag(name);
     state.tagCounts = null;
     loadTagCounts(true);
+    const many = paths.length > 1 ? ` to ${paths.length.toLocaleString()} files` : "";
     if (/^people\//i.test(name.trim())) {
-      setNote("Tag added. This is a tag only: the person's Photos come from faces, so it adds no face.");
-    }
+      setNote(`Tag added${many}. This is a tag only: the person's Photos come from faces, so it adds no face.`);
+    } else if (many) setNote(`Tag added${many}`);
     if (state.tags.some((tag) => sameTagName(tag, name))) run(true);
     else renderSide();
   } catch (error) {
@@ -4587,10 +4604,13 @@ async function addTagTo(path, name) {
 }
 
 async function removeTagFrom(path, name) {
+  const paths = tagTargets(path);
   try {
-    await invoke("file_operation", { request: { kind: "tags", items: [{ path, remove: [name] }] } });
+    await invoke("file_operation", { request: { kind: "tags",
+      items: paths.map((target) => ({ path: target, remove: [name] })) } });
     state.tagCounts = null;
     loadTagCounts(true);
+    if (paths.length > 1) setNote(`Tag removed from ${paths.length.toLocaleString()} files`);
     if (state.tags.some((tag) => sameTagName(tag, name))) run(true);
     else renderSide();
   } catch (error) {
