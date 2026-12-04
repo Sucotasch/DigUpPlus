@@ -109,6 +109,9 @@ public final class FaceStore {
                 PRAGMA user_version = \(Self.schemaVersion);
                 """)
             try db.run("INSERT INTO meta(key, value) VALUES ('schema', ?)", [.text("\(Self.schemaVersion)")])
+            // A file made now starts with today's grouping recipe: the first index open must not take a threshold the
+            // person just chose for "groups made by another recipe".
+            try setMeta("cluster_recipe", FaceClustering.recipe)
         }
     }
 

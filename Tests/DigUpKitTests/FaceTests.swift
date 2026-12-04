@@ -341,6 +341,14 @@ import Testing
         #expect(try search.label(forFace: faces[2]) == nil)
     }
 
+    @Test func aThresholdChosenBeforeTheFirstScanSurvivesTheIndexOpening() throws {
+        let search = try search()
+        try search.setClustering(0.65)
+        // The index service opens the same file next and would drop "another recipe's" thresholds without the marker.
+        let index = try self.index()
+        #expect(abs(try index.thresholds().clustering - 0.65) < 1e-9)
+    }
+
     @Test func theGroupingStrictnessIsStoredAndKeepsTheOtherThresholds() throws {
         let search = try search()
         let before = try search.thresholds()
