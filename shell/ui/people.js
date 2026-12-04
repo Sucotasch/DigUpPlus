@@ -481,18 +481,20 @@ async function renderGroups() {
   for (const group of reply.groups) box.append(groupCard(group));
   // A family with one photo of someone never reaches the three-face group: those faces are offered one by one.
   const singles = await ask({ op: "faces_ungrouped", limit: 24 });
-  if (singles.faces.length > 0) box.append(singlesCard(singles.faces));
+  if (singles.faces.length > 0) box.append(singlesCard(singles.faces, singles.total ?? singles.faces.length));
   $("groups-count").textContent = reply.total > 0 ? String(reply.total) : "";
   if (reply.total > reply.groups.length) {
     let shown = reply.groups.length;
-    const more = el("button", { class: "plain" }, "Show more groups");
+    const more = el("button", { class: "plain show-more-groups" }, "Show more groups");
     more.onclick = async () => {
       try {
         const next = await ask({ op: "faces_groups", limit: 60, sample: 6, offset: shown });
-        for (const group of next.groups) box.append(groupCard(group));
+        // The new cards go before the button, which spans the row: appending after it left it in the first cell,
+        // with the new groups to its right and the button still in sight (review of 2026-12-04).
+        for (const group of next.groups) box.insertBefore(groupCard(group), more);
         shown += next.groups.length;
         $("groups-count").textContent = String(next.total);
-        if (shown >= next.total) more.remove();
+        if (shown >= next.total || next.groups.length === 0) more.remove();
       } catch (error) { say(String(error), true); }
     };
     box.append(more);
@@ -501,14 +503,31 @@ async function renderGroups() {
 
 /// The faces no group holds, offered one by one. A click puts the cursor on one (the name field acts on it); ticking
 /// them is how a batch of them is named, left out or allowed back into a group.
-function singlesCard(faces) {
+function singlesCard(faces, total = faces.length) {
   const grid = el("div", { class: "faces big singles" });
   const card = el("div", { class: "card" },
     el("div", { class: "head" }, el("span", { class: "title" }, "Single faces"),
-      el("span", { class: "sub" }, "No group holds them")),
+      el("span", { class: "sub" }, `${plural(total, "face", "faces")} no group holds`)),
     grid);
   for (const crop of faces) grid.append(faceTile(crop, null));
   singleIDs = new Set(faces.map((crop) => crop.id));
+  let loaded = faces.length;
+  if (loaded < total) {
+    const more = el("button", { class: "link show-more-singles" }, "Show more single faces");
+    more.onclick = async () => {
+      try {
+        const next = await ask({ op: "faces_ungrouped", limit: 24, offset: loaded });
+        for (const crop of next.faces) {
+          grid.append(faceTile(crop, null));
+          singleIDs.add(crop.id);
+        }
+        loaded += next.faces.length;
+        total = next.total ?? total;
+        if (loaded >= total || next.faces.length === 0) more.remove();
+      } catch (error) { say(String(error), true); }
+    };
+    card.append(more);
+  }
   const input = el("input", { type: "text", placeholder: "Name this face", maxLength: 200 });
   const name = el("button", { class: "primary", disabled: true }, "Name");
   singleInput = input;

@@ -341,6 +341,20 @@ import Testing
         #expect(try search.label(forFace: faces[2]) == nil)
     }
 
+    @Test func singleFacesPageAndCount() throws {
+        let index = try index()
+        for i in 0..<10 {
+            try index.recordScan(path: "/single/\(i).jpg", size: 10, mtime: Int64(i), signature: sig,
+                                 detections: [detection(vector(i + 1))])
+        }
+        #expect(try index.ungroupedCount() == 10)
+        let first = try index.ungroupedFaces(limit: 4)
+        let second = try index.ungroupedFaces(limit: 4, offset: 4)
+        #expect(first.count == 4 && second.count == 4)
+        #expect(Set(first.map(\.id)).isDisjoint(with: Set(second.map(\.id))))
+        #expect(try index.ungroupedFaces(limit: 4, offset: 8).count == 2)
+    }
+
     @Test func bansAreClearedForTheChosenFaceAndMarkOnly() throws {
         let index = try index()
         let first = try photos(index, of: 1, count: 5)

@@ -59,16 +59,29 @@ extension FaceStore {
     }
 
     /// Single faces nobody named and no group holds: a family with one photo of someone can still name them.
-    public func ungroupedFaces(limit: Int) throws -> [FaceCrop] {
+    /// `offset` pages them; there can be thousands on a big library.
+    public func ungroupedFaces(limit: Int, offset: Int = 0) throws -> [FaceCrop] {
         var out: [FaceCrop] = []
         try db.query("""
             SELECT f.id, f.path, f.x, f.y, f.w, f.h, f.confidence FROM face f
             LEFT JOIN grp_face g ON g.face_id = f.id
             LEFT JOIN label l ON l.face_id = f.id
             WHERE g.face_id IS NULL AND (l.id IS NULL OR (l.source = 'auto' AND l.person_id IS NULL))
-            ORDER BY MIN(f.w, f.h) * f.confidence DESC, f.id LIMIT ?
-            """, [.int(Int64(limit))]) { out.append(Self.crop($0)) }
+            ORDER BY MIN(f.w, f.h) * f.confidence DESC, f.id LIMIT ? OFFSET ?
+            """, [.int(Int64(limit)), .int(Int64(max(0, offset)))]) { out.append(Self.crop($0)) }
         return out
+    }
+
+    /// How many single faces there are, for the card's "N shown of M".
+    public func ungroupedCount() throws -> Int {
+        var count = 0
+        try db.query("""
+            SELECT COUNT(*) FROM face f
+            LEFT JOIN grp_face g ON g.face_id = f.id
+            LEFT JOIN label l ON l.face_id = f.id
+            WHERE g.face_id IS NULL AND (l.id IS NULL OR (l.source = 'auto' AND l.person_id IS NULL))
+            """) { count = Int($0.int(0)) }
+        return count
     }
 
     /// Groups still waiting for a name, the biggest first, each with its unnamed faces, the clearest first. A face

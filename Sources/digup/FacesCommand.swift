@@ -84,7 +84,10 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
         try store.assign(faces: (request["faces"] as? [NSNumber] ?? []).map(\.int64Value), to: try int("person"))
         return ["ok": true]
     case "faces_ungrouped":
-        return ["faces": try store.ungroupedFaces(limit: request["limit"] as? Int ?? 40).map(cropJSON)]
+        let limit = request["limit"] as? Int ?? 40
+        let offset = max(0, request["offset"] as? Int ?? 0)
+        return ["faces": try store.ungroupedFaces(limit: limit, offset: offset).map(cropJSON),
+                "total": try store.ungroupedCount()]
     case "faces_suggestions":
         let limit = max(1, request["limit"] as? Int ?? 120)
         let groups = try store.suggestions(limit: limit)

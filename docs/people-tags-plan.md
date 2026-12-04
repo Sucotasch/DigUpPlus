@@ -194,6 +194,13 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
   - **A new person from a selection**: `This is…` in the bar ends with **New person…**, which asks for a name and
     makes the ticked faces that person (`faces_name` with faces, one operation). The rest of their group stays to
     name; the card's count drops and the page stays where it was.
+  - **Show more groups** is a full-row button after the cards, and the next page is inserted before it; it goes away
+    once the last group is shown (182 → 183 cards counted the Singles card; the button was gone).
+  - **Single faces say how many there are** and page 24 at a time (`faces_ungrouped` gained `offset` and a total):
+    the real copy showed "5,439 faces no group holds", 24 first, 48 after one Show more. That is where the faces
+    outside the 182 groups are — most detections never reach 3 faces / 2 photos, and named people and ignored faces
+    are not in groups at all.
+  - **Suggested card names are bold** (`.card > .name`), like the review card's heading.
   - **Batch actions update one card, not the page**: the acted tiles leave, the card's count comes from the face
     store (`faces_group` totals), and the card disappears when fewer than 3 faces / 2 photos remain.
   - **A group's × is remembered** (D12): `group_skip` (faces schema 3) keeps the face out of that group on
