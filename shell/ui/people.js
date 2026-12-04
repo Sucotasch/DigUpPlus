@@ -192,6 +192,7 @@ let faceAnchor = null;            // where a Shift+click starts
 let faceCursor = null;            // the face under the last click
 let bansToken = 0;
 let bansFor = null;             // the face selection the ban list was fetched for
+let activeCard = null;          // the card Select All acts on: the group card, a Suggested card, or the album grid
 let singleInput = null, singleName = null, singleIDs = new Set();
 let singlesCardElement = null;
 let newPersonFor = null;        // the selection the inline "New person" form is open for
@@ -231,6 +232,8 @@ function faceTile(crop, group) {
 function visibleFaceIDs() { return [...faceTiles.keys()]; }
 
 function pickFace(crop, event) {
+  const tile = faceTiles.get(crop.id);
+  if (tile?.element) activeCard = tile.element.closest(".card");
   const list = visibleFaceIDs();
   if (event.shiftKey && faceAnchor != null && list.includes(faceAnchor)) {
     if (!event.ctrlKey && !event.metaKey) faceSelected.clear();
@@ -246,15 +249,11 @@ function pickFace(crop, event) {
 }
 
 function toggleFace(id) {
+  const tile = faceTiles.get(id);
+  if (tile?.element) activeCard = tile.element.closest(".card");
   if (faceSelected.has(id)) faceSelected.delete(id);
   else { faceSelected.add(id); faceAnchor = id; }
   faceCursor = id;
-  paintFaceSelection();
-}
-
-function selectAllFaces() {
-  faceSelected = new Set(visibleFaceIDs());
-  faceAnchor = faceCursor;
   paintFaceSelection();
 }
 
@@ -263,6 +262,7 @@ function resetFaceSelection() {
   faceSelected.clear();
   faceAnchor = null;
   faceCursor = null;
+  activeCard = null;
   singleInput = singleName = null;
   singleIDs = new Set();
   singlesCardElement = null;
@@ -629,6 +629,7 @@ function groupCard(group) {
   }
   const all = el("button", { class: "link" }, "Show all");
   all.onclick = async () => {
+    activeCard = card;
     all.remove();
     faces.classList.add("big");
     // The six samples are already drawn: the rest is appended, so the thumbnails that are on screen are not loaded
@@ -907,6 +908,8 @@ function photoCheckbox(entry) {
 function visiblePhotoPaths() { return [...photoTiles.keys()]; }
 
 function pickPhoto(path, event) {
+  const tile = photoTiles.get(path)?.[0];
+  if (tile) activeCard = tile.figure.closest(".card") ?? tile.figure.closest(".photos");
   const list = visiblePhotoPaths();
   if (event.shiftKey && photoAnchor != null && list.includes(photoAnchor)) {
     if (!event.ctrlKey && !event.metaKey) photoSelected.clear();
@@ -922,15 +925,11 @@ function pickPhoto(path, event) {
 }
 
 function togglePhoto(path) {
+  const tile = photoTiles.get(path)?.[0];
+  if (tile) activeCard = tile.figure.closest(".card") ?? tile.figure.closest(".photos");
   if (photoSelected.has(path)) photoSelected.delete(path);
   else { photoSelected.add(path); photoAnchor = path; }
   photoCursor = path;
-  paintPhotoSelection();
-}
-
-function selectAllPhotos() {
-  photoSelected = new Set(visiblePhotoPaths());
-  photoAnchor = photoCursor;
   paintPhotoSelection();
 }
 
@@ -938,6 +937,7 @@ function resetPhotoSelection() {
   photoTiles.clear();
   photoSelected.clear();
   photoAnchor = photoCursor = null;
+  activeCard = null;
   paintPhotoSelection();
 }
 
@@ -1036,11 +1036,12 @@ function activeColumns() {
 function setCursor(key) {
   if (tab === "groups") faceCursor = key;
   else photoCursor = key;
-  if (tab === "groups") paintFaceSelection();
-  else paintPhotoSelection();
   const element = tab === "groups"
     ? faceTiles.get(key)?.element
     : photoTiles.get(key)?.[0]?.figure;
+  if (element) activeCard = element.closest(".card") ?? element.closest(".photos");
+  if (tab === "groups") paintFaceSelection();
+  else paintPhotoSelection();
   element?.focus({ preventScroll: true });
   element?.scrollIntoView({ block: "nearest" });
 }
@@ -1080,9 +1081,41 @@ function toggleCurrent() {
   else if (tab === "suggested" || tab === "album") togglePhoto(key);
 }
 
+/// The card Select All acts on: the one the keyboard is in (a group card after Show all, a person's Suggested card,
+/// or the album's grid). A 55-face group can be taken whole, three unsuitable faces unticked, and the rest named in
+/// one This is… — without clicking 52 faces. Without a card under the keyboard, the first card of the tab.
+function scopeContainer() {
+  if (activeCard && document.body.contains(activeCard)) return activeCard;
+  if (tab === "groups") return $("groups").querySelector(".card");
+  if (tab === "suggested") return $("suggested").querySelector(".card");
+  if (tab === "album") return $("album").querySelector(".photos");
+  return null;
+}
+
+function scopeKeys() {
+  const scope = scopeContainer();
+  if (!scope) return [];
+  if (tab === "groups") {
+    return [...faceTiles].filter(([, tile]) => scope.contains(tile.element)).map(([id]) => id);
+  }
+  if (tab === "suggested" || tab === "album") {
+    return [...photoTiles].filter(([, tiles]) => tiles.some((tile) => scope.contains(tile.figure))).map(([path]) => path);
+  }
+  return [];
+}
+
 function selectAllCurrent() {
-  if (tab === "groups") selectAllFaces();
-  else if (tab === "suggested" || tab === "album") selectAllPhotos();
+  const keys = scopeKeys();
+  if (!keys.length) return;
+  if (tab === "groups") {
+    faceSelected = new Set(keys);
+    faceAnchor = keys.includes(faceCursor) ? faceCursor : keys[0];
+    paintFaceSelection();
+  } else if (tab === "suggested" || tab === "album") {
+    photoSelected = new Set(keys);
+    photoAnchor = keys.includes(photoCursor) ? photoCursor : keys[0];
+    paintPhotoSelection();
+  }
 }
 
 /// Deselect All keeps the cursor where it is: the results window clears what is chosen, not where the keyboard sits.
@@ -1120,7 +1153,7 @@ function renderBatch() {
   const toggle = $("batch-toggle");
   toggle.hidden = !keys.length;
   toggle.textContent = any ? "Deselect All" : "Select All";
-  toggle.title = any ? "Deselect All (Ctrl+Shift+A)" : "Select All (Ctrl+A)";
+  toggle.title = any ? "Deselect All (Ctrl+Shift+A)" : "Select All in this card (Ctrl+A)";
   toggle.setAttribute("aria-keyshortcuts", any ? "Control+Shift+A" : "Control+A");
   $("batch-paths").disabled = !paths.length;
   $("batch-copy").disabled = !paths.length;
