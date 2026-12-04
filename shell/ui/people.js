@@ -402,7 +402,7 @@ function updateFaceBatch() {
     $("face-batch-new-name").value = "";
     newPersonFor = null;
   }
-  $("face-batch-count").textContent = `${tiles.length} selected`;
+  $("face-batch-count").textContent = `${plural(tiles.length, "face", "faces")} selected`;
   const pick = $("face-batch-person");
   pick.hidden = false;
   if (pick.options.length !== people.length + 2) {
@@ -1109,15 +1109,13 @@ function renderBatch() {
   const paths = chosenPaths();
   const any = chosen.length > 0;
   if (paths.length) {
-    $("batch-summary").textContent = `${plural(paths.length, "photo", "photos")} selected`
-      + (tab === "groups" && chosen.length !== paths.length ? ` · ${plural(chosen.length, "face", "faces")}` : "");
+    $("batch-summary").textContent = `${plural(paths.length, "photo", "photos")} selected`;
   } else if (tab === "people") {
     $("batch-summary").textContent = "Person cards aren't files — open Photos to choose them.";
   } else if (!keys.length) {
     $("batch-summary").textContent = "Nothing to choose here.";
   } else {
-    $("batch-summary").textContent = "Select " + (tab === "groups" ? "faces" : "photos")
-      + " to copy, move, or delete · F5 copy · F6 move · F8 delete";
+    $("batch-summary").textContent = "F5 copy · F6 move · F8 delete";
   }
   const toggle = $("batch-toggle");
   toggle.hidden = !keys.length;

@@ -84,12 +84,14 @@ main { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 24px 28px; user-s
    those keep the bottom of the window the main window gives them. */
 .batch { flex: none; border-top: 1px solid var(--line); background: var(--pane); }
 .batch[hidden] { display: none; }
-.batch-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-height: 38px; padding: 0 14px; font-size: 12px; }
-.batch-faces { border-bottom: 1px solid var(--line); background: var(--fill); padding-top: 4px; padding-bottom: 4px; }
+.batch-row { display: flex; align-items: center; flex-wrap: nowrap; gap: 10px; min-height: 38px; padding: 0 14px; font-size: 12px; }
+.batch-faces { flex-wrap: wrap; border-bottom: 1px solid var(--line); background: var(--fill); padding-top: 4px; padding-bottom: 4px; }
 .batch-faces[hidden] { display: none; }
-.batch-summary { color: var(--secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The buttons need about 620 px; below that they wrap rather than run off the edge. */
+@media (max-width: 620px) { .batch-row { flex-wrap: wrap; } }
+.batch-summary { min-width: 0; color: var(--secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .batch .spacer { flex: 1; }
-.batch-action { padding: 4px 10px; font: inherit; font-size: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: inherit; cursor: pointer; }
+.batch-action { padding: 4px 10px; font: inherit; font-size: 12px; white-space: nowrap; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: inherit; cursor: pointer; }
 .batch-action:hover:not(:disabled) { background: var(--fill); }
 .batch-action:active:not(:disabled) { filter: brightness(0.92); }
 .batch-action.danger { color: #d7443e; }
