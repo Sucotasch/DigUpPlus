@@ -248,13 +248,10 @@ function run(immediate = false) {
       // The model or the vectors became ready while this request was in flight (the helper's event can reach the page
       // first): this answer is words only, so ask again rather than leave that on screen.
       if (state.warming && state.ready !== readyAt) {
-        // The first answer was words only because the model was still loading. Re-running changes the list under the
-        // person; do it only while they haven't started on it. Otherwise the words stay until they search again.
-        if (!state.selected.size && !state.navigated) {
-          run();
-          return;
-        }
-        setNote("The meaning search is ready; search again to use it");
+        // The first answer was words only because the model was still loading: ask again now that it is ready. The
+        // rerun keeps the loaded rows, the scroll, the folds and the person's cursor and ticks.
+        run();
+        return;
       }
       // A new query starts at its best result; the same query keeps the cursor exactly where the person left it.
       if (!sameQuery || !state.selection) state.selection = rows()[0]?.path ?? null;
@@ -860,13 +857,21 @@ function toggleGroup(group) {
     state.expandAll = false;
   }
   state.groupOpen.set(group[0], opening);
+  // A folded group is still visible through its representative and its chosen count; the cursor goes to that picture,
+  // so operations on it act on the whole group the person just folded.
+  if (!opening && state.selection && group.includes(state.selection)) state.selection = group[0];
   redrawGroups();
 }
 
 /// Expand all, or fold every group back (the line's button, and Shift+G).
 function toggleAllGroups() {
+  const folding = state.expandAll;
   state.expandAll = !state.expandAll;
   state.groupOpen.clear();
+  if (folding && state.selection) {
+    const group = groupOf(state.selection);
+    if (group && group.includes(state.selection)) state.selection = group[0];
+  }
   redrawGroups();
 }
 
@@ -1407,7 +1412,12 @@ function weakerToggle() {
   toggle.onmousedown = (event) => event.preventDefault();
   toggle.onclick = () => {
     state.showWeaker = !state.showWeaker;
-    // A fold hides rows; it never takes a chosen file away or moves the cursor.
+    // Folding is the person's click, and what it hides leaves the choice: a batch operation must not reach a file
+    // that is no longer on screen.
+    const left = new Set(rows().map((hit) => hit.path));
+    for (const path of state.selected) if (!left.has(path)) state.selected.delete(path);
+    if (state.anchor && !left.has(state.anchor)) state.anchor = null;
+    if (!rows().some((hit) => hit.path === state.selection)) state.selection = rows()[0]?.path ?? null;
     const scroll = $content.scrollTop;
     renderContent();
     $content.scrollTop = scroll;
@@ -1427,7 +1437,12 @@ function hiddenToggle() {
   toggle.onmousedown = (event) => event.preventDefault();
   toggle.onclick = () => {
     state.showHidden = !state.showHidden;
-    // A fold hides rows; it never takes a chosen file away or moves the cursor.
+    // Folding is the person's click, and what it hides leaves the choice: a batch operation must not reach a file
+    // that is no longer on screen.
+    const left = new Set(rows().map((hit) => hit.path));
+    for (const path of state.selected) if (!left.has(path)) state.selected.delete(path);
+    if (state.anchor && !left.has(state.anchor)) state.anchor = null;
+    if (!rows().some((hit) => hit.path === state.selection)) state.selection = rows()[0]?.path ?? null;
     const scroll = $content.scrollTop;
     renderContent();
     $content.scrollTop = scroll;
@@ -4209,10 +4224,7 @@ tauri.event.listen("helper", ({ payload }) => {
     || (event.event === "encoder" && event.state === "ready");
   if (!arrived) return;
   state.ready += 1;
-  if (!state.warming || !state.query.trim()) return;
-  // Re-running replaces the list: only do it before the person has chosen or moved through the words-only answer.
-  if (!state.selected.size && !state.navigated) run();
-  else setNote("The meaning search is ready; search again to use it");
+  if (state.warming && state.query.trim()) run();
 });
 
 window.addEventListener("focus", () => ask({ op: "prewarm" }).catch(() => {}));
