@@ -241,7 +241,10 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
     photo's path, so several faces of one photo act on it once; Select All and the arrows/Insert/Ctrl+A/Shift+arrows
     work per tab. The People tab holds persons rather than files, so its file actions are disabled and the summary
     says why (a person's Photos is where their files are chosen). The old top bars and the **Clear selection** link
-    are gone. `people` in Settings keeps the window's size, restored on the next open.
+    are gone. `people` in Settings keeps the window's size, restored on the next open. The file row stays one line
+    while there is room: its summary truncates before the buttons wrap, and only below about 620 px do they take a
+    second line. The selected line counts photos (what is copied, moved or deleted); the face row counts faces, the
+    naming actions' subject. The no-selection hint is only "F5 copy · F6 move · F8 delete".
   - **A person's photos can be moved, copied and deleted** like the main window's results: the tile's checkbox,
     Ctrl/Shift+click, Ctrl+A and Space tick photos, and the same bar offers Copy To…, Move To… and Delete. Only
     ticked photos act (Delete falls back to the cursor, as in the main window); a photo's own copies are not touched.
