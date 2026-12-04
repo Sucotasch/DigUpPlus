@@ -350,6 +350,28 @@ import WinSDK
         #expect(try store.prune(keepingUnder: chosen.map(\.path)) == 0)
     }
 
+    @Test func aTouchKeepsTheExtractedDataAndTakesTheNewFileIdentity() throws {
+        let store = try IndexStore(directory: folder)
+        let id = try store.insert(file("/a/photo.png", inode: 1))
+        try store.addSegment(file: id, kind: .image, modality: .image, vector: [1, 0, 0])
+        try store.finish(id, state: "done", info: ["width": "10", "height": "20", "title": "keep"])
+        #expect(try store.touch("/a/photo.png", size: 33, mtime: 4, inode: 99, device: 7, width: 40, height: 60))
+        let row = try #require(try store.file(id))
+        #expect(row.size == 33 && row.mtime == 4 && row.inode == 99 && row.device == 7)
+        #expect(row.state == "done")   // still indexed: no re-read
+        var segments = 0
+        try store.db.query("SELECT COUNT(*) FROM segments WHERE file = ? AND kind = 'image'", [.int(id)]) {
+            segments = Int($0.int(0))
+        }
+        #expect(segments == 1)
+        var info: [String: Any] = [:]
+        try store.db.query("SELECT info FROM files WHERE id = ?", [.int(id)]) {
+            info = (try? JSONSerialization.jsonObject(with: Data(($0.text(0) ?? "").utf8))) as? [String: Any] ?? [:]
+        }
+        #expect((info["title"] as? String) == "keep")
+        #expect((info["width"] as? String) == "40" && (info["height"] as? String) == "60")
+    }
+
     @Test func aMoveKeepsTheVectorsAndTakesTheNewPlacesIdentity() throws {
         let store = try IndexStore(directory: folder)
         let id = try store.insert(file("/a/photo.png", inode: 1))

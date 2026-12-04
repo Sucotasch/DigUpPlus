@@ -53,6 +53,11 @@ import Foundation
 ///                                               look-alike groups (Phash256; `difference` is a percentage of the 256
 ///                                               bits). A few missing fingerprints are computed per call and kept.
 ///   {"op":"reload"}                           → {"ok":true,"vectors":n,"code_vectors":n}: after indexing changed the index
+///   {"op":"picture_changed","path":…,"size":n,"mtime":n,"before":{"width":n,"height":n},
+///     "after":{"width":n,"height":n},"rotate":n,"flip":"horizontal|vertical"}
+///                                              → {"ok":true,"indexed":bool,"faces":n}: a turn, flip or resize of the same
+///                                               picture: its row keeps its vectors, words, tags and faces, and the
+///                                               faces move by the known geometry (nothing is detected again)
 ///   {"op":"file_op","kind":"move|delete","items":[{"from":…,"to":…,"inode":"…","device":"…","size":n,"mtime":n}],
 ///     "reload":bool}                          → {"results":[…],"ok":bool}: the index follows files a shell moved
 ///                                               or deleted. A move to a folder the crawl reaches re-paths the row (no
@@ -465,6 +470,29 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
         case "reload":
             try reload()
             return ["ok": true, "vectors": searcher.vectorCount, "code_vectors": codeSearcher?.vectorCount ?? 0]
+        case "picture_changed":
+            // A turn, flip or resize: the same picture, so its row and faces keep their words, vectors, tags, names and
+            // groups. The index is told the new size/date/pixels instead of reading the file again; faces move by the
+            // known geometry instead of being detected again.
+            guard let path = request["path"] as? String, !path.isEmpty else { throw CLIError("which picture changed?") }
+            guard let after = request["after"] as? [String: Any],
+                  let width = (after["width"] as? NSNumber)?.intValue,
+                  let height = (after["height"] as? NSNumber)?.intValue, width > 0, height > 0 else {
+                throw CLIError("picture_changed needs the picture's new width and height")
+            }
+            let before = request["before"] as? [String: Any]
+            let beforeWidth = (before?["width"] as? NSNumber)?.intValue ?? width
+            let beforeHeight = (before?["height"] as? NSNumber)?.intValue ?? height
+            let size = (request["size"] as? NSNumber)?.int64Value ?? 0
+            let mtime = (request["mtime"] as? NSNumber)?.doubleValue ?? 0
+            let rotate = (request["rotate"] as? NSNumber)?.intValue ?? 0
+            let flip = request["flip"] as? String
+            let touched = try store.touch(path, size: size, mtime: mtime, inode: u64(request["inode"]),
+                                          device: u64(request["device"]), width: width, height: height)
+            let faces = try openedFaceStore()?.transformed(
+                path: path, size: size, mtime: Int64(mtime), before: (width: beforeWidth, height: beforeHeight),
+                after: (width: width, height: height), rotate: rotate, flip: flip) ?? 0
+            return ["ok": true, "indexed": touched, "faces": faces]
         case "file_op":
             guard request["code"] as? Bool != true else { throw CLIError("file operations are for the main index") }
             let kind = request["kind"] as? String ?? ""
@@ -560,7 +588,7 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             var results: [[String: Any]] = []
             // The face store is kept by path: a moved photo's faces move with it, a deleted one's go. Collected here
             // and applied once after the index batch, in the face store's own transaction.
-            var faceMoved: [(from: String, to: String)] = []
+            var faceMoved: [(from: String, to: String, size: Int64?, mtime: Int64?)] = []
             var faceRemoved: [String] = []
             // A destination folder is judged once per request, not once per file: a batch lands in a handful of them.
             var walkedFolders: [String: Bool] = [:]
@@ -591,7 +619,8 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                         try store.move(row.id, to: to, inode: u64(item["inode"]), device: u64(item["device"]),
                                        size: (item["size"] as? NSNumber)?.int64Value,
                                        mtime: (item["mtime"] as? NSNumber)?.doubleValue)
-                        faceMoved.append((from: from, to: to))
+                        faceMoved.append((from: from, to: to, size: (item["size"] as? NSNumber)?.int64Value,
+                                          mtime: (item["mtime"] as? NSNumber).map { Int64($0.doubleValue) }))
                         changed = true
                         results.append(["from": from, "to": to, "ok": true, "index": "moved"])
                     } else {

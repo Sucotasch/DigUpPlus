@@ -81,7 +81,7 @@ public final class FaceStep {
 
     /// DOWNSTREAM-FORK (2026-11-19): a sync's single photos: the ones that moved keep their faces and names under the new path, the ones that were
     /// deleted lose theirs. Only files that are really gone are passed as removed (a file the index merely left out is still on the disk). Never throws.
-    public func follow(moved: [(from: String, to: String)], removed: [String]) {
+    public func follow(moved: [(from: String, to: String, size: Int64?, mtime: Int64?)], removed: [String]) {
         do { try openStore().follow(moved: moved, removed: removed) } catch { lastError = "following moved and deleted photos: \(error)" }
     }
 

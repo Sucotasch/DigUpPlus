@@ -314,7 +314,7 @@ final class IndexService: @unchecked Sendable {
             // A moved photo keeps its faces and names; a deleted one loses them. A file the index merely left out is
             // still on the disk and keeps them.
             if !part.code, let faces {
-                faces.follow(moved: summary.movedPaths.map { ($0.from, $0.to) },
+                faces.follow(moved: summary.movedPaths.map { ($0.from, $0.to, nil, nil) },
                              removed: summary.removedPaths.filter { !FileManager.default.fileExists(atPath: $0) })
             }
             if summary.queued.count <= newFilesLimit { newFiles.formUnion(summary.queued) }

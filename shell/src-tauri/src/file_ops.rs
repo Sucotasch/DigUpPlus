@@ -646,7 +646,7 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
 /// The file's id on its volume, as the crawler knows it (`GetFileInformationByHandle`'s file index and volume serial):
 /// a moved file keeps its vectors by it.
 #[cfg(windows)]
-fn identity(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn identity(path: &Path) -> Option<(u64, u64)> {
     let path = wide(path);
     let handle = unsafe {
         CreateFileW(path.as_ptr(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -669,7 +669,7 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn identity(_: &Path) -> Option<(u64, u64)> {
+pub(crate) fn identity(_: &Path) -> Option<(u64, u64)> {
     None
 }
 

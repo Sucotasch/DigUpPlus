@@ -377,7 +377,7 @@ public final class FaceStore {
     /// them, embedding copies included (privacy, §11). `removed` is what the sync dropped; the caller passes only the files that are really gone.
     /// Undo is cleared only when a label or rejection went, since the log holds copies of those rows.
     @discardableResult
-    public func follow(moved: [(from: String, to: String)], removed: [String]) throws -> Removal {
+    public func follow(moved: [(from: String, to: String, size: Int64?, mtime: Int64?)], removed: [String]) throws -> Removal {
         var removal = Removal()
         guard !moved.isEmpty || !removed.isEmpty else { return removal }
         try db.transaction {
@@ -388,12 +388,157 @@ public final class FaceStore {
                 for table in ["face", "scan", "label", "rejection", "content"] {
                     try db.run("UPDATE \(table) SET path = ? WHERE path = ?", [.text(move.to), .text(move.from)])
                 }
+                // A conversion writes a new file with a new size/date; without these the face worker would see a
+                // changed picture and read it again, detaching the labels the move just kept.
+                try db.run("UPDATE face SET size = coalesce(?, size), mtime = coalesce(?, mtime) WHERE path = ?",
+                           [move.size.map { .int($0) } ?? .null, move.mtime.map { .int($0) } ?? .null, .text(move.to)])
+                try db.run("UPDATE scan SET size = coalesce(?, size), mtime = coalesce(?, mtime) WHERE path = ?",
+                           [move.size.map { .int($0) } ?? .null, move.mtime.map { .int($0) } ?? .null, .text(move.to)])
             }
             for path in removed { try deleteRows(at: path, into: &removal) }
             try dropEmptyGroups()
             if removal.labels + removal.rejections > 0 { try db.run("DELETE FROM op_log") }
         }
         return removal
+    }
+
+    /// A rotate, flip or resize keeps the picture's identity: the face rows, their groups and the labels stay, moved to
+    /// where the same face is on the new pixels. Nothing is detected or embedded again, so a confirmed name never goes
+    /// back to review and cannot land on another person on a group photo. `before`/`after` are the displayed pixel sizes;
+    /// boxes are in the prepared picture's coordinates (long side at most 1024), as the detector stored them.
+    ///
+    /// The search service calls this while the index helper is stopped, the same single-writer window `follow` uses, so
+    /// the usual table ownership is not asked here.
+    @discardableResult
+    public func transformed(path: String, size: Int64, mtime: Int64,
+                            before: (width: Int, height: Int), after: (width: Int, height: Int),
+                            rotate: Int, flip: String?) throws -> Int {
+        let old = Self.prepared(before.width, before.height)
+        let new = Self.prepared(after.width, after.height)
+        let degrees = ((rotate % 360) + 360) % 360
+        var moved = 0
+        try db.transaction {
+            var faces: [(id: Int64, box: FaceBox, landmarks: String?)] = []
+            try db.query("SELECT id, x, y, w, h, landmarks FROM face WHERE path = ?", [.text(path)]) {
+                faces.append(($0.int(0), FaceBox(x: $0.double(1), y: $0.double(2), w: $0.double(3), h: $0.double(4)),
+                              $0.text(5)))
+            }
+            for face in faces {
+                let (turned, frame) = Self.turned(face.box, in: old, degrees: degrees, flip: flip)
+                let placed = Self.scaled(turned, from: frame, to: new)
+                let landmarks = face.landmarks.flatMap {
+                    Self.turnedLandmarks($0, in: old, degrees: degrees, flip: flip, from: frame, to: new)
+                }
+                try db.run("""
+                    UPDATE face SET x = ?, y = ?, w = ?, h = ?, landmarks = ?, size = ?, mtime = ?, scale = ?,
+                        orientation = 1 WHERE id = ?
+                    """, [.double(placed.x), .double(placed.y), .double(placed.w), .double(placed.h),
+                          .optional(landmarks), .int(size), .int(mtime), .double(Self.preparedScale(after)), .int(face.id)])
+                moved += 1
+            }
+            // Labels and rejections are anchors too: a name waiting for review, or an earlier "not this person", must
+            // point at the same place after the frame turned.
+            for table in ["label", "rejection"] {
+                var anchors: [(id: Int64, box: FaceBox)] = []
+                try db.query("SELECT id, x, y, w, h FROM \(table) WHERE path = ?", [.text(path)]) {
+                    anchors.append(($0.int(0), FaceBox(x: $0.double(1), y: $0.double(2), w: $0.double(3), h: $0.double(4))))
+                }
+                for anchor in anchors {
+                    let (turned, frame) = Self.turned(anchor.box, in: old, degrees: degrees, flip: flip)
+                    let placed = Self.scaled(turned, from: frame, to: new)
+                    try db.run("UPDATE \(table) SET x = ?, y = ?, w = ?, h = ? WHERE id = ?",
+                               [.double(placed.x), .double(placed.y), .double(placed.w), .double(placed.h), .int(anchor.id)])
+                }
+            }
+            // The picture is read by the face worker only while this row names another size or date.
+            try db.run("UPDATE scan SET size = ?, mtime = ? WHERE path = ?", [.int(size), .int(mtime), .text(path)])
+        }
+        return moved
+    }
+
+    /// The prepared picture `ImageExtractor.prepare` makes: the long side is at most 1024, and a smaller picture is
+    /// never enlarged.
+    private static func prepared(_ width: Int, _ height: Int) -> (width: Int, height: Int) {
+        let longest = max(width, height)
+        guard longest > 1024 else { return (max(1, width), max(1, height)) }
+        let scale = 1024.0 / Double(longest)
+        return (max(1, Int((Double(width) * scale).rounded())), max(1, Int((Double(height) * scale).rounded())))
+    }
+
+    private static func preparedScale(_ size: (width: Int, height: Int)) -> Double {
+        let longest = max(size.width, size.height)
+        return longest > 1024 ? 1024.0 / Double(longest) : 1
+    }
+
+    /// A box after a clockwise turn and a flip, in the frame those two leave (`frame`).
+    private static func turned(_ box: FaceBox, in size: (width: Int, height: Int), degrees: Int, flip: String?)
+        -> (FaceBox, (width: Int, height: Int)) {
+        let w = Double(size.width), h = Double(size.height)
+        var box = box
+        var frame = size
+        switch degrees {
+        case 90:
+            box = FaceBox(x: h - (box.y + box.h), y: box.x, w: box.h, h: box.w)
+            frame = (width: size.height, height: size.width)
+        case 180:
+            box = FaceBox(x: w - (box.x + box.w), y: h - (box.y + box.h), w: box.w, h: box.h)
+        case 270:
+            box = FaceBox(x: box.y, y: w - (box.x + box.w), w: box.h, h: box.w)
+            frame = (width: size.height, height: size.width)
+        default:
+            break
+        }
+        switch flip {
+        case "horizontal":
+            box = FaceBox(x: Double(frame.width) - (box.x + box.w), y: box.y, w: box.w, h: box.h)
+        case "vertical":
+            box = FaceBox(x: box.x, y: Double(frame.height) - (box.y + box.h), w: box.w, h: box.h)
+        default:
+            break
+        }
+        return (box, frame)
+    }
+
+    /// From the turned frame to the new prepared picture: a resize is a scale, and a picture over 1024 px is prepared
+    /// at 1024 on its long side, so a resize above that cap changes nothing.
+    private static func scaled(_ box: FaceBox, from frame: (width: Int, height: Int), to size: (width: Int, height: Int)) -> FaceBox {
+        let sx = Double(size.width) / Double(max(1, frame.width))
+        let sy = Double(size.height) / Double(max(1, frame.height))
+        let w = Double(size.width), h = Double(size.height)
+        var placed = FaceBox(x: box.x * sx, y: box.y * sy, w: box.w * sx, h: box.h * sy)
+        placed.w = min(max(0, placed.w), w)
+        placed.h = min(max(0, placed.h), h)
+        placed.x = min(max(0, placed.x), w - placed.w)
+        placed.y = min(max(0, placed.y), h - placed.h)
+        return placed
+    }
+
+    /// YuNet's landmarks as "x,y,..." in prepared pixels, turned and scaled like the box.
+    private static func turnedLandmarks(_ text: String, in size: (width: Int, height: Int), degrees: Int, flip: String?,
+                                        from frame: (width: Int, height: Int), to new: (width: Int, height: Int)) -> String? {
+        let values = text.split(separator: ",").compactMap { Double($0) }
+        guard values.count >= 2, values.count % 2 == 0 else { return nil }
+        let w = Double(size.width), h = Double(size.height)
+        let sx = Double(new.width) / Double(max(1, frame.width))
+        let sy = Double(new.height) / Double(max(1, frame.height))
+        var out: [String] = []
+        for pair in stride(from: 0, to: values.count, by: 2) {
+            var x = values[pair], y = values[pair + 1]
+            switch degrees {
+            case 90: (x, y) = (h - y, x)
+            case 180: (x, y) = (w - x, h - y)
+            case 270: (x, y) = (y, w - x)
+            default: break
+            }
+            switch flip {
+            case "horizontal": x = Double(frame.width) - x
+            case "vertical": y = Double(frame.height) - y
+            default: break
+            }
+            out.append(String(x * sx))
+            out.append(String(y * sy))
+        }
+        return out.joined(separator: ",")
     }
 
     /// DOWNSTREAM-FORK (2026-11-19): at start, forgets the photos that were deleted while nothing was watching: before this existed, or while

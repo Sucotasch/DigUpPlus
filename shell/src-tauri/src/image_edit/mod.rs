@@ -73,12 +73,33 @@ pub struct Outcome {
     pub path: PathBuf,
     pub width: u32,
     pub height: u32,
+    /// The displayed size before the edit (the camera's orientation applied), for the face boxes.
+    pub before_width: u32,
+    pub before_height: u32,
     pub bytes_before: u64,
     pub bytes_after: u64,
     /// The file grew a new name (PNG to JPG or back); the old one is in the Recycle Bin.
     pub converted: bool,
     /// The pixels were not decoded: a JPEG rotation/flip went through libjpeg-turbo's DCT transform.
     pub lossless: bool,
+}
+
+/// What undo restored, for the shell to put the index and the faces back the same way.
+#[derive(Debug)]
+pub struct Undone {
+    pub path: PathBuf,
+    /// The edited file's new name, already in the Recycle Bin when a conversion is undone.
+    pub added: Option<PathBuf>,
+    pub crop: bool,
+    pub rotate: i32,
+    pub flip: Option<Flip>,
+    pub before_width: u32,
+    pub before_height: u32,
+    pub after_width: u32,
+    pub after_height: u32,
+    /// The edited file's size and date, for the index row that follows it back to the old name.
+    pub edited_size: i64,
+    pub edited_mtime: f64,
 }
 
 struct UndoEntry {
@@ -89,6 +110,15 @@ struct UndoEntry {
     /// FNV-1a 64 of the bytes this edit wrote: undo runs only while the result at its path is still those bytes.
     /// Content, not size or time - an edit and an undo both replace the file, so metadata changes every time.
     fingerprint: u64,
+    crop: bool,
+    rotate: i32,
+    flip: Option<Flip>,
+    before_width: u32,
+    before_height: u32,
+    after_width: u32,
+    after_height: u32,
+    edited_size: i64,
+    edited_mtime: f64,
 }
 
 /// The last edits, newest last: a rotation is one keystroke away from being wrong, and the original is the only copy.
@@ -149,6 +179,14 @@ pub fn edit_picture(path: &Path, ops: Edit) -> Result<Outcome, String> {
     let before = bytes.len() as u64;
     let source = format_of(path)?;
     let orientation = exif_orientation(&bytes);
+    let (stored_width, stored_height) = image::image_dimensions(path)
+        .map_err(|error| format!("the picture's size couldn't be read: {error}"))?;
+    // The faces were found on the picture as it is shown, so a camera's 90° turns count as part of its size.
+    let (before_width, before_height) = if matches!(orientation, 5 | 6 | 7 | 8) {
+        (stored_height, stored_width)
+    } else {
+        (stored_width, stored_height)
+    };
     let target_format = match ops.target {
         Target::Keep => source,
         Target::Jpeg => image::ImageFormat::Jpeg,
@@ -158,9 +196,8 @@ pub fn edit_picture(path: &Path, ops: Edit) -> Result<Outcome, String> {
     // Nothing asked for and nothing to normalize: the file is not touched (and not re-encoded).
     if ops.crop.is_none() && ops.resize.is_none() && target_format == source
         && rotated == 0 && ops.flip.is_none() && orientation == 1 {
-        let (width, height) = image::image_dimensions(path)
-            .map_err(|error| format!("the picture's size couldn't be read: {error}"))?;
-        return Ok(Outcome { path: path.to_path_buf(), width, height, bytes_before: before, bytes_after: before,
+        return Ok(Outcome { path: path.to_path_buf(), width: stored_width, height: stored_height,
+                            before_width, before_height, bytes_before: before, bytes_after: before,
                             converted: false, lossless: true });
     }
     // A JPEG turned or flipped with no crop, resize or format change: the DCT coefficients are transposed, so not one
@@ -176,8 +213,10 @@ pub fn edit_picture(path: &Path, ops: Edit) -> Result<Outcome, String> {
                 let _ = std::fs::remove_file(&saved);
                 return Err(error);
             }
-            remember(path, saved, None, fingerprint(&encoded));
-            return Ok(Outcome { path: path.to_path_buf(), width: header.width as u32, height: header.height as u32,
+            let (width, height) = (header.width as u32, header.height as u32);
+            remember(path, saved, None, fingerprint(&encoded), (before_width, before_height), (width, height),
+                     rotated, ops.flip, false);
+            return Ok(Outcome { path: path.to_path_buf(), width, height, before_width, before_height,
                                 bytes_before: before, bytes_after: encoded.len() as u64, converted: false,
                                 lossless: true });
         }
@@ -255,16 +294,18 @@ pub fn edit_picture(path: &Path, ops: Edit) -> Result<Outcome, String> {
             let _ = std::fs::remove_file(&saved);
             return Err(format!("the original couldn't be put in the Recycle Bin: {error}"));
         }
-        remember(path, saved, Some(target_path.clone()), fingerprint(&encoded));
+        remember(path, saved, Some(target_path.clone()), fingerprint(&encoded), (before_width, before_height),
+                 (width, height), rotated, ops.flip, ops.crop.is_some());
     } else {
         if let Err(error) = write_atomic(path, &encoded) {
             let _ = std::fs::remove_file(&saved);
             return Err(error);
         }
-        remember(path, saved, None, fingerprint(&encoded));
+        remember(path, saved, None, fingerprint(&encoded), (before_width, before_height), (width, height),
+                 rotated, ops.flip, ops.crop.is_some());
     }
-    Ok(Outcome { path: target_path, width, height, bytes_before: before, bytes_after: encoded.len() as u64,
-                 converted, lossless: false })
+    Ok(Outcome { path: target_path, width, height, before_width, before_height, bytes_before: before,
+                 bytes_after: encoded.len() as u64, converted, lossless: false })
 }
 
 /// The DCT coefficients of a JPEG are transposed instead of the pixels: lossless, and `perfect` refuses a picture whose
@@ -367,7 +408,7 @@ pub fn undo_count() -> usize {
     UNDO.lock().unwrap().len()
 }
 
-pub fn undo() -> Result<Option<PathBuf>, String> {
+pub fn undo() -> Result<Option<Undone>, String> {
     let Some(entry) = UNDO.lock().unwrap().pop() else { return Ok(None) };
     if let Err(error) = still_the_edit(&entry) {
         UNDO.lock().unwrap().push(entry);   // the right picture may come back; undo stays
@@ -390,7 +431,12 @@ pub fn undo() -> Result<Option<PathBuf>, String> {
         }
     }
     let _ = std::fs::remove_file(&entry.backup);
-    Ok(Some(entry.path))
+    Ok(Some(Undone {
+        path: entry.path, added: entry.added, crop: entry.crop, rotate: entry.rotate, flip: entry.flip,
+        before_width: entry.before_width, before_height: entry.before_height,
+        after_width: entry.after_width, after_height: entry.after_height,
+        edited_size: entry.edited_size, edited_mtime: entry.edited_mtime,
+    }))
 }
 
 /// Undo's precondition: the file this edit made is still at its path, byte for byte, and a converted edit's original
@@ -598,9 +644,22 @@ fn backup(path: &Path) -> Result<PathBuf, String> {
     Ok(target)
 }
 
-fn remember(path: &Path, saved: PathBuf, added: Option<PathBuf>, fingerprint: u64) {
+fn remember(path: &Path, saved: PathBuf, added: Option<PathBuf>, fingerprint: u64,
+            before: (u32, u32), after: (u32, u32), rotate: i32, flip: Option<Flip>, crop: bool) {
+    let output = added.as_deref().unwrap_or(path);
+    let (edited_size, edited_mtime) = match std::fs::metadata(output) {
+        Ok(metadata) => {
+            let mtime = metadata.modified().ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|since| since.as_secs_f64()).unwrap_or(0.0);
+            (metadata.len() as i64, mtime)
+        }
+        Err(_) => (0, 0.0),
+    };
     let mut undo = UNDO.lock().unwrap();
-    undo.push(UndoEntry { path: path.to_path_buf(), backup: saved, added, fingerprint });
+    undo.push(UndoEntry { path: path.to_path_buf(), backup: saved, added, fingerprint, crop, rotate, flip,
+                          before_width: before.0, before_height: before.1,
+                          after_width: after.0, after_height: after.1, edited_size, edited_mtime });
     while undo.len() > UNDO_LIMIT {
         if let Some(oldest) = undo.first() {
             let _ = std::fs::remove_file(&oldest.backup);
@@ -872,7 +931,7 @@ mod tests {
         edit(&path, 90, None).unwrap();
         assert_ne!(std::fs::read(&path).unwrap(), original);
         let restored = undo().unwrap().unwrap();
-        assert_eq!(restored, path);
+        assert_eq!(restored.path, path);
         assert_eq!(std::fs::read(&path).unwrap(), original);
     }
 
@@ -890,8 +949,8 @@ mod tests {
         assert_ne!(once, twice);
         // The fingerprint is content: the undo of the second edit restores the first edit's bytes, so the first entry
         // still matches even though the write changed the file's size/mtime.
-        assert_eq!(std::fs::read(undo().unwrap().unwrap()).unwrap(), once);
-        assert_eq!(std::fs::read(undo().unwrap().unwrap()).unwrap(), original);
+        assert_eq!(std::fs::read(undo().unwrap().unwrap().path).unwrap(), once);
+        assert_eq!(std::fs::read(undo().unwrap().unwrap().path).unwrap(), original);
     }
 
     #[test]
@@ -910,7 +969,7 @@ mod tests {
         // The right picture comes back: undo works again (the entry stayed on the stack).
         std::fs::remove_file(&path).unwrap();
         std::fs::rename(dir.path().join("elsewhere.jpg"), &path).unwrap();
-        assert_eq!(std::fs::read(undo().unwrap().unwrap()).unwrap(), original);
+        assert_eq!(std::fs::read(undo().unwrap().unwrap().path).unwrap(), original);
     }
 
     #[test]
@@ -995,7 +1054,7 @@ mod tests {
         let outcome = edit_picture(&path, Edit { target: Target::Jpeg, ..Edit::default() }).unwrap();
         assert!(outcome.path.exists());
         let restored = undo().unwrap().unwrap();
-        assert_eq!(restored, path);
+        assert_eq!(restored.path, path);
         assert_eq!(std::fs::read(&path).unwrap(), original);
         assert!(!outcome.path.exists(), "the converted file is gone");
     }
@@ -1017,7 +1076,7 @@ mod tests {
         assert!(outcome.path.exists(), "the converted file is untouched");
         // Free the name: undo restores the PNG and takes the converted file away.
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(undo().unwrap().unwrap(), path);
+        assert_eq!(undo().unwrap().unwrap().path, path);
         assert_eq!(std::fs::read(&path).unwrap(), original);
         assert!(!outcome.path.exists());
     }

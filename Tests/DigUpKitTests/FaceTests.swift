@@ -147,12 +147,63 @@ import Testing
         let index = try index(), search = try search()
         let ids = try photos(index, of: 1, count: 3)
         let person = try search.enrol(faces: ids, as: "Priya")
-        try index.follow(moved: [(from: "/pics/p1-0.jpg", to: "/trip/renamed.jpg")], removed: [])
+        try index.follow(moved: [(from: "/pics/p1-0.jpg", to: "/trip/renamed.jpg", size: nil, mtime: nil)], removed: [])
         #expect(try index.faceRecords(path: "/pics/p1-0.jpg").isEmpty)
         #expect(try index.faceRecords(path: "/trip/renamed.jpg").count == 1)
         #expect(try index.scanStatus(of: "/trip/renamed.jpg")?.status == .faces)
         #expect(try search.labels(where: "path = '/trip/renamed.jpg'").count == 1)   // the name came along
         #expect(try search.album(of: person).count == 3)
+    }
+
+    @Test func aMoveWithANewSizeAndDateDoesNotAskForAFaceScan() throws {
+        let index = try index()
+        try photos(index, of: 1, count: 1)
+        try index.follow(moved: [(from: "/pics/p1-0.jpg", to: "/pics/moved.jpg", size: 20, mtime: 2)], removed: [])
+        #expect(try index.needsScan(path: "/pics/moved.jpg", size: 20, mtime: 2, signature: sig) == false)
+        #expect(try index.faceRecords(path: "/pics/moved.jpg").count == 1)
+    }
+
+    @Test func aTurnedPictureKeepsItsFacesAndNamesAndMovesTheirBoxes() throws {
+        let index = try index(), search = try search()
+        try index.recordScan(path: "/pics/turn.jpg", size: 10, mtime: 1, signature: sig,
+                             detections: [detection(vector(1), size: 100, x: 100)])
+        let id = try index.faceRecords(path: "/pics/turn.jpg")[0].id
+        let person = try search.enrol(faces: [id], as: "Priya")
+        // 2000x1000 is prepared at 1024x512; a clockwise turn makes it 1000x2000, prepared at 512x1024.
+        try search.transformed(path: "/pics/turn.jpg", size: 20, mtime: 2,
+                               before: (width: 2000, height: 1000), after: (width: 1000, height: 2000),
+                               rotate: 90, flip: nil)
+        let face = try index.faceRecords(path: "/pics/turn.jpg")[0]
+        #expect(face.box == FaceBox(x: 412, y: 100, w: 100, h: 100))
+        let label = try search.labels(where: "path = '/pics/turn.jpg'")[0]
+        #expect(label.faceID == id)
+        #expect(label.box == face.box)
+        #expect(label.source != .auto)                 // a confirmed name stays confirmed
+        #expect(try search.album(of: person).count == 1)
+        #expect(try index.needsScan(path: "/pics/turn.jpg", size: 20, mtime: 2, signature: sig) == false)
+    }
+
+    @Test func aResizeBelowThePreparedSideMovesTheBoxWithThePixels() throws {
+        let index = try index(), search = try search()
+        try index.recordScan(path: "/pics/small.jpg", size: 10, mtime: 1, signature: sig,
+                             detections: [detection(vector(2), size: 100, x: 100)])
+        try search.transformed(path: "/pics/small.jpg", size: 20, mtime: 2,
+                               before: (width: 800, height: 400), after: (width: 400, height: 200),
+                               rotate: 0, flip: nil)
+        let face = try index.faceRecords(path: "/pics/small.jpg")[0]
+        #expect(face.box == FaceBox(x: 50, y: 0, w: 50, h: 50))
+        #expect(try index.needsScan(path: "/pics/small.jpg", size: 20, mtime: 2, signature: sig) == false)
+    }
+
+    @Test func aHorizontalFlipMovesTheBoxTheOtherWay() throws {
+        let index = try index(), search = try search()
+        try index.recordScan(path: "/pics/flip.jpg", size: 10, mtime: 1, signature: sig,
+                             detections: [detection(vector(3), size: 100, x: 100)])
+        try search.transformed(path: "/pics/flip.jpg", size: 20, mtime: 2,
+                               before: (width: 1000, height: 500), after: (width: 1000, height: 500),
+                               rotate: 0, flip: "horizontal")
+        let face = try index.faceRecords(path: "/pics/flip.jpg")[0]
+        #expect(face.box == FaceBox(x: 800, y: 0, w: 100, h: 100))
     }
 
     @Test func pruneGoneForgetsOnlyPhotosThatAreGoneFromAFolderThatIsThere() throws {

@@ -1231,6 +1231,27 @@ public final class IndexStore {
         }
     }
 
+    /// A picture changed without becoming a new one (turned, flipped, resized): the row keeps its vectors, words,
+    /// fingerprint and tags, and only its size, date and pixel size follow. Without this the next sync would read the
+    /// file again and recompute everything, including the look-alike hash a turn changed.
+    @discardableResult
+    public func touch(_ path: String, size: Int64, mtime: Double, inode: UInt64?, device: UInt64?,
+                      width: Int, height: Int) throws -> Bool {
+        var id: Int64?
+        try db.query("SELECT id FROM files WHERE path = ?", [.text(path)]) { id = $0.int(0) }
+        guard let id else { return false }
+        // A replace writes a new file, so its identity follows too: the next rename-by-inode stays a move, not a
+        // deleted row and a new one (which would lose the tags and the faces).
+        try db.run("""
+            UPDATE files SET size = ?, mtime = ?, inode = coalesce(?, inode), device = coalesce(?, device),
+                info = json_set(coalesce(info, '{}'), '$.width', ?, '$.height', ?)
+            WHERE id = ?
+            """, [.int(size), .double(mtime), inode.map { .int(Int64(bitPattern: $0)) } ?? .null,
+                  device.map { .int(Int64(bitPattern: $0)) } ?? .null,
+                  .text("\(width)"), .text("\(height)"), .int(id)])
+        return true
+    }
+
     /// Several changes as one commit: the work inside keeps its own savepoints (`move`, `delete`), so one that fails
     /// undoes only itself. For a batch of thousands, one fsync instead of one per file.
     public func batch<T>(_ body: () throws -> T) throws -> T { try db.transaction(body) }

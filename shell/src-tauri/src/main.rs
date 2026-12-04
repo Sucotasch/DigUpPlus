@@ -76,6 +76,9 @@ struct Shell {
     models_busy: AtomicBool,
     /// The index folder is being copied or switched: no helper may open it meanwhile.
     index_busy: AtomicBool,
+    /// A picture is being written: its watcher event must not start the index helper before the rows and the faces
+    /// have been told what happened.
+    picture_edit: AtomicBool,
     /// Held while a helper starts and while the index moves, so neither can happen in the middle of the other.
     index_move: Mutex<()>,
     /// The model for the setup window and the tray: {"state": "checking|downloading|waiting|ready|failed", …}.
@@ -112,9 +115,6 @@ struct Shell {
     window_inner: Mutex<Option<(f64, f64)>>,
     /// The People window's size inside its frame, as its page last reported it: kept with its place when it closes.
     people_inner: Mutex<Option<(f64, f64)>>,
-    /// The last picture save that changed the file's name (a format conversion): the undo moves the index and the faces
-    /// back to the restored path instead of losing the person's label at the new one.
-    last_conversion: Mutex<Option<(String, String)>>,
     /// The preview pane's width as the window's page reports it (`preview_resized`): kept with the window's place.
     preview_width: Mutex<Option<f64>>,
     /// A search the panel hands the window (its query, and the kind of results to show): taken when the window opens.
@@ -135,6 +135,14 @@ struct Shell {
     /// A folder was taken out: the next index helper drops its files from the index (`--prune`).
     prune: AtomicBool,
     logs: PathBuf,
+}
+
+/// Keeps the watcher from starting the index helper in the middle of a picture write; cleared even when the command
+/// fails, so a later change is seen again.
+struct PictureEdit(Arc<Shell>);
+
+impl Drop for PictureEdit {
+    fn drop(&mut self) { self.0.picture_edit.store(false, Ordering::SeqCst); }
 }
 
 impl Shell {
@@ -1289,45 +1297,67 @@ async fn extract_frames(shell: State<'_, Arc<Shell>>, path: String, mode: String
 
 /// Rotate left/right (90/270 clockwise) or flip a picture where it lies. `image_edit` does the pixels: camera
 /// orientation baked in and reset, metadata kept, the file replaced through a temp file, the original copied aside for
-/// an undo. The window shows the new size in its note.
+/// an undo. It is the same picture, so the faces move by that geometry instead of being detected again.
 #[tauri::command]
 async fn rotate_image(app: AppHandle, shell: State<'_, Arc<Shell>>, path: String, degrees: i64,
                       flip: Option<String>) -> Result<Value, String> {
-    // The same bounce as the editor's save: the face worker re-reads the turned picture, so its boxes and labels are
-    // not left pointing at the old orientation.
+    let shell = shell.inner().clone();
+    shell.picture_edit.store(true, Ordering::SeqCst);
+    let _editing = PictureEdit(shell.clone());
+    let flip_name = flip.clone();
     shell.index.stop();
-    let result = tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let flip = match flip.as_deref() {
             Some("horizontal") => Some(image_edit::Flip::Horizontal),
             Some("vertical") => Some(image_edit::Flip::Vertical),
             _ => None,
         };
-        let outcome = image_edit::edit(Path::new(&path), degrees as i32, flip)?;
-        Ok(json!({ "width": outcome.width, "height": outcome.height, "lossless": outcome.lossless,
-                   "before": outcome.bytes_before, "after": outcome.bytes_after }))
+        image_edit::edit(Path::new(&path), degrees as i32, flip)
     })
     .await
     .map_err(|error| error.to_string());
     let answer = match result {
-        Ok(answer) => answer,
+        Ok(Ok(outcome)) => {
+            if let Some((size, mtime)) = file_stat(&outcome.path) {
+                let identity = crate::file_ops::identity(&outcome.path);
+                let _ = shell.search.ask(json!({
+                    "op": "picture_changed", "path": outcome.path.display().to_string(),
+                    "size": size, "mtime": mtime,
+                    "inode": identity.map(|(inode, _)| inode.to_string()),
+                    "device": identity.map(|(_, device)| device.to_string()),
+                    "before": {"width": outcome.before_width, "height": outcome.before_height},
+                    "after": {"width": outcome.width, "height": outcome.height},
+                    "rotate": degrees, "flip": flip_name,
+                })).await;
+            }
+            Ok(json!({ "width": outcome.width, "height": outcome.height, "lossless": outcome.lossless,
+                       "before": outcome.bytes_before, "after": outcome.bytes_after }))
+        }
+        Ok(Err(error)) => Err(error),
         Err(error) => Err(error),
     };
+    shell.picture_edit.store(false, Ordering::SeqCst);
     later(&app, run_index);
     answer
 }
 
-/// The Edit sheet: crop, resize and a format change in one pass (rotate and flip are their own menu entries). A format
-/// change writes the new file and puts the original in the Recycle Bin; the old row is dropped here at once, and the
-/// watcher indexes the new file.
+/// The Edit sheet: crop, resize and a format change in one pass (rotate and flip are their own menu entries). A turn,
+/// flip, resize or format change is the same picture: the index row and the faces keep their words, names and groups,
+/// and the boxes move by the known geometry. A **crop** is a new picture: its old row, tags and faces go, and the index
+/// adds the new file as any other new file. A format change writes the new file and puts the original in the Recycle Bin.
 #[tauri::command]
 async fn edit_picture(app: AppHandle, shell: State<'_, Arc<Shell>>, path: String, crop: Option<Value>, resize: Option<Value>,
                       rotate: Option<i64>, flip: Option<String>, format: Option<String>,
                       quality: Option<u8>) -> Result<Value, String> {
     let shell = shell.inner().clone();
+    shell.picture_edit.store(true, Ordering::SeqCst);
+    let _editing = PictureEdit(shell.clone());
     let original = path.clone();
-    // The face worker must not scan the new file while the old name's rows are being moved: one bounce of the index
-    // helper keeps the person's label with the photo. A same-path crop is re-read from scratch after it, which is what
-    // turns a removed face into the review list instead of a stale box.
+    let cropping = crop.is_some();
+    let rotate_degrees = rotate.unwrap_or(0);
+    let flip_name = flip.clone();
+    // The index helper must not read the file between the write and the rows that describe it. Faces are not read
+    // again for a turn or a resize; a crop is a new file, which the restarted helper indexes from scratch.
     shell.index.stop();
     let outcome = tauri::async_runtime::spawn_blocking(move || -> Result<image_edit::Outcome, String> {
         let crop = crop.and_then(|value| {
@@ -1364,19 +1394,34 @@ async fn edit_picture(app: AppHandle, shell: State<'_, Arc<Shell>>, path: String
     .map_err(|error| error.to_string());
     let answer = match outcome {
         Ok(Ok(outcome)) => {
-            if outcome.converted {
-                // The same photo under a new name: the index row and the face labels/boxes follow it, as a rename's do,
-                // instead of the old name taking the confirmed name with it.
-                let target = outcome.path.display().to_string();
-                *shell.last_conversion.lock().unwrap() = Some((path.clone(), target));
-                if let Ok(item) = crate::file_ops::move_item(&path, &outcome.path) {
-                    let _ = shell.search.ask(json!({"op": "file_op", "kind": "move", "items": [item]})).await;
-                }
+            let target = outcome.path.display().to_string();
+            if cropping {
+                // The crop is a different picture: the old row, its tags and its faces go, and the new file is added
+                // afresh (a face may come back as a suggestion, never as a name it did not earn).
+                let _ = shell.search.ask(json!({"op": "file_op", "kind": "delete",
+                                                "items": [{"from": path.clone()}]})).await;
             } else {
-                *shell.last_conversion.lock().unwrap() = None;
+                if outcome.converted {
+                    // The same photo under a new name: the index row and the faces follow it, as a rename's do.
+                    if let Ok(item) = crate::file_ops::move_item(&path, &outcome.path) {
+                        let _ = shell.search.ask(json!({"op": "file_op", "kind": "move", "items": [item]})).await;
+                    }
+                }
+                if let Some((size, mtime)) = file_stat(&outcome.path) {
+                    let identity = crate::file_ops::identity(&outcome.path);
+                    let _ = shell.search.ask(json!({
+                        "op": "picture_changed", "path": target,
+                        "size": size, "mtime": mtime,
+                        "inode": identity.map(|(inode, _)| inode.to_string()),
+                        "device": identity.map(|(_, device)| device.to_string()),
+                        "before": {"width": outcome.before_width, "height": outcome.before_height},
+                        "after": {"width": outcome.width, "height": outcome.height},
+                        "rotate": rotate_degrees, "flip": flip_name,
+                    })).await;
+                }
             }
             Ok(json!({
-                "path": outcome.path.display().to_string(),
+                "path": target,
                 "width": outcome.width, "height": outcome.height,
                 "before": outcome.bytes_before, "after": outcome.bytes_after, "lossless": outcome.lossless,
                 "converted": outcome.converted,
@@ -1385,6 +1430,7 @@ async fn edit_picture(app: AppHandle, shell: State<'_, Arc<Shell>>, path: String
         Ok(Err(error)) => Err(error),
         Err(error) => Err(error),
     };
+    shell.picture_edit.store(false, Ordering::SeqCst);
     later(&app, run_index);
     answer
 }
@@ -1395,41 +1441,74 @@ fn undo_state() -> Value {
     json!({ "count": image_edit::undo_count() })
 }
 
-/// Puts the last edited picture back (Ctrl+Z in the window); `path` is null when there is nothing to undo. A format
-/// conversion's new path moves the index and the faces back to the restored one, so the person's label stays with the
-/// photo.
+/// Puts the last edited picture back (Ctrl+Z in the window); `path` is null when there is nothing to undo. A turn,
+/// flip or resize moves the faces back by the inverse geometry; a format conversion moves the row and the labels back
+/// to the restored name. A crop is a new picture, so undo restores only its bytes: its tags and names were dropped when
+/// it was made.
 #[tauri::command]
 async fn undo_image_edit(app: AppHandle, shell: State<'_, Arc<Shell>>) -> Result<Value, String> {
     let shell = shell.inner().clone();
-    // The same bounce as the save: the face worker must not scan the restored file between the undo and the move back.
+    shell.picture_edit.store(true, Ordering::SeqCst);
+    let _editing = PictureEdit(shell.clone());
     shell.index.stop();
-    let result = tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
-        let path = image_edit::undo()?;
-        let size = path.as_deref().and_then(|path| image::image_dimensions(path).ok());
-        Ok(json!({
-            "path": path.map(|path| path.display().to_string()),
-            "width": size.map(|(width, _)| width), "height": size.map(|(_, height)| height),
-        }))
-    })
-    .await
-    .map_err(|error| error.to_string());
+    let result = tauri::async_runtime::spawn_blocking(image_edit::undo)
+        .await
+        .map_err(|error| error.to_string());
     let answer = match result {
-        Ok(Ok(value)) => {
-            let pair = shell.last_conversion.lock().unwrap().take();
-            if let Some((from, to)) = pair {
-                if value["path"].as_str() == Some(from.as_str()) {
-                    if let Ok(item) = crate::file_ops::move_item(&to, Path::new(&from)) {
-                        let _ = shell.search.ask(json!({"op": "file_op", "kind": "move", "items": [item]})).await;
-                    }
+        Ok(Ok(Some(undone))) => {
+            let path = undone.path.display().to_string();
+            if undone.crop {
+                // The restored file is the old picture again: the cropped row's tags/faces are gone, and the index
+                // adds the restored one as a new file. A conversion's new name is the row that remains.
+                let stale = undone.added.as_ref().map(|added| added.display().to_string()).unwrap_or_else(|| path.clone());
+                let _ = shell.search.ask(json!({"op": "file_op", "kind": "delete",
+                                                "items": [{"from": stale}]})).await;
+            } else {
+                if let Some(added) = &undone.added {
+                    // The edited file is already in the Recycle Bin; the row only needs its size/date, which the undo
+                    // entry kept, to follow the restored name without reading anything again.
+                    let item = json!({"from": added.display().to_string(), "to": path,
+                                      "size": undone.edited_size, "mtime": undone.edited_mtime});
+                    let _ = shell.search.ask(json!({"op": "file_op", "kind": "move", "items": [item]})).await;
+                }
+                if let Some((size, mtime)) = file_stat(&undone.path) {
+                    let identity = crate::file_ops::identity(&undone.path);
+                    let flip = match undone.flip {
+                        Some(image_edit::Flip::Horizontal) => Some("horizontal"),
+                        Some(image_edit::Flip::Vertical) => Some("vertical"),
+                        None => None,
+                    };
+                    let _ = shell.search.ask(json!({
+                        "op": "picture_changed", "path": path,
+                        "size": size, "mtime": mtime,
+                        "inode": identity.map(|(inode, _)| inode.to_string()),
+                        "device": identity.map(|(_, device)| device.to_string()),
+                        "before": {"width": undone.after_width, "height": undone.after_height},
+                        "after": {"width": undone.before_width, "height": undone.before_height},
+                        "rotate": (360 - undone.rotate).rem_euclid(360), "flip": flip,
+                    })).await;
                 }
             }
-            Ok(value)
+            let size = image::image_dimensions(&undone.path).ok();
+            Ok(json!({
+                "path": path,
+                "width": size.map(|(width, _)| width), "height": size.map(|(_, height)| height),
+            }))
         }
+        Ok(Ok(None)) => Ok(json!({ "path": Value::Null, "width": Value::Null, "height": Value::Null })),
         Ok(Err(error)) => Err(error),
         Err(error) => Err(error),
     };
+    shell.picture_edit.store(false, Ordering::SeqCst);
     later(&app, run_index);
     answer
+}
+
+/// A file's size and modification time as the index and the face store keep them.
+fn file_stat(path: &Path) -> Option<(i64, f64)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let mtime = metadata.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64();
+    Some((metadata.len() as i64, mtime))
 }
 
 /// Save Frame…: the helper renders the frame at `loc` at the video's own size (not the preview's 2048 px), and the
@@ -2001,6 +2080,7 @@ fn setup(app: &mut tauri::App, options: Options) -> Result<(), Box<dyn std::erro
         transfer_state: Mutex::new(json!({"state": "idle"})),
         models_busy: AtomicBool::new(false),
         index_busy: AtomicBool::new(false),
+        picture_edit: AtomicBool::new(false),
         index_move: Mutex::new(()),
         model_state: Mutex::new(json!({"state": "checking"})),
         watcher: Mutex::new(None),
@@ -2018,7 +2098,6 @@ fn setup(app: &mut tauri::App, options: Options) -> Result<(), Box<dyn std::erro
         manual_indexing: AtomicBool::new(false),
         window_inner: Mutex::new(None),
         people_inner: Mutex::new(None),
-        last_conversion: Mutex::new(None),
         preview_width: Mutex::new(None),
         window_search: Mutex::new(None),
         pending_folders: Mutex::new(Vec::new()),
@@ -2273,6 +2352,11 @@ fn run_index(app: &AppHandle) {
 /// walking every chosen folder would take as long as the whole index.
 fn index_changed(app: &AppHandle, paths: &[PathBuf]) {
     let shell = app.state::<Arc<Shell>>();
+    // A picture being written is not a change to reconcile now: its command tells the rows and the faces, then starts
+    // the helper itself. Starting it here would read the half-described file first.
+    if shell.picture_edit.load(Ordering::SeqCst) {
+        return;
+    }
     let _moving = shell.index_move.lock().unwrap_or_else(|error| error.into_inner());
     if !may_index(&shell) {
         return;
