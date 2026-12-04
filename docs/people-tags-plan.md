@@ -238,10 +238,22 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
     while it is up; otherwise the arrows move through the tab's faces or photos, Enter opens the file in the app that
     owns it, and Space, Esc or a click outside closes it. Double-click also opens the file, as the results window does.
     The old People lightbox and its face box are gone: the shared preview shows the photo whole, exactly as the
-    results window does (the face is not marked there). **Hovering** a face's crop or a photo tile for 300 ms shows the
-    results window's peek (`shell/ui/peek.js` + `peek.css`), the same size, placement, caption and screen-pixel render,
-    without moving the cursor or ticking anything; it hides on leave, scroll, click or a key and falls back to the
-    helper's render when the web view can't decode the file.
+    results window does (the face is not marked there). The picture is fitted to both sides of the sheet (the editor's
+    canvas used to take the full width and overflow the stage, cropping tall pictures); the wheel zooms around the
+    pointer, a drag pans the zoomed picture, and an edit redraws it at fit, as in Image Sorter. **Hovering** a face's
+    crop or a photo tile for 300 ms shows the results window's peek (`shell/ui/peek.js` + `peek.css`), the same size,
+    placement, caption and screen-pixel render, without moving the cursor or ticking anything; it hides on leave,
+    scroll, click or a key and falls back to the helper's render when the web view can't decode the file.
+  - **Editing a photo against its faces** (tested on a copy of a labelled real photo in a scratch index): a save
+    bounces the index helper, so the face worker re-reads the picture. A **same-path crop that removes the face**
+    drops its face row; the label loses its link but keeps its own anchor, name and person and appears in **Needs
+    review** (label 16, Peyton, 31 s in the test); the person's album joins only linked faces, so the photo leaves it
+    until the label is cleared or reattached, and the unnamed group loses the face. **Undo** restores the file and the
+    face worker reattaches the label: the album returns, the review empties (7 s in the test). The review card keeps the
+    label's old box, which is the old place on the new picture; the person clears it. A **format conversion** (a new
+    name) moves the index row and the face rows to the new path; on the same scratch test the confirmed name still came
+    back as an `auto` suggestion, so the move is not yet preserving the `group`/`user` source — open. The editor and the
+    menu's rotate both bounce the index for the same reason.
   - **The person card** lays its buttons on their own row (they covered the counts and aliases).
   - **One batch bar, the results window's, in every tab**: Select All / Deselect All, Copy Paths, Copy To…, Move To…,
     Delete, Selected to TC and All to TC at the bottom of the window (the face-naming actions — This is…, New person…,

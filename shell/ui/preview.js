@@ -97,6 +97,80 @@ function bigEditor(hit, dims, host) {
   state.isDirty = dirty;
   const KIND = { turn: "turn", crop: "crop", size: "size", format: "format" };
 
+  // The picture is fitted to the stage (both sides), then the wheel zooms it around the pointer and a drag pans it,
+  // as in Image Sorter. Crop mode hands the canvas to Cropper, which has its own zoom; the view goes back to fit when
+  // an edit redraws it.
+  let zoom = 1, panX = 0, panY = 0, panning = false, panStart = null;
+  function applyView() {
+    canvas.style.transformOrigin = "center center";
+    canvas.style.transform = zoom === 1 && !panX && !panY ? "" : `translate(${panX}px, ${panY}px) scale(${zoom})`;
+    canvas.style.cursor = zoom > 1 ? "grab" : "";
+  }
+  function clampPan() {
+    const width = canvas.clientWidth * zoom, height = canvas.clientHeight * zoom;
+    const maxX = Math.max(0, (width - stage.clientWidth) / 2);
+    const maxY = Math.max(0, (height - stage.clientHeight) / 2);
+    panX = Math.max(-maxX, Math.min(maxX, panX));
+    panY = Math.max(-maxY, Math.min(maxY, panY));
+  }
+  function fitCanvas() {
+    if (!state.ready) return;
+    const roomWidth = Math.max(1, stage.clientWidth - 32);
+    const roomHeight = Math.max(1, stage.clientHeight - 32);
+    const scale = Math.min(1, roomWidth / canvas.width, roomHeight / canvas.height);
+    canvas.style.width = `${Math.max(1, Math.round(canvas.width * scale))}px`;
+    canvas.style.height = `${Math.max(1, Math.round(canvas.height * scale))}px`;
+    applyView();
+  }
+  function resetView() {
+    zoom = 1;
+    panX = panY = 0;
+    applyView();
+  }
+  function zoomTo(deltaY, anchorX, anchorY) {
+    const old = zoom;
+    zoom = Math.max(0.1, Math.min(10, zoom + (deltaY < 0 ? 0.1 : -0.1)));
+    if (zoom === old) return;
+    const rect = stage.getBoundingClientRect();
+    const ox = rect.left + rect.width / 2, oy = rect.top + rect.height / 2;
+    const k = zoom / old;
+    panX = panX * k + (anchorX - ox) * (1 - k);
+    panY = panY * k + (anchorY - oy) * (1 - k);
+    clampPan();
+    applyView();
+  }
+  stage.addEventListener("wheel", (event) => {
+    if (state.cropping || !state.ready) return;
+    event.preventDefault();
+    zoomTo(event.deltaY, event.clientX, event.clientY);
+  }, { passive: false });
+  stage.addEventListener("pointerdown", (event) => {
+    if (state.cropping || event.button !== 0 || zoom <= 1) return;
+    event.preventDefault();
+    panning = true;
+    panStart = { x: event.clientX, y: event.clientY, panX, panY };
+    stage.setPointerCapture(event.pointerId);
+    canvas.style.cursor = "grabbing";
+  });
+  stage.addEventListener("pointermove", (event) => {
+    if (!panning) return;
+    panX = panStart.panX + (event.clientX - panStart.x);
+    panY = panStart.panY + (event.clientY - panStart.y);
+    clampPan();
+    applyView();
+  });
+  const stopPan = () => {
+    if (!panning) return;
+    panning = false;
+    panStart = null;
+    canvas.style.cursor = zoom > 1 ? "grab" : "";
+  };
+  stage.addEventListener("pointerup", stopPan);
+  stage.addEventListener("pointercancel", stopPan);
+  const onResize = () => { if (bigEditorState === state && !state.cropping) fitCanvas(); };
+  window.addEventListener("resize", onResize);
+  state.onClose = () => window.removeEventListener("resize", onResize);
+
   // The turned, flipped picture at the preview's own resolution; the crop and the size are then cut out of it, so the
   // screen shows exactly what Save writes.
   const draw = () => {
@@ -125,6 +199,9 @@ function bigEditor(hit, dims, host) {
     context.drawImage(turnedCanvas,
       cut.x * scale, cut.y * scale, cut.width * scale, cut.height * scale,
       0, 0, canvas.width, canvas.height);
+    zoom = 1;
+    panX = panY = 0;
+    fitCanvas();
     update();
   };
 
@@ -624,6 +701,56 @@ function bigEditor(hit, dims, host) {
     };
     image.ondblclick = () => host.open(hit);
     view.append(image);
+    // Wheel zoom around the pointer and drag pan when zoomed, as in Image Sorter; a fit-scale picture cannot move.
+    let zoom = 1, panX = 0, panY = 0, panning = false, start = null;
+    const applyView = () => {
+      image.style.transformOrigin = "center center";
+      image.style.transform = zoom === 1 && !panX && !panY ? "" : `translate(${panX}px, ${panY}px) scale(${zoom})`;
+      view.style.cursor = zoom > 1 ? "grab" : "";
+    };
+    const clamp = () => {
+      const width = image.clientWidth * zoom, height = image.clientHeight * zoom;
+      const maxX = Math.max(0, (width - view.clientWidth) / 2);
+      const maxY = Math.max(0, (height - view.clientHeight) / 2);
+      panX = Math.max(-maxX, Math.min(maxX, panX));
+      panY = Math.max(-maxY, Math.min(maxY, panY));
+    };
+    view.addEventListener("wheel", (event) => {
+      event.preventDefault();
+      const old = zoom;
+      zoom = Math.max(0.1, Math.min(10, zoom + (event.deltaY < 0 ? 0.1 : -0.1)));
+      if (zoom === old) return;
+      const rect = view.getBoundingClientRect();
+      const ox = rect.left + rect.width / 2, oy = rect.top + rect.height / 2;
+      const k = zoom / old;
+      panX = panX * k + (event.clientX - ox) * (1 - k);
+      panY = panY * k + (event.clientY - oy) * (1 - k);
+      clamp();
+      applyView();
+    }, { passive: false });
+    view.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || zoom <= 1) return;
+      event.preventDefault();
+      panning = true;
+      start = { x: event.clientX, y: event.clientY, panX, panY };
+      view.setPointerCapture(event.pointerId);
+      view.style.cursor = "grabbing";
+    });
+    view.addEventListener("pointermove", (event) => {
+      if (!panning) return;
+      panX = start.panX + (event.clientX - start.x);
+      panY = start.panY + (event.clientY - start.y);
+      clamp();
+      applyView();
+    });
+    const stopPan = () => {
+      if (!panning) return;
+      panning = false;
+      start = null;
+      view.style.cursor = zoom > 1 ? "grab" : "";
+    };
+    view.addEventListener("pointerup", stopPan);
+    view.addEventListener("pointercancel", stopPan);
     return view;
   }
 
@@ -710,6 +837,7 @@ function bigEditor(hit, dims, host) {
   }
 
   function reset() {
+    bigEditorState?.onClose?.();
     closeBigCropper();
     bigEditorState = null;
     bigPendingTool = null;

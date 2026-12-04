@@ -516,7 +516,7 @@ fn dataless(_: &std::fs::Metadata) -> bool {
 
 /// What the search helper is told about one moved file: its new path, and the identity of the new place (a move to
 /// another volume gives it another device and inode). See `SearchService`'s `file_op`.
-fn move_item(from: &str, to: &Path) -> Result<Value, String> {
+pub(crate) fn move_item(from: &str, to: &Path) -> Result<Value, String> {
     let metadata = std::fs::metadata(to).map_err(|error| format!("the new file can't be read: {error}"))?;
     let mut item = json!({"from": from, "to": path_text(to), "size": metadata.len()});
     if let Some(mtime) = modified(&metadata) {
