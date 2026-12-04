@@ -153,16 +153,22 @@ function run(immediate = false) {
   // must not throw away the person's ticks: only a different search or filter starts with nothing chosen.
   const searchKey = [code ? "code" : "", state.filter ?? "", state.like ?? "", text, ...tags].join("\u0000");
   const sameQuery = searchKey === state.searchKey;
+  // A rerun keeps the list the person has, not just its first page: asking for the rows already loaded puts the
+  // cursor and the ticks back where they were instead of hiding them below page one.
+  const restore = sameQuery ? state.nextOffset : 0;
   const previous = state.selection;
   const wasChosen = state.selected.size;
   if (!sameQuery) clearSelection(false);
   // Ticks belong to what is visible: a new search may hide them in weak or hidden results, so they go - said out loud.
   if (wasChosen && !sameQuery) setNote(`Selection cleared: ${countOf(wasChosen, "file")} chosen, and the search changed`);
-  // Find similar's look-alike groups belong to the query that is going; a new one starts them fresh.
-  clearGroups();
-  state.groupOpen.clear();
-  state.expandAll = false;
-  state.groupTries = 0;
+  // Find similar's look-alike groups belong to the query that is going; a new one starts them fresh. A rerun keeps
+  // the groups the person opened, so nothing folds under them on its own.
+  if (!sameQuery) {
+    clearGroups();
+    state.groupOpen.clear();
+    state.expandAll = false;
+    state.groupTries = 0;
+  }
   state.codePhase = null;
   if ((!typed && !tags.length) || (code && (!state.info.hasCode || !text))) {
     Object.assign(state, { ranked: [], weaker: [], counts: {}, hasResults: false, selection: null, like: null,
@@ -202,7 +208,8 @@ function run(immediate = false) {
       const readyAt = state.ready;
       const all = await ask({ op: "search", q: text, code, meaning: Boolean(text) && !state.like,
                               ...(tags.length ? { tags } : {}),
-                              limit: LIMIT, tier_cutoffs: [base.visible, base.weak],
+                              limit: sameQuery ? Math.max(LIMIT, restore) : LIMIT,
+                              tier_cutoffs: [base.visible, base.weak],
                               ...(filter?.kinds ? { kinds: filter.kinds } : {}),
                               ...(filter?.section ? { section: filter.section } : {}),
                               ...(state.like && !code ? { like: state.like } : {}),
@@ -236,15 +243,19 @@ function run(immediate = false) {
       // The model or the vectors became ready while this request was in flight (the helper's event can reach the page
       // first): this answer is words only, so ask again rather than leave that on screen.
       if (state.warming && state.ready !== readyAt) {
-        run();
-        return;
+        // The first answer was words only because the model was still loading. Re-running changes the list under the
+        // person; do it only while they haven't started on it. Otherwise the words stay until they search again.
+        if (!state.selected.size && !state.navigated) {
+          run();
+          return;
+        }
+        setNote("The meaning search is ready; search again to use it");
       }
-      // A new query starts at its best result (the comment above `sameQuery`): the preview beside the list shows the
-      // first row. The same query run again stays on the file the person was on, if it's still there.
-      if (!sameQuery || !rows().some((hit) => hit.path === state.selection)) {
-        state.selection = rows()[0]?.path ?? null;
-      }
+      // A new query starts at its best result; the same query keeps the cursor exactly where the person left it.
+      if (!sameQuery || !state.selection) state.selection = rows()[0]?.path ?? null;
+      const scroll = sameQuery ? $content.scrollTop : null;
       render();
+      if (scroll != null) $content.scrollTop = scroll;
       // Find similar: what looks alike among these results, folded into groups (the helper answers from its
       // fingerprints; pictures without one get theirs as it goes).
       refreshGroups();
@@ -363,13 +374,15 @@ function loadMore(auto = false) {
       if (generation !== state.generation) return;
       if (state.matchesGeneration != null && reply.generation != null
           && reply.generation !== state.matchesGeneration) {
-        // The index changed under the list: mixing two rankings would skip or repeat files.
-        run();
-        return;
+        // The index moved between pages. Add this page to the list the person is working with: running the search
+        // again would replace that list and move the cursor. Duplicates are filtered below; shifted offsets may repeat
+        // or skip a file, which the next search settles.
+        state.matchesGeneration = reply.generation;
       }
       if (reply.meaning != null && reply.meaning !== state.meaning) {
-        // The encoder stopped (or came back) between pages: a keyword page and a meaning page are different rankings.
-        run();
+        // A keyword page and a meaning page are different rankings. Keep the list the person has; a new search will
+        // read the mode in use now.
+        setNote("The search mode changed; the list was left as it is");
         return;
       }
       const seen = new Set([...state.ranked, ...state.weaker].map((hit) => hit.path));
@@ -397,7 +410,6 @@ function loadMore(auto = false) {
       } else if (pageWeak.length) {
         updateWeakerToggle();
       }
-      if (!rows().some((hit) => hit.path === state.selection)) state.selection = rows()[0]?.path ?? null;
       renderBar();
       renderSide();
       renderStatus();
@@ -771,28 +783,7 @@ function clearGroups() {
   state.expandAll = false;
 }
 
-/// What a fold leaves: a chosen file that is no longer shown leaves the selection, unless it is one of a group's
-/// copies folded under its representative — those stay chosen (that is what ticking the group is for), and the
-/// representative's badge says how many. The cursor moves to a picture that is shown.
-function settleSelection() {
-  const shown = new Set(rows().map((hit) => hit.path));
-  for (const path of [...state.selected]) {
-    if (shown.has(path)) continue;
-    const group = groupOf(path);
-    if (group && group[0] !== path && shown.has(group[0])) continue;
-    state.selected.delete(path);
-  }
-  if (state.anchor && !shown.has(state.anchor)) {
-    const group = groupOf(state.anchor);
-    state.anchor = group && shown.has(group[0]) ? group[0] : null;
-  }
-  if (state.selection && !shown.has(state.selection)) {
-    // A folded copy keeps the cursor on the picture it folds under, not at the top of the list.
-    const group = groupOf(state.selection);
-    state.selection = group && shown.has(group[0]) ? group[0] : (rows()[0]?.path ?? null);
-  }
-}
-
+/// Folding and grouping never change what is chosen or where the cursor is; only the person's own actions do.
 /// The helper's look-alike groups for what the list shows, then a redraw. Pictures an index made before schema 7 has
 /// no fingerprint for get one a few at a time (the helper's short budget), so the window asks again while that makes
 /// progress instead of waiting for a whole-index pass.
@@ -831,7 +822,6 @@ async function refreshGroups() {
     if (generation !== state.generation) return;
     clearGroups();
   }
-  settleSelection();
   const scroll = $content.scrollTop;
   renderContent();
   $content.scrollTop = scroll;
@@ -846,7 +836,6 @@ async function refreshGroups() {
 
 /// Redraws what a change to the grouping touches, keeping the scroll place (opening a group must not jump the list).
 function redrawGroups() {
-  settleSelection();
   painted = null;
   const scroll = $content.scrollTop;
   renderContent();
@@ -866,8 +855,6 @@ function toggleGroup(group) {
     state.expandAll = false;
   }
   state.groupOpen.set(group[0], opening);
-  // Folding with the cursor on a copy: it lands on the picture the group folds under, not at the top of the list.
-  if (!opening && state.selection && group.includes(state.selection)) state.selection = group[0];
   redrawGroups();
 }
 
@@ -885,7 +872,6 @@ function applyGrouping() {
   } else {
     refreshGroups();
   }
-  settleSelection();
   painted = null;
   const scroll = $content.scrollTop;
   renderContent();
@@ -947,8 +933,15 @@ function renderGroups() {
   if (document.activeElement !== $("group-difference")) $("group-difference").value = state.groupDifference;
 }
 
-function selectedHit() {  const shown = rows();
-  return shown.find((hit) => hit.path === state.selection) ?? shown[0] ?? null;
+/// Every loaded result, folded or not: the person's cursor and ticks may point into a fold, and hiding rows must not
+/// make them disappear from the side pane or from a batch operation.
+function allHits() {
+  return [...state.ranked, ...state.weaker, ...state.hidden];
+}
+
+function selectedHit() {
+  const known = allHits();
+  return known.find((hit) => hit.path === state.selection) ?? rows()[0] ?? known[0] ?? null;
 }
 
 // MARK: Drawing
@@ -1409,11 +1402,7 @@ function weakerToggle() {
   toggle.onmousedown = (event) => event.preventDefault();
   toggle.onclick = () => {
     state.showWeaker = !state.showWeaker;
-    // The weaker ones folded away take their files out of what's chosen.
-    const left = new Set(rows().map((hit) => hit.path));
-    for (const path of state.selected) if (!left.has(path)) state.selected.delete(path);
-    if (state.anchor && !left.has(state.anchor)) state.anchor = null;
-    if (!rows().some((hit) => hit.path === state.selection)) state.selection = rows()[0]?.path ?? null;
+    // A fold hides rows; it never takes a chosen file away or moves the cursor.
     const scroll = $content.scrollTop;
     renderContent();
     $content.scrollTop = scroll;
@@ -1433,11 +1422,7 @@ function hiddenToggle() {
   toggle.onmousedown = (event) => event.preventDefault();
   toggle.onclick = () => {
     state.showHidden = !state.showHidden;
-    // The hidden ones folded away take their files out of what's chosen, as the weaker fold does.
-    const left = new Set(rows().map((hit) => hit.path));
-    for (const path of state.selected) if (!left.has(path)) state.selected.delete(path);
-    if (state.anchor && !left.has(state.anchor)) state.anchor = null;
-    if (!rows().some((hit) => hit.path === state.selection)) state.selection = rows()[0]?.path ?? null;
+    // A fold hides rows; it never takes a chosen file away or moves the cursor.
     const scroll = $content.scrollTop;
     renderContent();
     $content.scrollTop = scroll;
@@ -1677,8 +1662,7 @@ function operable() {
 /// The chosen results, in the order they're shown (a path chosen and since gone is left out). Folded copies count:
 /// an operation on a group acts on all of it, not only on the representative left in sight.
 function selectedHits() {
-  const known = [...state.ranked, ...(state.showWeaker ? state.weaker : []), ...(state.showHidden ? state.hidden : [])];
-  const byPath = new Map(known.map((hit) => [hit.path, hit]));
+  const byPath = new Map(allHits().map((hit) => [hit.path, hit]));
   return [...state.selected].map((path) => byPath.get(path)).filter(Boolean);
 }
 
@@ -3842,7 +3826,6 @@ $("toggle-view").onmousedown = (event) => event.preventDefault();
 $("toggle-view").onclick = () => {
   state.view = state.view === "grid" ? "table" : "grid";
   updateViewButton();
-  settleSelection();
   renderContent();
   renderGroups();
 };
@@ -4221,7 +4204,10 @@ tauri.event.listen("helper", ({ payload }) => {
     || (event.event === "encoder" && event.state === "ready");
   if (!arrived) return;
   state.ready += 1;
-  if (state.warming && state.query.trim()) run();
+  if (!state.warming || !state.query.trim()) return;
+  // Re-running replaces the list: only do it before the person has chosen or moved through the words-only answer.
+  if (!state.selected.size && !state.navigated) run();
+  else setNote("The meaning search is ready; search again to use it");
 });
 
 window.addEventListener("focus", () => ask({ op: "prewarm" }).catch(() => {}));
