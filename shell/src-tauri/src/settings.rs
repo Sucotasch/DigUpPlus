@@ -57,6 +57,8 @@ pub struct Settings {
     pub delete_code_index: bool,
     /// Where the window was left, for the next time it opens.
     pub window: Option<WindowPlace>,
+    /// Where the People window was left, for the next time it opens (a size, kept apart from the main window's).
+    pub people: Option<WindowPlace>,
     /// A click on the tray icon (Windows): "panel" shows the search panel, anything else opens the window.
     pub tray_click: String,
     /// The model runs on the processor even where the graphics card measured faster (Settings → General): for a card

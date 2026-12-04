@@ -16,6 +16,8 @@ let tab = "groups";
 let people = [];
 /// null until `settings_info` answers; false shows the "turn it on" card instead of the tabs' errors.
 let facesOn = null;
+/// Total Commander's program, from `settings_info`; null hides its two buttons.
+let tc = null;
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -93,34 +95,72 @@ function faceCanvas(crop) {
   const canvas = el("canvas", { title: crop.path.split(/[\\/]/).pop() });
   canvas.dataset.face = String(crop.id);
   drawFace(canvas, crop);
-  canvas.ondblclick = () => openPicture(crop.path, crop);
+  canvas.ondblclick = () => openPath(crop.path);
   return canvas;
 }
 
 // MARK: The whole picture
 
-/// A face is cut out of a photo; this shows the photo itself, with the face marked, on a double-click or Space.
+/// A face is cut out of a photo; Space shows the photo itself, with the face marked, as the results window's big
+/// preview does. The arrows move through what the tab shows, and Enter opens the photo in its own app.
 let lightbox = null;
+let lightboxItems = [];
+let lightboxAt = 0;
+let lightboxToken = 0;
 
-function closePicture() {
+function closePictureElement() {
   if (lightbox) lightbox.remove();
   lightbox = null;
 }
 
-async function openPicture(path, crop) {
-  closePicture();
-  const image = el("img", { alt: "", title: path });
+function closePicture() {
+  lightboxToken += 1;   // an answer still on its way for the old picture is dropped
+  closePictureElement();
+  lightboxItems = [];
+  lightboxAt = 0;
+}
+
+/// The results window's Enter and double-click: the file in the app that owns it, not an internal viewer.
+function openPath(path) {
+  invoke("open_path", { path }).catch((error) => say(String(error), true));
+}
+
+function openPicture(path, crop = null) {
+  const items = tab === "groups"
+    ? [...faceTiles.values()].map((tile) => ({ path: tile.crop.path, crop: tile.crop }))
+    : [...photoTiles.keys()].map((shown) => ({ path: shown, crop: null }));
+  let at = items.findIndex((item) => item.path === path && (!crop || item.crop?.id === crop.id));
+  if (at < 0) { items.push({ path, crop }); at = items.length - 1; }
+  lightboxItems = items;
+  lightboxAt = at;
+  showPicture();
+}
+
+function stepPicture(step) {
+  if (!lightboxItems.length) return;
+  lightboxAt = (lightboxAt + step + lightboxItems.length) % lightboxItems.length;
+  showPicture();
+}
+
+async function showPicture() {
+  closePictureElement();
+  const item = lightboxItems[lightboxAt];
+  if (!item) return;
+  const token = ++lightboxToken;
+  const image = el("img", { alt: "", title: item.path });
   const frame = el("div", { class: "lightbox-frame" }, image);
-  const overlay = el("div", { class: "lightbox", title: "Click outside or press Esc to close" }, frame);
+  const overlay = el("div", { class: "lightbox", title: "Click outside, Space or Esc to close" }, frame);
   overlay.onclick = (event) => { if (event.target === overlay) closePicture(); };
   document.body.append(overlay);
   lightbox = overlay;
   try {
     // `render` turns the picture the right way up and keeps its size when it is small.
-    const rendered = await ask({ op: "render", path, kind: "image", pixels: PICTURE_SIDE });
+    const rendered = await ask({ op: "render", path: item.path, kind: "image", pixels: PICTURE_SIDE });
+    if (token !== lightboxToken) return;
     image.src = fileURL(rendered.image);
     await image.decode();
-    if (crop) {
+    if (token !== lightboxToken) return;
+    if (item.crop) {
       // The face boxes are in the prepared picture's pixels (its longer side PICTURE_SIDE): the same scale
       // drawFace uses, then the size the picture is shown at.
       const longer = Math.max(image.naturalWidth, image.naturalHeight);
@@ -128,19 +168,18 @@ async function openPicture(path, crop) {
       const scaleX = image.clientWidth / image.naturalWidth;
       const scaleY = image.clientHeight / image.naturalHeight;
       const mark = el("div", { class: "lightbox-box" });
-      mark.style.left = `${crop.x * toPhoto * scaleX}px`;
-      mark.style.top = `${crop.y * toPhoto * scaleY}px`;
-      mark.style.width = `${crop.w * toPhoto * scaleX}px`;
-      mark.style.height = `${crop.h * toPhoto * scaleY}px`;
+      mark.style.left = `${item.crop.x * toPhoto * scaleX}px`;
+      mark.style.top = `${item.crop.y * toPhoto * scaleY}px`;
+      mark.style.width = `${item.crop.w * toPhoto * scaleX}px`;
+      mark.style.height = `${item.crop.h * toPhoto * scaleY}px`;
       frame.append(mark);
     }
   } catch (error) {
+    if (token !== lightboxToken) return;
     say(String(error), true);
     closePicture();
   }
 }
-
-window.addEventListener("keydown", (event) => { if (event.key === "Escape") closePicture(); });
 
 // MARK: Choosing faces
 
@@ -152,6 +191,7 @@ let faceSelected = new Set();     // ticked face ids
 let faceAnchor = null;            // where a Shift+click starts
 let faceCursor = null;            // the face under the last click
 let bansToken = 0;
+let bansFor = null;             // the face selection the ban list was fetched for
 let singleInput = null, singleName = null, singleIDs = new Set();
 let singlesCardElement = null;
 let newPersonFor = null;        // the selection the inline "New person" form is open for
@@ -184,15 +224,6 @@ function faceTile(crop, group) {
     cell.focus({ preventScroll: true });
     pickFace(crop, event);
   };
-  cell.onkeydown = (event) => {
-    if (event.target.closest("button, input, select")) return;   // the checkbox's own Space/Enter is its own
-    if (event.key === " " || event.key === "Spacebar") { event.preventDefault(); toggleFace(crop.id); }
-    else if (event.key === "Enter") { event.preventDefault(); openPicture(crop.path, crop); }
-    else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
-      event.preventDefault();
-      selectAllFaces();
-    }
-  };
   faceTiles.set(crop.id, { crop, group, element: cell });
   return cell;
 }
@@ -216,14 +247,14 @@ function pickFace(crop, event) {
 
 function toggleFace(id) {
   if (faceSelected.has(id)) faceSelected.delete(id);
-  else faceSelected.add(id);
-  faceAnchor = id;
+  else { faceSelected.add(id); faceAnchor = id; }
   faceCursor = id;
   paintFaceSelection();
 }
 
 function selectAllFaces() {
   faceSelected = new Set(visibleFaceIDs());
+  faceAnchor = faceCursor;
   paintFaceSelection();
 }
 
@@ -274,6 +305,7 @@ async function updateGroupCount(id) {
       dropCardFaces(record.card);
       record.card.remove();
       groupCards.delete(id);
+      renderBatch();
       return;
     }
     record.group.faces = info.total;
@@ -284,10 +316,12 @@ async function updateGroupCount(id) {
       const reply = await ask({ op: "faces_group", group: id, limit: 6 });
       for (const crop of reply.faces) record.grid.append(faceTile(crop, id));
     }
+    renderBatch();
   } catch {
     dropCardFaces(record.card);
     record.card.remove();
     groupCards.delete(id);
+    renderBatch();
   }
 }
 
@@ -336,6 +370,7 @@ async function updateFaceBatchBans(tiles) {
         drop.onclick = async () => {
           try {
             await ask({ op: "faces_clear_ban", face: ban.face, group: ban.group });
+            bansFor = null;
             await updateFaceBatch();
           } catch (error) { say(String(error), true); }
         };
@@ -348,14 +383,17 @@ async function updateFaceBatchBans(tiles) {
 }
 
 function updateFaceBatch() {
-  const bar = $("face-batch");
   const tiles = selectedFaceTiles();
-  bar.hidden = tiles.length === 0;
+  const row = $("batch-face");
+  row.hidden = tiles.length === 0;
   if (tiles.length === 0) {
     $("face-batch-count").textContent = "";
     $("face-batch-bans").hidden = true;
     $("face-batch-new").hidden = true;
     newPersonFor = null;
+    bansFor = null;
+    bansToken += 1;
+    renderBatch();
     return;
   }
   const signature = tiles.map((tile) => tile.crop.id).sort((a, b) => a - b).join(",");
@@ -379,7 +417,12 @@ function updateFaceBatch() {
     ? "These faces are not part of this group (they stay available as singles)"
     : "Select faces inside one group to leave that group";
   $("face-batch-ignore").hidden = false;
-  updateFaceBatchBans(tiles);
+  // The ban list costs a request: fetch it when the selection changes, not on every cursor move.
+  if (signature !== bansFor) {
+    bansFor = signature;
+    updateFaceBatchBans(tiles);
+  }
+  renderBatch();
 }
 
 $("face-batch-person").onchange = async () => {
@@ -446,6 +489,7 @@ $("face-batch-clear-bans").onclick = async () => {
   try {
     await ask({ op: "faces_clear_bans", faces: tiles.map((tile) => tile.crop.id) });
     say("Bans cleared; the next grouping may place them again");
+    bansFor = null;
     await updateFaceBatch();
   } catch (error) { say(String(error), true); }
 };
@@ -459,8 +503,6 @@ $("face-batch-ignore").onclick = async () => {
     await refreshAfterFaces(tiles);
   } catch (error) { say(String(error), true); }
 };
-
-$("face-batch-clear").onclick = () => { faceSelected.clear(); paintFaceSelection(); };
 
 // MARK: The groups to name
 
@@ -496,10 +538,12 @@ async function renderGroups() {
         shown += next.groups.length;
         $("groups-count").textContent = String(next.total);
         if (shown >= next.total || next.groups.length === 0) more.remove();
+        renderBatch();
       } catch (error) { say(String(error), true); }
     };
     box.append(more);
   }
+  renderBatch();
 }
 
 /// The faces no group holds, offered one by one. A click puts the cursor on one (the name field acts on it); ticking
@@ -525,6 +569,7 @@ function singlesCard(faces, total = faces.length) {
         loaded += next.faces.length;
         total = next.total ?? total;
         if (loaded >= total || next.faces.length === 0) more.remove();
+        renderBatch();
       } catch (error) { say(String(error), true); }
     };
     card.append(more);
@@ -606,11 +651,13 @@ function groupCard(group) {
             const next = await ask({ op: "faces_group", group: group.id, limit: 200, offset: shown.size });
             add(next.faces);
             if (next.total <= shown.size) more.remove();
+            renderBatch();
           } catch (error) { say(String(error), true); }
         };
         card.append(more);
       }
     } catch (error) { say(String(error), true); }
+    renderBatch();
   };
   const skip = el("button", { class: "link", title: "These are not faces of people to name (a poster, a pattern, a crowd)" }, "Not a person");
   skip.onclick = () => finish(() => ask({ op: "faces_ignore_group", group: group.id }), "Left out");
@@ -654,6 +701,7 @@ async function renderPeople() {
     for (const person of people) box.append(personCard(person));
   }
   if (review) box.append(review);
+  renderBatch();
 }
 
 function personCard(person) {
@@ -756,7 +804,7 @@ function personCard(person) {
 /// never rebuilds and the scroll place stays (`onChanged` only updates counts).
 function photoTile(entry, person, onChanged = () => {}, removeOnConfirm = false) {
   const image = el("img", { loading: "lazy", title: entry.path });
-  image.ondblclick = () => openPicture(entry.path);
+  image.ondblclick = () => openPath(entry.path);
   if (direct.test(entry.path)) image.src = fileURL(entry.path);
   else ask({ op: "render", path: entry.path, kind: "image", pixels: 256 }).then((r) => { image.src = fileURL(r.image); }).catch(() => {});
   const suggested = entry.source === "auto";
@@ -770,21 +818,12 @@ function photoTile(entry, person, onChanged = () => {}, removeOnConfirm = false)
     figure.focus({ preventScroll: true });
     pickPhoto(entry.path, event);
   };
-  figure.onkeydown = (event) => {
-    if (event.target.closest("button, input, select")) return;   // the tile's own buttons are their own
-    if (event.key === " " || event.key === "Spacebar") { event.preventDefault(); togglePhoto(entry.path); }
-    else if (event.key === "Enter") { event.preventDefault(); openPicture(entry.path); }
-    else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
-      event.preventDefault();
-      selectAllPhotos();
-    }
-  };
   const tile = { figure, drop: null };
-  const drop = () => {
+  const drop = (paint = true) => {
     forgetPhoto(entry.path, tile);
     figure.remove();
     onChanged("removed");
-    paintPhotoSelection();
+    if (paint) paintPhotoSelection();
   };
   tile.drop = drop;
   registerPhoto(entry.path, tile);
@@ -884,14 +923,14 @@ function pickPhoto(path, event) {
 
 function togglePhoto(path) {
   if (photoSelected.has(path)) photoSelected.delete(path);
-  else photoSelected.add(path);
-  photoAnchor = path;
+  else { photoSelected.add(path); photoAnchor = path; }
   photoCursor = path;
   paintPhotoSelection();
 }
 
 function selectAllPhotos() {
   photoSelected = new Set(visiblePhotoPaths());
+  photoAnchor = photoCursor;
   paintPhotoSelection();
 }
 
@@ -929,14 +968,172 @@ function paintPhotoSelection() {
       if (box) box.setAttribute("aria-checked", String(chosen));
     }
   }
-  updatePhotoBatch();
+  renderBatch();
 }
 
-function updatePhotoBatch() {
-  const count = photoSelected.size;
-  $("photo-batch").hidden = count === 0 || !isWindows;
-  $("photo-batch-count").textContent = count ? `${plural(count, "photo", "photos")} selected` : "";
-  for (const id of ["photo-batch-copy", "photo-batch-move", "photo-batch-delete"]) $(id).disabled = count === 0;
+// MARK: What the batch bar acts on
+
+// The results window's batch bar, for faces and photos: the same eight actions at the bottom. A face is a file too,
+// so a chosen face is its photo's path; several faces of one photo act on that photo once (chosenPaths dedupes).
+function activeKeys() {
+  if (tab === "groups") return [...faceTiles.keys()];
+  if (tab === "suggested" || tab === "album") return [...photoTiles.keys()];
+  return [];
+}
+
+function keyPath(key) {
+  if (tab === "groups") return faceTiles.get(key)?.crop.path ?? null;
+  return typeof key === "string" ? key : null;
+}
+
+function chosenKeys() {
+  return tab === "groups" ? [...faceSelected] : tab === "suggested" || tab === "album" ? [...photoSelected] : [];
+}
+
+function chosenPaths() {
+  const paths = new Set();
+  if (tab === "groups") {
+    for (const id of faceSelected) {
+      const tile = faceTiles.get(id);
+      if (tile) paths.add(tile.crop.path);
+    }
+  } else if (tab === "suggested" || tab === "album") {
+    for (const path of photoSelected) paths.add(path);
+  }
+  return [...paths];
+}
+
+function cursorKey() {
+  return tab === "groups" ? faceCursor : tab === "suggested" || tab === "album" ? photoCursor : null;
+}
+
+function cursorPath() {
+  const key = cursorKey();
+  return key == null ? null : keyPath(key);
+}
+
+/// Delete's paths: the ticked ones, or the one under the cursor, as the main window's Delete does.
+function operationPaths() {
+  const paths = chosenPaths();
+  if (!paths.length) {
+    const path = cursorPath();
+    if (path) paths.push(path);
+  }
+  return paths;
+}
+
+function activeColumns() {
+  if (tab === "groups") {
+    const grid = $("groups").querySelector(".faces");
+    if (!grid) return 3;
+    return Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length);
+  }
+  const grid = (tab === "album" ? $("album") : $("suggested")).querySelector(".photos");
+  if (!grid) return 1;
+  return Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length);
+}
+
+function setCursor(key) {
+  if (tab === "groups") faceCursor = key;
+  else photoCursor = key;
+  if (tab === "groups") paintFaceSelection();
+  else paintPhotoSelection();
+  const element = tab === "groups"
+    ? faceTiles.get(key)?.element
+    : photoTiles.get(key)?.[0]?.figure;
+  element?.focus({ preventScroll: true });
+  element?.scrollIntoView({ block: "nearest" });
+}
+
+function moveCursor(step) {
+  const keys = activeKeys();
+  if (!keys.length) return;
+  const at = keys.indexOf(cursorKey());
+  setCursor(keys[Math.max(0, Math.min(keys.length - 1, (at < 0 ? -1 : at) + step))]);
+}
+
+/// Shift+arrows: the range from where choosing started to the cursor now.
+function extendCursorSelection(step) {
+  const keys = activeKeys();
+  if (!keys.length) return;
+  const at = keys.indexOf(cursorKey());
+  if (at < 0) return;
+  const to = Math.max(0, Math.min(keys.length - 1, at + step));
+  if (tab === "groups") {
+    if (!faceAnchor || !keys.includes(faceAnchor)) faceAnchor = keys[to];
+    const from = Math.max(0, keys.indexOf(faceAnchor));
+    faceSelected.clear();
+    for (let index = Math.min(from, to); index <= Math.max(from, to); index += 1) faceSelected.add(keys[index]);
+  } else {
+    if (!photoAnchor || !keys.includes(photoAnchor)) photoAnchor = keys[to];
+    const from = Math.max(0, keys.indexOf(photoAnchor));
+    photoSelected.clear();
+    for (let index = Math.min(from, to); index <= Math.max(from, to); index += 1) photoSelected.add(keys[index]);
+  }
+  setCursor(keys[to]);
+}
+
+function toggleCurrent() {
+  const key = cursorKey();
+  if (key == null) return;
+  if (tab === "groups") toggleFace(key);
+  else if (tab === "suggested" || tab === "album") togglePhoto(key);
+}
+
+function selectAllCurrent() {
+  if (tab === "groups") selectAllFaces();
+  else if (tab === "suggested" || tab === "album") selectAllPhotos();
+}
+
+/// Deselect All keeps the cursor where it is: the results window clears what is chosen, not where the keyboard sits.
+function clearCurrentSelection() {
+  if (tab === "groups") {
+    faceSelected.clear();
+    faceAnchor = null;
+    paintFaceSelection();
+  } else if (tab === "suggested" || tab === "album") {
+    photoSelected.clear();
+    photoAnchor = null;
+    paintPhotoSelection();
+  }
+}
+
+/// The bar the results window has, at the bottom: how much is chosen and what can be done with it. It stays in every
+/// tab; the People tab holds persons rather than files, so its file actions are disabled and the line says why.
+function renderBatch() {
+  const bar = $("batch");
+  bar.hidden = facesOn === false;
+  if (bar.hidden) return;
+  const keys = activeKeys();
+  const chosen = chosenKeys();
+  const paths = chosenPaths();
+  const any = chosen.length > 0;
+  if (paths.length) {
+    $("batch-summary").textContent = `${plural(paths.length, "photo", "photos")} selected`
+      + (tab === "groups" && chosen.length !== paths.length ? ` · ${plural(chosen.length, "face", "faces")}` : "");
+  } else if (tab === "people") {
+    $("batch-summary").textContent = "Person cards aren't files — open Photos to choose them.";
+  } else if (!keys.length) {
+    $("batch-summary").textContent = "Nothing to choose here.";
+  } else {
+    $("batch-summary").textContent = "Select " + (tab === "groups" ? "faces" : "photos")
+      + " to copy, move, or delete · F5 copy · F6 move · F8 delete";
+  }
+  const toggle = $("batch-toggle");
+  toggle.hidden = !keys.length;
+  toggle.textContent = any ? "Deselect All" : "Select All";
+  toggle.title = any ? "Deselect All (Ctrl+Shift+A)" : "Select All (Ctrl+A)";
+  toggle.setAttribute("aria-keyshortcuts", any ? "Control+Shift+A" : "Control+A");
+  $("batch-paths").disabled = !paths.length;
+  $("batch-copy").disabled = !paths.length;
+  $("batch-move").disabled = !paths.length;
+  $("batch-delete").disabled = !paths.length;
+  $("batch-file-divider").hidden = !keys.length;
+  $("batch-tc-divider").hidden = !tc;
+  for (const id of ["batch-tc", "batch-tc-all"]) {
+    $(id).hidden = !tc;
+    $(id).disabled = !tc || !keys.length;
+  }
 }
 
 const fileBasename = (path) => path.split(/[\\/]/).pop();
@@ -996,11 +1193,11 @@ async function destinationConflicts(destination, paths) {
   }
 }
 
-/// Move To… / Copy To… / Delete on the ticked photos: the folder (the system's picker), a sheet saying what will
-/// happen, the same sheet while it happens with Cancel, and a report if anything needs saying. A move outside the
-/// folders DigUp searches warns — the photos stay on the disk but leave the index — and is not blocked.
+/// Move To… / Copy To… / Delete on the chosen faces' photos and photos: the folder (the system's picker), a sheet
+/// saying what will happen, the same sheet while it happens with Cancel, and a report if anything needs saying. A move
+/// outside the folders DigUp searches warns — the photos stay on the disk but leave the index — and is not blocked.
 async function chooseFileOperation(kind) {
-  const paths = [...photoSelected];
+  const paths = kind === "delete" ? operationPaths() : chosenPaths();
   if (!paths.length || fileBusy || !$("photo-modal").hidden) return;
   let destination = null;
   if (kind !== "delete") {
@@ -1140,13 +1337,27 @@ function cancelFiles() {
   fileView.cancel.textContent = "Cancelling…";
 }
 
-function removePhotoTile(path) {
+function removePhotoTile(path, paint = true) {
   const list = photoTiles.get(path);
   if (!list) {
     forgetPhoto(path);
     return;
   }
-  for (const tile of [...list]) tile.drop();
+  for (const tile of [...list]) tile.drop(paint);
+}
+
+/// A photo that moved or was deleted leaves every tile it had, face or photo; its groups then count what is left.
+function removeTilesForPath(path, groups) {
+  removePhotoTile(path, false);
+  for (const [id, tile] of [...faceTiles]) {
+    if (tile.crop.path !== path) continue;
+    if (tile.group != null) groups.add(tile.group);
+    tile.element.remove();
+    faceTiles.delete(id);
+    faceSelected.delete(id);
+  }
+  if (faceAnchor != null && !faceTiles.has(faceAnchor)) faceAnchor = null;
+  if (faceCursor != null && !faceTiles.has(faceCursor)) faceCursor = null;
 }
 
 function finishFiles(report) {
@@ -1154,13 +1365,25 @@ function finishFiles(report) {
   fileSheet = null;
   fileBusy = null;
   fileView = null;
-  if (report.kind === "copy") photoSelected.clear();
-  else {
+  if (report.kind === "copy") {
+    photoSelected.clear();
+    faceSelected.clear();
+  } else {
     // Moved and deleted photos leave the page; the ones that stayed (a failure, a skip, one a stop never reached) stay
     // ticked, so they can be tried again.
-    for (const item of report.items) if (item.ok) removePhotoTile(item.from);
+    const groups = new Set();
+    for (const item of report.items) if (item.ok) removeTilesForPath(item.from, groups);
     photoAnchor = photoCursor = null;
+    for (const id of groups) updateGroupCount(id).catch(() => {});
+    if (singlesCardElement && !singlesCardElement.querySelector(".face")) {
+      singlesCardElement.remove();
+      singlesCardElement = null;
+    }
+    // The preview was of a file that has just left the disk: put it away rather than show a stale picture.
+    const shown = lightboxItems[lightboxAt]?.path;
+    if (lightbox && shown && report.items.some((item) => item.ok && item.from === shown)) closePicture();
   }
+  paintFaceSelection();
   paintPhotoSelection();
   hideSheet();
   if (report.kind !== "copy") refreshCounts().catch(() => {});
@@ -1237,19 +1460,170 @@ function confirmPermanentFiles(paths) {
   showSheet(box);
 }
 
-$("photo-batch-copy").onclick = () => chooseFileOperation("copy").catch((error) => say(String(error), true));
-$("photo-batch-move").onclick = () => chooseFileOperation("move").catch((error) => say(String(error), true));
-$("photo-batch-delete").onclick = () => chooseFileOperation("delete").catch((error) => say(String(error), true));
-$("photo-batch-clear").onclick = () => {
-  photoSelected.clear();
-  photoAnchor = photoCursor = null;
-  paintPhotoSelection();
+$("batch-copy").onclick = () => chooseFileOperation("copy").catch((error) => say(String(error), true));
+$("batch-move").onclick = () => chooseFileOperation("move").catch((error) => say(String(error), true));
+$("batch-delete").onclick = () => chooseFileOperation("delete").catch((error) => say(String(error), true));
+$("batch-paths").onclick = () => copyPaths();
+$("batch-toggle").onclick = () => {
+  if (chosenKeys().length) clearCurrentSelection();
+  else selectAllCurrent();
 };
+$("batch-tc").onclick = () => toTotalCommander(false);
+$("batch-tc-all").onclick = () => toTotalCommander(true);
+// The bar's buttons take the clicks but not the keyboard: the arrows keep working after a click.
+$("batch").onmousedown = (event) => { if (event.target.closest("button")) event.preventDefault(); };
 $("photo-modal").onmousedown = (event) => {
   if (event.target === $("photo-modal") && !fileBusy) hideSheet();
 };
-window.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !$("photo-modal").hidden && !fileBusy) hideSheet();
+
+/// Copy Paths: the chosen photos' paths, one a line, as the main window's bar does.
+function copyPaths() {
+  const paths = chosenPaths();
+  if (!paths.length) return;
+  navigator.clipboard.writeText(paths.join("\n"))
+    .then(() => say(paths.length === 1 ? "Copied the path" : `Copied ${paths.length.toLocaleString()} paths`))
+    .catch((error) => say(`The paths couldn't be copied: ${error}`, true));
+}
+
+/// One file alone isn't worth a panel (DigUp handles it faster): two is the smallest list.
+const TC_MIN = 2;
+
+/// The chosen photos in Total Commander's panel, or the ones shown when nothing is chosen; `every` asks for every
+/// photo shown in this tab. The panel holds the real files, so operations there are the usual ones.
+async function toTotalCommander(every) {
+  if (!tc) return;
+  const chosen = chosenPaths();
+  let paths = every || !chosen.length ? activeKeys().map(keyPath) : chosen;
+  paths = [...new Set(paths.filter(Boolean))];
+  if (paths.length < TC_MIN) {
+    say("One file is quicker to handle here.");
+    return;
+  }
+  try {
+    const answer = await invoke("open_in_totalcmd", { paths });
+    say(answer.opened === answer.total
+      ? `Opened ${answer.opened.toLocaleString()} in Total Commander`
+      : answer.capped ? `Opened the first ${answer.opened.toLocaleString()} of ${answer.total.toLocaleString()}`
+      : `Opened ${answer.opened.toLocaleString()} of ${answer.total.toLocaleString()}: the rest are gone`);
+  } catch (error) {
+    say(String(error), true);
+  }
+}
+
+// The main window's keys, for faces and photos: arrows move the cursor, Shift+arrows take a range, Insert ticks and
+// moves on, Space shows the big preview, Enter opens the file in its own app, Ctrl+A ticks everything in sight, and
+// Delete/F5/F6/F8 are the file actions. The sheets and the preview own the keyboard while they are up.
+document.addEventListener("keydown", (event) => {
+  if (event.isComposing) return;
+  const modifier = event.ctrlKey || event.metaKey;
+  const inField = event.target instanceof Element && event.target.closest("input, select, textarea");
+  if (!$("photo-modal").hidden) {
+    if (event.key === "Tab") {
+      const buttons = [...$("photo-modal").querySelectorAll("button:not(:disabled)")];
+      event.preventDefault();
+      if (!buttons.length) return;
+      const at = buttons.indexOf(document.activeElement);
+      const next = event.shiftKey ? (at <= 0 ? buttons.length - 1 : at - 1) : (at + 1) % buttons.length;
+      buttons[next].focus();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      if (fileBusy) cancelFiles();
+      else hideSheet();
+    }
+    return;
+  }
+  if (modifier && !event.altKey && event.key.toLowerCase() === "w") {
+    event.preventDefault();
+    tauri.core.invoke("close_window");
+    return;
+  }
+  if (lightbox) {
+    if (event.key === "Escape" || event.key === " ") { event.preventDefault(); closePicture(); return; }
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight"
+        || event.key === "ArrowUp" || event.key === "ArrowDown") {
+      event.preventDefault();
+      const step = event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 1;
+      stepPicture(event.key === "ArrowUp" || event.key === "ArrowDown" ? step * activeColumns() : step);
+      return;
+    }
+    if (event.key === "Enter") {
+      const item = lightboxItems[lightboxAt];
+      if (item) { event.preventDefault(); openPath(item.path); closePicture(); }
+      return;
+    }
+  }
+  if (inField) return;
+  if (event.target instanceof Element && event.target.closest("button")
+      && (event.key === "Enter" || event.key === " ")) return;
+  if (modifier && !event.altKey && event.key.toLowerCase() === "a") {
+    event.preventDefault();
+    if (event.shiftKey) clearCurrentSelection();
+    else selectAllCurrent();
+    return;
+  }
+  switch (event.key) {
+    case "ArrowLeft":
+    case "ArrowRight":
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      event.preventDefault();
+      if (event.shiftKey) extendCursorSelection(event.key === "ArrowRight" ? 1 : -1);
+      else moveCursor(event.key === "ArrowRight" ? 1 : -1);
+      return;
+    case "ArrowUp":
+    case "ArrowDown":
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      event.preventDefault();
+      if (event.shiftKey) extendCursorSelection((event.key === "ArrowDown" ? 1 : -1) * activeColumns());
+      else moveCursor((event.key === "ArrowDown" ? 1 : -1) * activeColumns());
+      return;
+    case " ":
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (!activeKeys().length) return;
+      event.preventDefault();
+      {
+        const key = cursorKey() ?? activeKeys()[0];
+        if (cursorKey() == null) setCursor(key);
+        const path = keyPath(key);
+        if (path) openPicture(path, tab === "groups" ? faceTiles.get(key)?.crop : null);
+      }
+      return;
+    case "Insert":
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (cursorKey() == null) {
+        if (!activeKeys().length) return;
+        setCursor(activeKeys()[0]);
+      }
+      event.preventDefault();
+      toggleCurrent();
+      moveCursor(1);
+      return;
+    case "Enter":
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      {
+        const path = cursorPath();
+        if (path) { event.preventDefault(); openPath(path); }
+      }
+      return;
+    case "Delete":
+      if (!isWindows) return;
+      event.preventDefault();
+      if (!operationPaths().length) return;
+      chooseFileOperation("delete").catch((error) => say(String(error), true));
+      return;
+    case "F5":
+    case "F6":
+    case "F8":
+      if (!isWindows) return;
+      event.preventDefault();
+      if (event.key === "F8") {
+        if (!operationPaths().length) return;
+        chooseFileOperation("delete").catch((error) => say(String(error), true));
+      } else {
+        if (!chosenPaths().length) return;
+        chooseFileOperation(event.key === "F5" ? "copy" : "move").catch((error) => say(String(error), true));
+      }
+      return;
+  }
 });
 
 // The files being moved, copied or deleted: the sheet's line moves along. The report comes back from the command
@@ -1265,6 +1639,7 @@ tauri.event.listen("file-op", ({ payload }) => {
 
 async function showAlbum(person) {
   const box = $("album");
+  tab = "album";
   resetFaceSelection();
   resetPhotoSelection();
   for (const id of ["groups", "people", "suggested"]) $(id).hidden = true;
@@ -1288,6 +1663,7 @@ async function showAlbum(person) {
   };
   for (const entry of reply.photos) grid.append(photoTile(entry, person, onChanged));
   updateSubtitle();
+  renderBatch();
   if (total > loaded) {
     more = el("button", { class: "plain" }, "Show more photos");
     more.onclick = async () => {
@@ -1296,6 +1672,7 @@ async function showAlbum(person) {
         for (const entry of next.photos) grid.append(photoTile(entry, person, onChanged));
         loaded += next.photos.length;
         if (loaded >= total) more.remove();
+        renderBatch();
       } catch (error) { say(String(error), true); }
     };
     box.append(more);
@@ -1316,6 +1693,7 @@ async function renderSuggested() {
   setCount();
   if (!reply.people.length) {
     box.append(empty());
+    renderBatch();
     return;
   }
   for (const group of reply.people) {
@@ -1342,6 +1720,7 @@ async function renderSuggested() {
     card.append(grid);
     box.append(card);
   }
+  renderBatch();
 }
 
 // MARK: The window
@@ -1371,6 +1750,8 @@ function facesOffCard(box) {
       await invoke("set_faces", { on: true });
       facesOn = true;
       $("scan").hidden = false;
+      $("toolbar").hidden = false;
+      loadStrictness();
       say("Looking for faces…");
       await show(tab);
     } catch (error) {
@@ -1397,6 +1778,7 @@ async function show(name) {
     $("groups-count").textContent = $("people-count").textContent = $("suggested-count").textContent = "";
     $("status").textContent = "Face recognition is off";
     $("undo").disabled = true;
+    renderBatch();
     return;
   }
   try {
@@ -1408,6 +1790,7 @@ async function show(name) {
     const box = $(name);
     box.replaceChildren(el("p", { class: "error" }, `Can't read the faces: ${error}`));
   }
+  renderBatch();
   $("undo").disabled = false;
 }
 
@@ -1423,9 +1806,6 @@ $("undo").onclick = async () => {
     await show(tab === "album" ? "people" : tab);
   } catch (error) { say(String(error), true); }
 };
-window.addEventListener("keydown", (event) => {
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "w") tauri.core.invoke("close_window");
-});
 // The helper's events say when its work changed, not when the window should jump: counts update in place, and a
 // regroup only offers a Refresh link. A redraw would lose the scroll place and any "Show more" pages, which the
 // main window never does while someone is browsing.
@@ -1464,8 +1844,11 @@ async function initScan() {
   try {
     const info = await invoke("settings_info");
     facesOn = Boolean(info.faces);
-    if (!facesOn) { $("scan").hidden = true; return; }
+    tc = info.totalcmd?.path || null;
+    $("toolbar").hidden = !facesOn;
+    if (!facesOn) { $("scan").hidden = true; renderBatch(); return; }
     $("scan").hidden = false;
+    loadStrictness();
     $("scan").onclick = async () => {
       $("scan").disabled = true;
       try {
@@ -1476,6 +1859,77 @@ async function initScan() {
       $("scan").disabled = false;
     };
   } catch { $("scan").hidden = true; }
+  renderBatch();
 }
+
+// MARK: Grouping strictness
+
+/// How alike two faces must be to be offered as one person: the results window's look-alike Difference, for faces. The
+/// value lives in faces.sqlite's thresholds, which the search helper owns; the index helper regroups when it starts, so
+/// the change bounces it once. The People window is told by its grouped event.
+let strictnessTimer = null;
+
+function setStrictness(percent) {
+  $("face-strictness").value = percent;
+  for (const preset of [45, 55, 65]) $(`face-preset-${preset}`).classList.toggle("on", percent === preset);
+}
+
+async function loadStrictness() {
+  try {
+    const thresholds = await ask({ op: "faces_thresholds" });
+    setStrictness(Math.round((thresholds.clustering ?? 0.55) * 100));
+  } catch { /* the default (55) stays */ }
+}
+
+function saveStrictness() {
+  const percent = Number($("face-strictness").value);
+  const note = $("face-strictness-note");
+  if (!Number.isFinite(percent) || percent < 35 || percent > 75) {
+    note.textContent = "Grouping strictness is a percentage, 35 to 75.";
+    return;
+  }
+  note.textContent = "";
+  setStrictness(percent);
+  clearTimeout(strictnessTimer);
+  strictnessTimer = setTimeout(async () => {
+    try {
+      await ask({ op: "faces_set_thresholds", clustering: percent / 100, margin: 0.05 });
+      // The index helper regroups on start: bounce it, so the new strictness shows up now rather than at the next launch.
+      await invoke("set_faces", { on: true });
+      note.textContent = "Groups are being rebuilt with the new strictness.";
+    } catch (error) {
+      note.textContent = String(error);
+    }
+  }, 500);
+}
+
+$("face-strictness").oninput = () => {
+  const percent = Number($("face-strictness").value);
+  for (const preset of [45, 55, 65]) $(`face-preset-${preset}`).classList.toggle("on", percent === preset);
+  saveStrictness();
+};
+for (const preset of [45, 55, 65]) {
+  $(`face-preset-${preset}`).onclick = () => {
+    $("face-strictness").value = preset;
+    saveStrictness();
+  };
+}
+
+// Settings → General → Total Commander: the bar's two buttons show the moment a program is chosen there.
+tauri.event.listen("totalcmd", ({ payload }) => {
+  tc = payload || null;
+  renderBatch();
+});
+
+// Its size, for the next time it opens (the shell keeps it when the window closes).
+let sizeTimer = null;
+function reportSize() {
+  invoke("people_resized", { width: window.innerWidth, height: window.innerHeight }).catch(() => {});
+}
+window.addEventListener("resize", () => {
+  clearTimeout(sizeTimer);
+  sizeTimer = setTimeout(reportSize, 300);
+});
+reportSize();
 
 (async () => { await initScan(); await show("groups"); })();

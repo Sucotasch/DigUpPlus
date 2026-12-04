@@ -65,29 +65,11 @@
       <div class="option">
         <span class="text">
           <span class="name">People</span>
-          <span class="info">Name the groups DigUp Plus found, confirm or correct a face, or forget a person.</span>
+          <span class="info">Name the groups DigUp Plus found, confirm or correct a face, or forget a person. Grouping
+            strictness is set in the People window itself.</span>
         </span>
         <button class="link" id="open-people">Open People…</button>
       </div>
-      <div class="option" id="face-grouping" hidden>
-        <span class="text">
-          <span class="name">Grouping strictness</span>
-          <span class="info">How alike two faces must be to be offered as one person, as a percentage. 55% is the
-            balanced default; stricter (65%) leaves more faces to name one by one, looser (45%) makes bigger groups.
-            Named people and “not this person” decisions are kept. The groups are rebuilt when you change it.</span>
-        </span>
-        <span class="controls">
-          <select id="face-preset" aria-label="Grouping preset">
-            <option value="45">Loose</option>
-            <option value="55">Balanced</option>
-            <option value="65">Strict</option>
-            <option value="custom">Custom</option>
-          </select>
-          <input id="face-clustering" type="number" min="35" max="75" step="1" value="55"
-                 aria-label="Face grouping strictness, percent">
-        </span>
-      </div>
-      <p class="note" id="face-grouping-note" hidden></p>
       <div class="option">
         <span class="text">
           <span class="name">Face data</span>

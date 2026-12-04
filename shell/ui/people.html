@@ -18,26 +18,16 @@
     <button id="undo" class="plain" title="Undo the last change" disabled>Undo</button>
   </header>
   <div class="strip"><span class="status" id="status"></span><span class="message" id="message"></span><button id="refresh-groups" class="link" title="Redraw the list with the new groups" hidden>Groups updated — Refresh</button></div>
-  <div class="face-batch" id="face-batch" hidden>
-    <span class="face-batch-count" id="face-batch-count"></span>
-    <select id="face-batch-person" title="These faces are…"></select>
-    <span id="face-batch-new" class="face-batch-new" hidden>
-      <input id="face-batch-new-name" type="text" placeholder="Name" maxlength="200">
-      <button class="plain" id="face-batch-new-go">Create</button>
-      <button class="link" id="face-batch-new-cancel">Cancel</button>
-    </span>
-    <button class="plain" id="face-batch-ban" hidden>Not in this group</button>
-    <button class="plain" id="face-batch-clear-bans" hidden>Clear bans</button>
-    <button class="plain" id="face-batch-ignore" hidden>Not a person</button>
-    <button class="link" id="face-batch-clear">Clear selection</button>
-    <span class="face-batch-bans" id="face-batch-bans" hidden></span>
-  </div>
-  <div class="face-batch photo-batch" id="photo-batch" hidden>
-    <span class="face-batch-count" id="photo-batch-count"></span>
-    <button class="plain" id="photo-batch-copy">Copy To…</button>
-    <button class="plain" id="photo-batch-move">Move To…</button>
-    <button class="plain" id="photo-batch-delete">Delete</button>
-    <button class="link" id="photo-batch-clear">Clear selection</button>
+  <div class="toolbar" id="toolbar" hidden>
+    <label class="toolbar-field" title="How alike two faces must be to be offered as one person">
+      Grouping strictness
+      <input type="number" id="face-strictness" min="35" max="75" step="1" value="55"
+             aria-label="Face grouping strictness, percent"> %
+    </label>
+    <button class="batch-action" id="face-preset-45" title="Looser: bigger groups">45%</button>
+    <button class="batch-action" id="face-preset-55" title="Balanced: the default">55%</button>
+    <button class="batch-action" id="face-preset-65" title="Stricter: more faces to name one by one">65%</button>
+    <span class="toolbar-note" id="face-strictness-note" role="status" aria-live="polite"></span>
   </div>
   <main id="main">
     <section id="groups" class="tab" role="tabpanel"></section>
@@ -45,6 +35,36 @@
     <section id="people" class="tab" role="tabpanel" hidden></section>
     <section id="album" class="tab" role="tabpanel" hidden></section>
   </main>
+  <section class="batch" id="batch" aria-label="Chosen faces and photos" hidden>
+    <div class="batch-row batch-faces" id="batch-face" hidden>
+      <span class="batch-count" id="face-batch-count"></span>
+      <select id="face-batch-person" title="These faces are…"></select>
+      <span class="batch-new" id="face-batch-new" hidden>
+        <input id="face-batch-new-name" type="text" placeholder="Name" maxlength="200">
+        <button class="batch-action" id="face-batch-new-go">Create</button>
+        <button class="batch-action" id="face-batch-new-cancel">Cancel</button>
+      </span>
+      <button class="batch-action" id="face-batch-ban" hidden>Not in this group</button>
+      <button class="batch-action" id="face-batch-clear-bans" hidden>Clear bans</button>
+      <button class="batch-action" id="face-batch-ignore" hidden>Not a person</button>
+      <span class="batch-bans" id="face-batch-bans" hidden></span>
+    </div>
+    <div class="batch-row">
+      <span class="batch-summary" id="batch-summary"></span>
+      <span class="spacer"></span>
+      <button class="batch-action" id="batch-toggle" aria-keyshortcuts="Control+A" title="Select All (Ctrl+A)">Select All</button>
+      <button class="batch-action" id="batch-paths">Copy Paths</button>
+      <span class="batch-divider" id="batch-file-divider" aria-hidden="true"></span>
+      <button class="batch-action" id="batch-copy" aria-keyshortcuts="F5" title="Copy To… (F5)">Copy To…</button>
+      <button class="batch-action" id="batch-move" aria-keyshortcuts="F6" title="Move To… (F6)">Move To…</button>
+      <button class="batch-action danger" id="batch-delete" aria-keyshortcuts="F8 Delete" title="Delete to the Recycle Bin (F8 or Delete)">Delete</button>
+      <span class="batch-divider" id="batch-tc-divider" aria-hidden="true"></span>
+      <button class="batch-action" id="batch-tc" hidden
+              title="Open the chosen photos in Total Commander's panel — or the ones shown, when nothing is chosen">Selected to TC</button>
+      <button class="batch-action" id="batch-tc-all" hidden
+              title="Open every photo shown in this tab in Total Commander, in DigUp's order">All to TC</button>
+    </div>
+  </section>
   <div class="modal" id="photo-modal" hidden></div>
   <script src="people.js"></script>
 </body>

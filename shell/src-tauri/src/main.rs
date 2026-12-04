@@ -110,6 +110,8 @@ struct Shell {
     manual_indexing: AtomicBool,
     /// The window's size inside its frame, as its page last reported it (GTK's own counts its title bar and shadow).
     window_inner: Mutex<Option<(f64, f64)>>,
+    /// The People window's size inside its frame, as its page last reported it: kept with its place when it closes.
+    people_inner: Mutex<Option<(f64, f64)>>,
     /// The preview pane's width as the window's page reports it (`preview_resized`): kept with the window's place.
     preview_width: Mutex<Option<f64>>,
     /// A search the panel hands the window (its query, and the kind of results to show): taken when the window opens.
@@ -1746,6 +1748,12 @@ fn window_resized(shell: State<'_, Arc<Shell>>, width: f64, height: f64) {
     *shell.window_inner.lock().unwrap() = Some((width, height));
 }
 
+/// The People window's page, at its size now (`window_resized`'s sibling: kept with its place when it closes).
+#[tauri::command]
+fn people_resized(shell: State<'_, Arc<Shell>>, width: f64, height: f64) {
+    *shell.people_inner.lock().unwrap() = Some((width, height));
+}
+
 /// The preview pane's width after a drag of its divider (`window_resized`'s sibling: kept with the window's place).
 #[tauri::command]
 fn preview_resized(shell: State<'_, Arc<Shell>>, width: f64) {
@@ -1828,7 +1836,7 @@ fn main() {
             set_confirm_delete, set_include_datasets, hide_window, debug_query, debug_report, window_info, destination_conflicts, operation_confirmations,
             app_state, open_window, open_settings, open_people, set_faces, delete_face_data, choose_folders, index_now, quit_app, close_window, pause_indexing,
             remove_folder, set_skipped, set_skip_types, set_tag_types, set_root_rule, list_subfolders, set_search_settings, rescan_folder, reread_folder, repick_preview, repick_apply, forget_folder, set_index_hours, mcp_config, code_setup_info, set_code_folders, choose_code_folders,
-            remove_code_folder, turn_off_code, set_code_editor, window_resized, preview_resized, copy_file, copy_text,
+            remove_code_folder, turn_off_code, set_code_editor, window_resized, people_resized, preview_resized, copy_file, copy_text,
             save_frame,
             extract_frames,
             rotate_image, undo_image_edit, undo_state, edit_picture,
@@ -1955,6 +1963,7 @@ fn setup(app: &mut tauri::App, options: Options) -> Result<(), Box<dyn std::erro
         recent_reads: Mutex::new(Vec::new()),
         manual_indexing: AtomicBool::new(false),
         window_inner: Mutex::new(None),
+        people_inner: Mutex::new(None),
         preview_width: Mutex::new(None),
         window_search: Mutex::new(None),
         pending_folders: Mutex::new(Vec::new()),
@@ -2276,6 +2285,9 @@ fn quit(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(WINDOW) {
         remember_place(&window);
     }
+    if let Some(window) = app.get_webview_window("people") {
+        remember_people(&window);
+    }
     app.state::<Arc<Shell>>().quitting.store(true, Ordering::SeqCst);
     stop_helpers(app);
     app.exit(0);
@@ -2384,17 +2396,52 @@ fn toggle_panel(app: &AppHandle) {
 /// `window_search`: a new window takes it as it loads, an open one is told.
 fn show_people(app: &AppHandle) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window("people") {
+        let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
         return Ok(());
     }
-    WebviewWindowBuilder::new(app, "people", WebviewUrl::App("people.html".into()))
+    let shell = app.state::<Arc<Shell>>().inner().clone();
+    // Its size from the last time, while that's still usable; else 860 × 680, centered.
+    let place = shell.settings.lock().unwrap().people.clone()
+        .filter(|place| place.width >= 560.0 && place.height >= 420.0);
+    let mut builder = WebviewWindowBuilder::new(app, "people", WebviewUrl::App("people.html".into()))
         .title("DigUp Plus People")
-        .inner_size(860.0, 680.0)
-        .min_inner_size(560.0, 420.0)
-        .center()
-        .build()?;
+        .min_inner_size(560.0, 420.0);
+    builder = match &place {
+        Some(place) => builder.inner_size(place.width, place.height).maximized(place.maximized),
+        None => builder.inner_size(860.0, 680.0),
+    };
+    let window = builder.center().build()?;
+    let closing = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { .. } = event {
+            remember_people(&closing);
+        }
+    });
     Ok(())
+}
+
+/// Keeps the People window's size for the next time it opens; a maximized one keeps the size it comes back to.
+fn remember_people(window: &tauri::WebviewWindow) {
+    if !window.is_visible().unwrap_or(false) {
+        return;
+    }
+    let shell = window.state::<Arc<Shell>>();
+    let maximized = window.is_maximized().unwrap_or(false);
+    let mut settings = shell.settings.lock().unwrap();
+    let mut place = settings.people.clone().unwrap_or_default();
+    place.maximized = maximized;
+    if !maximized {
+        let reported = *shell.people_inner.lock().unwrap();
+        let measured = || window.inner_size().ok().zip(window.scale_factor().ok())
+            .map(|(size, scale)| size.to_logical::<f64>(scale)).map(|size| (size.width, size.height));
+        if let Some((width, height)) = reported.or_else(measured) {
+            (place.width, place.height) = (width, height);
+        }
+    }
+    settings.people = Some(place);
+    let _ = settings.save(&shell.settings_path);
 }
 
 fn show_window(app: &AppHandle) -> tauri::Result<()> {

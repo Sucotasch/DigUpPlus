@@ -84,10 +84,10 @@ one photo. `cluster_recipe` in `faces.sqlite` drops groups made by the old recip
 same vectors:** 148 groups, the largest 28 faces, 15.4 s in a debug build. **Consequence:** groups start
 small and honest; the person merges them, never splits a thousand strangers. Matching named people moved
 with it: 0.45 and two agreeing core looks (785 → 46 suggestions for the one person named; see the review
-below). **The threshold is a setting:** Settings → Faces shows the grouping similarity as a percentage
-(55% balanced default; Loose 45 / Balanced 55 / Strict 65, or a custom 35–75), the search helper stores it in
-`faces.sqlite`, and the index helper is bounced so it regroups at once. Tested on the real copy: Strict 65
-regrouped (top group 28 → 24 faces) and the count stayed 182; names and group bans are untouched.
+below). **The threshold is the People window's toolbar control:** a percentage field with Loose 45 / Balanced
+55 / Strict 65 presets, or a custom 35–75; the search helper stores it in `faces.sqlite`, and the index helper is
+bounced so it regroups at once. Tested on the real copy: Strict 65 regrouped (top group 28 → 24 faces) and the count
+stayed 182; names and group bans are untouched.
 
 **D9 — Faces paging and Suggested.** `faces_groups` and `faces_album` gain `offset`; the album's
 Confirmed/Suggested is the v1 review, and the Suggested tab lists every unconfirmed match a person has, with
@@ -200,10 +200,12 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
     spaces included), the chosen tags become structured chips and are ANDed; `tag:` stays for one-word tags.
     Choosing a tag keeps the current kind filter (Images stays Images). In Recent/Favorites/prompt terms the name
     filters and a separate `+` adds; a manual `People/…` add says it is a tag only, not a face.
-  - **Grouping strictness is a setting** (D8): Settings → Faces shows the similarity as a percentage with Loose 45 /
-    Balanced 55 / Strict 65 or a custom 35–75; the value is stored by the search helper in `faces.sqlite`, and the
-    index helper is bounced so the groups rebuild at once. Matching stays at its own 0.45. Live: 65 applied,
-    regrouped (top group 28 → 24), names and bans kept.
+  - **Grouping strictness lives in the People window's toolbar** (D8, moved out of Settings in the 2026-12-04
+    rework): a percentage field with Loose 45 / Balanced 55 / Strict 65 presets, next to the tabs and styled like the
+    window's look-alike Difference. The value is stored by the search helper in `faces.sqlite`, and the index helper
+    is bounced so the groups rebuild at once. Matching stays at its own 0.45. Live: 65 applied, regrouped (top group
+    28 → 24), names and bans kept; the 2026-12-04 packaged check applied 65 and read the note "Groups are being
+    rebuilt with the new strictness."
   - **Show more groups** is a full-row button after the cards, and the next page is inserted before it; it goes away
     once the last group is shown (182 → 183 cards counted the Singles card; the button was gone).
   - **Single faces say how many there are** and page 24 at a time (`faces_ungrouped` gained `offset` and a total):
@@ -228,17 +230,30 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
     above), so naming or leaving a face out cannot be interrupted by a timer.
   - **The People window** opened with face recognition off now says so on one card with **Turn on face
     recognition** (the tabs showed "Can't read faces" three times).
-  - **A face's whole photo** opens on double-click or Enter, with the face spotlighted; Esc or a click
-    outside closes it (Space now ticks, as in the main window).
+  - **The whole photo is the big preview**: Space (or the first arrow, or a click) opens it with the face spotlighted;
+    the arrows move through the tab's faces or photos, Enter opens the file in the app that owns it, and Space, Esc
+    or a click outside closes it. Double-click also opens the file in its own app, as the results window does — it no
+    longer opens an internal viewer.
   - **The person card** lays its buttons on their own row (they covered the counts and aliases).
+  - **One batch bar, the results window's, in every tab**: Select All / Deselect All, Copy Paths, Copy To…, Move To…,
+    Delete, Selected to TC and All to TC at the bottom of the window (the face-naming actions — This is…, New person…,
+    Not in this group, Clear bans, Not a person — sit in a row just above the file actions). A chosen face is its
+    photo's path, so several faces of one photo act on it once; Select All and the arrows/Insert/Ctrl+A/Shift+arrows
+    work per tab. The People tab holds persons rather than files, so its file actions are disabled and the summary
+    says why (a person's Photos is where their files are chosen). The old top bars and the **Clear selection** link
+    are gone. `people` in Settings keeps the window's size, restored on the next open.
   - **A person's photos can be moved, copied and deleted** like the main window's results: the tile's checkbox,
-    Ctrl/Shift+click, Ctrl+A and Space tick photos, and the batch bar offers Copy To…, Move To… and Delete. Only
-    ticked photos act; a photo's own copies are not touched. A move outside the folders DigUp searches warns in the
-    sheet — the file stays on the disk but leaves the index — and does not block. The sheet, progress with Cancel and
-    the report (renamed names, failures, a Recycle Bin refusal for long paths with an explicit permanent delete)
-    are this page's own, since `window.css` is not loaded there. `file_ops`' progress now goes to every window; the
-    ids keep the two pages' operations apart. Live-checked on a seeded album: 3 ticked, Copy To…, Move To… (counts
-    3 → 2), Delete through the Recycle Bin, and the outside-folder warning.
+    Ctrl/Shift+click, Ctrl+A and Space tick photos, and the same bar offers Copy To…, Move To… and Delete. Only
+    ticked photos act (Delete falls back to the cursor, as in the main window); a photo's own copies are not touched.
+    A move outside the folders DigUp searches warns in the sheet — the file stays on the disk but leaves the index —
+    and does not block. The sheet, progress with Cancel and the report (renamed names, failures, a Recycle Bin refusal
+    for long paths with an explicit permanent delete) are this page's own, since `window.css` is not loaded there.
+    `file_ops`' progress now goes to every window; the ids keep the two pages' operations apart. Live-checked on a
+    seeded album: 3 ticked, Copy To…, Move To… (counts 3 → 2), Delete through the Recycle Bin, and the outside-folder
+    warning; the 2026-12-04 check read the bar at the window's bottom (innerHeight 660, batch bottom 660), Insert
+    ticking one face ("1 photo selected"), Space previewing with the face marked and the arrows moving it, Enter
+    opening the cursor's file, Select All ticking 360 faces from 350 photos, and the size 940 × 660 surviving a close
+    and reopen.
   - **Migrations on a real face database**: a copy of the 6,418-face `faces.sqlite` set back to schema 2 (no `group_skip`) reopened at schema 3 through the packaged helper, with the table added and faces, labels and people unchanged. The 1 → 2 step was exercised on the same copy in the earlier pass.
   - **The #185 corpus** (40 files, 60 queries; baseline 52/60 top-1, 55/60 top-5) ran against the packaged 0.1.27 helper: **53/60 top-1, 56/60 top-5**. The misses are Q13/Q14 (images) and Q36/Q47 (video); Q46/Q55/Q56 rank second. Index and query runs used `reproduce/run_queries.py`; the corpus had to be copied out of this repo's `.build` first, because the code crawler honours `.gitignore` and indexed no code files there.
 - **Next**: the portable build's review; no gate from this plan is open.
