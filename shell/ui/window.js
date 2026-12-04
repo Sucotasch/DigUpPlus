@@ -230,12 +230,17 @@ function run(immediate = false) {
                              hasResults: true,
                              // A kind filter asks for every result of that kind, so its weaker tail starts open. The
                              // All view keeps the fold: there the weak results are noise around unrelated kinds.
-                             showWeaker: Boolean(filter) && !code,
+                             // A rerun keeps whatever fold the person had open.
+                             showWeaker: sameQuery ? state.showWeaker : Boolean(filter) && !code,
                              ranked: layers ? visible : shown.hits.slice(0, shown.strong),
                              weaker: layers ? weak : shown.hits.slice(shown.strong),
                              tiered: layers, tierCutoffs: cutoffs,
-                             hidden: [], hiddenTotal: layers ? tiers.hidden : 0, hiddenOffset: 0, showHidden: false,
-                             hiddenError: null, loadingHidden: false,
+                             hidden: sameQuery ? state.hidden : [],
+                             hiddenTotal: layers ? tiers.hidden : 0,
+                             hiddenOffset: sameQuery ? state.hiddenOffset : 0,
+                             showHidden: sameQuery ? state.showHidden : false,
+                             hiddenError: sameQuery ? state.hiddenError : null,
+                             loadingHidden: sameQuery ? state.loadingHidden : false,
                              total: shown.total ?? shown.hits.length,
                              strongTotal: layers ? tiers.visible : shown.strong_total ?? shown.strong,
                              nextOffset: shown.next_offset ?? shown.hits.length,
