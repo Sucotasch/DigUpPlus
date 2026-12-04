@@ -232,14 +232,16 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
     above), so naming or leaving a face out cannot be interrupted by a timer.
   - **The People window** opened with face recognition off now says so on one card with **Turn on face
     recognition** (the tabs showed "Can't read faces" three times).
-  - **The whole photo is the big preview**: Space (or the first arrow, or a click) opens it with the face spotlighted;
-    the arrows move through the tab's faces or photos, Enter opens the file in the app that owns it, and Space, Esc
-    or a click outside closes it. Double-click also opens the file in its own app, as the results window does - it no
-    longer opens an internal viewer. **Hovering** a face's crop or a photo tile for 320 ms shows the whole picture
-    beside the pointer, with the face marked for a crop and without moving the cursor or ticking anything (the main
-    window's peek, for this page's tiles); it hides on leave, scroll, click or a key. The peek reuses the crop's
-    already loaded picture and falls back to the helper's render when the web view can't decode the file, as Space's
-    preview does.
+  - **The whole photo is the results window's own preview, not a second viewer**: Space opens the shared sheet
+    (`shell/ui/preview.js` + `preview.css`): the name and pixel size, Open and Close, and for a JPEG or PNG the same
+    editor the results window has — rotate, flip, crop, resize, format, undo and save. The editor owns the keyboard
+    while it is up; otherwise the arrows move through the tab's faces or photos, Enter opens the file in the app that
+    owns it, and Space, Esc or a click outside closes it. Double-click also opens the file, as the results window does.
+    The old People lightbox and its face box are gone: the shared preview shows the photo whole, exactly as the
+    results window does (the face is not marked there). **Hovering** a face's crop or a photo tile for 300 ms shows the
+    results window's peek (`shell/ui/peek.js` + `peek.css`), the same size, placement, caption and screen-pixel render,
+    without moving the cursor or ticking anything; it hides on leave, scroll, click or a key and falls back to the
+    helper's render when the web view can't decode the file.
   - **The person card** lays its buttons on their own row (they covered the counts and aliases).
   - **One batch bar, the results window's, in every tab**: Select All / Deselect All, Copy Paths, Copy To…, Move To…,
     Delete, Selected to TC and All to TC at the bottom of the window (the face-naming actions — This is…, New person…,

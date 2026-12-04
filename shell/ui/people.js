@@ -102,12 +102,13 @@ function faceCanvas(crop) {
 
 // MARK: The whole picture
 
-/// A face is cut out of a photo; Space shows the photo itself, with the face marked, as the results window's big
-/// preview does. The arrows move through what the tab shows, and Enter opens the photo in its own app.
+/// Space opens the results window's own sheet: its name and size, Open and Close, and for a JPEG or PNG its picture
+/// editor (rotate, flip, crop, resize, format, undo). The arrows move through what the tab shows while no edit is
+/// pending; the editor owns the keyboard while it is, exactly as in the results window.
 let lightbox = null;
 let lightboxItems = [];
 let lightboxAt = 0;
-let lightboxToken = 0;
+let albumPerson = null;   // the person whose album is open, for a refresh after an edit
 
 function closePictureElement() {
   if (lightbox) lightbox.remove();
@@ -115,7 +116,7 @@ function closePictureElement() {
 }
 
 function closePicture() {
-  lightboxToken += 1;   // an answer still on its way for the old picture is dropped
+  PicturePreview.reset();
   closePictureElement();
   lightboxItems = [];
   lightboxAt = 0;
@@ -144,44 +145,62 @@ function stepPicture(step) {
   showPicture();
 }
 
-async function showPicture() {
+function showPicture() {
   closePictureElement();
+  PicturePreview.reset();
   const item = lightboxItems[lightboxAt];
   if (!item) return;
-  const token = ++lightboxToken;
-  const image = el("img", { alt: "", title: item.path });
-  const frame = el("div", { class: "lightbox-frame" }, image);
-  const overlay = el("div", { class: "lightbox", title: "Click outside, Space or Esc to close" }, frame);
-  overlay.onclick = (event) => { if (event.target === overlay) closePicture(); };
+  const built = PicturePreview.sheet({ path: item.path, kind: "image" }, peoplePreviewHost);
+  const overlay = el("div", { class: "preview" }, built.sheet);
+  overlay.onclick = (event) => {
+    if (event.target !== overlay) return;
+    if (built.editor) built.editor.headActions[0].click(); else closePicture();
+  };
   document.body.append(overlay);
   lightbox = overlay;
-  try {
-    // `render` turns the picture the right way up and keeps its size when it is small.
-    const rendered = await ask({ op: "render", path: item.path, kind: "image", pixels: PICTURE_SIDE });
-    if (token !== lightboxToken) return;
-    image.src = fileURL(rendered.image);
-    await image.decode();
-    if (token !== lightboxToken) return;
-    if (item.crop) {
-      // The face boxes are in the prepared picture's pixels (its longer side PICTURE_SIDE): the same scale
-      // drawFace uses, then the size the picture is shown at.
-      const longer = Math.max(image.naturalWidth, image.naturalHeight);
-      const toPhoto = longer > PICTURE_SIDE ? longer / PICTURE_SIDE : 1;
-      const scaleX = image.clientWidth / image.naturalWidth;
-      const scaleY = image.clientHeight / image.naturalHeight;
-      const mark = el("div", { class: "lightbox-box" });
-      mark.style.left = `${item.crop.x * toPhoto * scaleX}px`;
-      mark.style.top = `${item.crop.y * toPhoto * scaleY}px`;
-      mark.style.width = `${item.crop.w * toPhoto * scaleX}px`;
-      mark.style.height = `${item.crop.h * toPhoto * scaleY}px`;
-      frame.append(mark);
-    }
-  } catch (error) {
-    if (token !== lightboxToken) return;
-    say(String(error), true);
-    closePicture();
-  }
 }
+
+async function undoPeoplePicture() {
+  try {
+    const reply = await invoke("undo_image_edit");
+    if (!reply?.path) { say("Nothing to undo"); return; }
+    say(`Edit undone: ${fileBasename(reply.path)}`);
+    pictures.delete(reply.path);
+    closePicture();
+    const person = albumPerson;
+    if (tab === "album" && person) await showAlbum(person); else await show(tab);
+    openPicture(reply.path);
+  } catch (error) { say(String(error), true); }
+}
+
+// The results window's sheet, with this page's notes, refresh and open. A saved picture is re-read (the preview cache
+// and the tab), and a conversion to another name closes the sheet and lets the index catch up.
+const peoplePreviewHost = {
+  note: (text) => say(text),
+  fail: (error) => say(String(error), true),
+  refresh: (path) => {
+    pictures.delete(path);
+    const person = albumPerson;
+    const reload = tab === "album" && person ? showAlbum(person) : show(tab);
+    reload.then(() => openPicture(path)).catch((error) => say(String(error), true));
+  },
+  afterConversion: () => {},
+  converted: () => {
+    closePicture();
+    const person = albumPerson;
+    setTimeout(() => {
+      (tab === "album" && person ? showAlbum(person) : show(tab)).catch(() => {});
+    }, 2500);
+  },
+  undo: undoPeoplePicture,
+  close: closePicture,
+  nameOf: (path) => fileBasename(path),
+  sized: () => {},
+  open: (hit) => { closePicture(); openPath(hit.path); },
+  renderOf: () => ["image", 0],
+  rendered: (path, kind, loc, pixels) => ask({ op: "render", path, kind, pixels }).then((reply) => reply.image),
+  shownAsIs: (hit) => direct.test(hit.path),
+};
 
 // MARK: Choosing faces
 
@@ -1574,6 +1593,12 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (lightbox) {
+    if (PicturePreview.state()) {
+      PicturePreview.key(event, lightbox, peoplePreviewHost);
+      return;
+    }
+    if (event.target instanceof Element && event.target.closest("button")
+        && (event.key === "Enter" || event.key === " ")) return;
     if (event.key === "Escape" || event.key === " ") { event.preventDefault(); closePicture(); return; }
     if (event.key === "ArrowLeft" || event.key === "ArrowRight"
         || event.key === "ArrowUp" || event.key === "ArrowDown") {
@@ -1676,6 +1701,7 @@ tauri.event.listen("file-op", ({ payload }) => {
 async function showAlbum(person) {
   const box = $("album");
   tab = "album";
+  albumPerson = person;
   hidePeek();
   resetFaceSelection();
   resetPhotoSelection();
@@ -1805,6 +1831,7 @@ function facesOffCard(box) {
 
 async function show(name) {
   tab = name;
+  albumPerson = null;
   hidePeek();
   resetFaceSelection();
   resetPhotoSelection();
