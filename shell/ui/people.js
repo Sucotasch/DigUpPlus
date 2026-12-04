@@ -1153,7 +1153,7 @@ function renderBatch() {
   const toggle = $("batch-toggle");
   toggle.hidden = !keys.length;
   toggle.textContent = any ? "Deselect All" : "Select All";
-  toggle.title = any ? "Deselect All (Ctrl+Shift+A)" : "Select All in this card (Ctrl+A)";
+  toggle.title = any ? "Deselect All (Ctrl+Shift+A)" : "Select All here (Ctrl+A)";
   toggle.setAttribute("aria-keyshortcuts", any ? "Control+Shift+A" : "Control+A");
   $("batch-paths").disabled = !paths.length;
   $("batch-copy").disabled = !paths.length;
