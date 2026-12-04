@@ -661,7 +661,9 @@ function showTagSuggestions(token) {
   for (const tag of state.tagCounts || []) consider(tag.name);
   const list = candidates.slice(0, 8);
   box.replaceChildren();
-  tagSuggestIndex = list.length ? 0 : -1;
+  // A fully typed name is the one Enter means, even when other tags merely contain it.
+  const exact = list.findIndex(({ name }) => tagKey(name) === needle);
+  tagSuggestIndex = exact >= 0 ? exact : list.length ? 0 : -1;
   tagSuggestItems = list.map(({ name, count }) => {
     const item = element("button", "tag-suggest-item");
     item.type = "button";
@@ -1404,6 +1406,18 @@ function folderLine(text, tag = "div") {
   return line;
 }
 
+/// Closing weaker or hidden takes only that layer's now-invisible files out of the selection. A look-alike copy
+/// folded in the main list is not in this layer and stays chosen.
+function foldLayer(layer) {
+  const visible = new Set(rows().map((hit) => hit.path));
+  const folded = new Set(layer.map((hit) => hit.path));
+  for (const path of [...state.selected]) if (folded.has(path) && !visible.has(path)) state.selected.delete(path);
+  if (state.anchor && folded.has(state.anchor) && !visible.has(state.anchor)) state.anchor = null;
+  if (state.selection && folded.has(state.selection) && !visible.has(state.selection)) {
+    state.selection = rows()[0]?.path ?? null;
+  }
+}
+
 function weakerToggle() {
   const count = state.weaker.length;
   const toggle = element("button", "weaker-toggle weaker-main" + (state.showWeaker ? " open" : ""));
@@ -1411,13 +1425,11 @@ function weakerToggle() {
   toggle.append(state.showWeaker ? "Weaker matches" : `${count} weaker ${count === 1 ? "match" : "matches"}`);
   toggle.onmousedown = (event) => event.preventDefault();
   toggle.onclick = () => {
+    const closing = state.showWeaker;
     state.showWeaker = !state.showWeaker;
-    // Folding is the person's click, and what it hides leaves the choice: a batch operation must not reach a file
-    // that is no longer on screen.
-    const left = new Set(rows().map((hit) => hit.path));
-    for (const path of state.selected) if (!left.has(path)) state.selected.delete(path);
-    if (state.anchor && !left.has(state.anchor)) state.anchor = null;
-    if (!rows().some((hit) => hit.path === state.selection)) state.selection = rows()[0]?.path ?? null;
+    // Folding is the person's click; exactly the files it hides leave the choice, so a batch operation cannot reach
+    // one that is no longer on screen. Opening only adds rows.
+    if (closing) foldLayer(state.weaker);
     const scroll = $content.scrollTop;
     renderContent();
     $content.scrollTop = scroll;
@@ -1436,13 +1448,11 @@ function hiddenToggle() {
     : `${state.hiddenTotal.toLocaleString()} hidden ${state.hiddenTotal === 1 ? "image" : "images"}`);
   toggle.onmousedown = (event) => event.preventDefault();
   toggle.onclick = () => {
+    const closing = state.showHidden;
     state.showHidden = !state.showHidden;
-    // Folding is the person's click, and what it hides leaves the choice: a batch operation must not reach a file
-    // that is no longer on screen.
-    const left = new Set(rows().map((hit) => hit.path));
-    for (const path of state.selected) if (!left.has(path)) state.selected.delete(path);
-    if (state.anchor && !left.has(state.anchor)) state.anchor = null;
-    if (!rows().some((hit) => hit.path === state.selection)) state.selection = rows()[0]?.path ?? null;
+    // Folding is the person's click; exactly the files it hides leave the choice, so a batch operation cannot reach
+    // one that is no longer on screen. Opening only adds rows.
+    if (closing) foldLayer(state.hidden);
     const scroll = $content.scrollTop;
     renderContent();
     $content.scrollTop = scroll;
@@ -1679,6 +1689,18 @@ function operable() {
   });
 }
 
+/// Every file result in the lists on show, folded group copies included: what Select All takes, so a group's hidden
+/// copies count instead of silently leaving five files out of the 102 the person sees.
+function everyOperable() {
+  const lists = [state.ranked, ...(state.showWeaker ? [state.weaker] : []), ...(state.showHidden ? [state.hidden] : [])];
+  const seen = new Set();
+  return lists.flat().filter((hit) => {
+    if (!isWindows || !MEDIA.has(hit.kind) || seen.has(hit.path)) return false;
+    seen.add(hit.path);
+    return true;
+  });
+}
+
 /// The chosen results, in the order they're shown (a path chosen and since gone is left out). Folded copies count:
 /// an operation on a group acts on all of it, not only on the representative left in sight.
 function selectedHits() {
@@ -1723,7 +1745,7 @@ function clearSelection(paint = true) {
 }
 
 function selectAll() {
-  state.selected = new Set(operable().map((hit) => hit.path));
+  state.selected = new Set(everyOperable().map((hit) => hit.path));
   state.anchor = state.selection;
   paintSelection();
 }
@@ -3836,11 +3858,13 @@ $query.addEventListener("keydown", (event) => {
     return;
   }
   // Enter in the field is the search's: it must never fall through to the result under the cursor (which would open
-  // the file in another program).
+  // the file in another program). A `#tag` typed by hand is the tag it names, exactly as choosing the suggestion is.
   if (event.key === "Enter") {
     event.preventDefault();
     event.stopPropagation();
-    run(true);
+    const token = tagToken();
+    if (token && token.query.trim()) chooseTag(token.query);
+    else run(true);
   }
 });
 $query.addEventListener("blur", () => {
