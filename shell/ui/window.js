@@ -582,6 +582,7 @@ function setTag(name) {
 /// A tag chosen with `#` joins the filter instead of replacing it; several are ANDed.
 function addTagFilter(name) {
   if (!state.tags.some((tag) => sameTagName(tag, name))) state.tags.push(name);
+  state.like = null;
   rememberTag(name);
   run(true);
 }
@@ -1454,6 +1455,7 @@ function loadHidden() {
   renderContent();
   ask({ op: "search", q: state.text, code: false, meaning: state.meaning,
         limit, offset,
+        ...(state.tags.length ? { tags: state.tags } : {}),
         ...(filter?.kinds ? { kinds: filter.kinds } : {}),
         ...(filter?.section ? { section: filter.section } : {}),
         by_cosine: true, cosine_ceiling: state.tierCutoffs.weak })
@@ -4705,6 +4707,8 @@ $query.addEventListener("keydown", (event) => {
       event.preventDefault();
       event.stopPropagation();
       tagSuggestItems[tagSuggestIndex].click();
+    } else {
+      hideTagSuggestions();
     }
   } else if (event.key === "Escape") {
     event.preventDefault();
@@ -4742,7 +4746,7 @@ $("people").onclick = () => invoke("open_people").catch(failed);
 $("settings").onmousedown = (event) => event.preventDefault();
 $("settings").onclick = () => invoke("open_settings").catch(failed);
 $("settings").title = `Settings (${MOD},)`;
-$("query").placeholder = "Search your files, or tag:People/Helena wedding";
+$("query").placeholder = "Search your files, or #tag (e.g. #People/Helena)";
 $("more").onmousedown = (event) => event.preventDefault();
 $("more").onclick = () => ($menu.hidden ? showMainMenu() : hideMenu());
 $more.onmousedown = (event) => event.preventDefault();
@@ -5398,7 +5402,7 @@ function loadTagCounts(force = false) {
   ask({ op: "tag_counts" }).then((reply) => {
     state.tagCounts = reply.tags || [];
     fillTagDatalist();
-    if (tagToken()) showTagSuggestions(tagToken());
+    if (tagToken() && document.activeElement === $query) showTagSuggestions(tagToken());
   }).catch(() => {});
 }
 
