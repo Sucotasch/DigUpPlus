@@ -199,7 +199,9 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
   - **Tagging in the search field** (this pass): `#` opens the tag autocomplete (diacritic-insensitive, names with
     spaces included), the chosen tags become structured chips and are ANDed; `tag:` stays for one-word tags.
     Choosing a tag keeps the current kind filter (Images stays Images). In Recent/Favorites/prompt terms the name
-    filters and a separate `+` adds; a manual `People/…` add says it is a tag only, not a face.
+    filters and a separate `+` adds; a manual `People/…` add says it is a tag only, not a face. The autocomplete
+    hangs from the header's bottom edge, below the kind chips (it used to paint its first row over Images, OCR and
+    Documents).
   - **Grouping strictness lives in the People window's toolbar** (D8, moved out of Settings in the 2026-12-04
     rework): a percentage field with Loose 45 / Balanced 55 / Strict 65 presets, next to the tabs and styled like the
     window's look-alike Difference. The value is stored by the search helper in `faces.sqlite`, and the index helper
@@ -238,8 +240,10 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
   - **One batch bar, the results window's, in every tab**: Select All / Deselect All, Copy Paths, Copy To…, Move To…,
     Delete, Selected to TC and All to TC at the bottom of the window (the face-naming actions — This is…, New person…,
     Not in this group, Clear bans, Not a person — sit in a row just above the file actions). A chosen face is its
-    photo's path, so several faces of one photo act on it once; Select All and the arrows/Insert/Ctrl+A/Shift+arrows
-    work per tab. The People tab holds persons rather than files, so its file actions are disabled and the summary
+    photo's path, so several faces of one photo act on it once; Select All (Ctrl+A) takes the card under the
+    keyboard — a group card after Show all, a person's Suggested card, the album's grid, or the first card when
+    nothing has been touched — while the arrows/Insert/Shift+arrows move and range across the tab. The People tab holds
+    persons rather than files, so its file actions are disabled and the summary
     says why (a person's Photos is where their files are chosen). The old top bars and the **Clear selection** link
     are gone. `people` in Settings keeps the window's size, restored on the next open. The file row stays one line
     while there is room: its summary truncates before the buttons wrap, and only below about 620 px do they take a
@@ -255,7 +259,8 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
     seeded album: 3 ticked, Copy To…, Move To… (counts 3 → 2), Delete through the Recycle Bin, and the outside-folder
     warning; the 2026-12-04 check read the bar at the window's bottom (innerHeight 660, batch bottom 660), Insert
     ticking one face ("1 photo selected"), Space previewing with the face marked and the arrows moving it, Enter
-    opening the cursor's file, Select All ticking 360 faces from 350 photos, and the size 940 × 660 surviving a close
+    opening the cursor's file, Select All taking the first card's 6 faces rather than all 360 (24 after Show all, with
+    three unticked leaving 21), and the size 940 × 660 surviving a close
     and reopen.
   - **Migrations on a real face database**: a copy of the 6,418-face `faces.sqlite` set back to schema 2 (no `group_skip`) reopened at schema 3 through the packaged helper, with the table added and faces, labels and people unchanged. The 1 → 2 step was exercised on the same copy in the earlier pass.
   - **The #185 corpus** (40 files, 60 queries; baseline 52/60 top-1, 55/60 top-5) ran against the packaged 0.1.27 helper: **53/60 top-1, 56/60 top-5**. The misses are Q13/Q14 (images) and Q36/Q47 (video); Q46/Q55/Q56 rank second. Index and query runs used `reproduce/run_queries.py`; the corpus had to be copied out of this repo's `.build` first, because the code crawler honours `.gitignore` and indexed no code files there.
