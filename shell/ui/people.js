@@ -96,7 +96,7 @@ function faceCanvas(crop) {
   canvas.dataset.face = String(crop.id);
   drawFace(canvas, crop);
   canvas.ondblclick = () => openPath(crop.path);
-  peekOnHover(canvas, crop.path, crop);
+  peekOnHover(canvas, { path: crop.path, kind: "image" });
   return canvas;
 }
 
@@ -182,107 +182,6 @@ async function showPicture() {
     closePicture();
   }
 }
-
-// MARK: The hover peek
-
-/// Hovering a face's crop or a photo shows its whole picture beside the pointer, as the main window's peek does,
-/// without moving the cursor or ticking anything. Space remains the explicit preview, with its arrows.
-const PEEK_DELAY = 320;
-let peek = null;         // the overlay on screen
-let peekTimer = 0;
-let peekPath = null;
-let peekCrop = null;
-let peekPoint = { x: 0, y: 0 };
-let peekToken = 0;
-
-function hidePeek() {
-  clearTimeout(peekTimer);
-  peekTimer = 0;
-  peekPath = null;
-  peekCrop = null;
-  peekToken += 1;
-  if (peek) { peek.remove(); peek = null; }
-}
-
-function peekOnHover(element, path, crop = null) {
-  element.addEventListener("pointermove", (event) => {
-    if (event.buttons) { hidePeek(); return; }   // a drag: nobody is looking at the picture
-    if (peek && peekPath === path) return;        // up already, still on the one it belongs to
-    hidePeek();
-    peekPath = path;
-    peekCrop = crop;
-    peekPoint = { x: event.clientX, y: event.clientY };
-    clearTimeout(peekTimer);
-    peekTimer = setTimeout(() => { showPeek().catch(() => {}); }, PEEK_DELAY);
-  });
-  element.addEventListener("pointerleave", () => { if (peekPath === path) hidePeek(); });
-}
-
-async function showPeek() {
-  const path = peekPath;
-  if (!path) return;
-  const crop = peekCrop;
-  const token = ++peekToken;
-  const image = el("img", { alt: "" });
-  const frame = el("div", { class: "peek-frame" }, image);
-  const overlay = el("div", { class: "peek", hidden: true }, frame);
-  document.body.append(overlay);
-  peek = overlay;
-  try {
-    // A face crop already loaded this picture (`picture`), so the peek costs no second read; a picture the web view
-    // can't decode (a broken or unusual JPEG) comes from the helper instead, as Space's preview does.
-    let source;
-    try {
-      source = (await picture(path)).src;
-    } catch {
-      const rendered = await ask({ op: "render", path, kind: "image", pixels: PICTURE_SIDE });
-      if (token !== peekToken) return;
-      source = fileURL(rendered.image);
-    }
-    if (token !== peekToken) return;
-    image.src = source;
-    await image.decode();
-    if (token !== peekToken) return;
-    placePeek(overlay, image, crop);
-  } catch {
-    if (token === peekToken) hidePeek();
-  }
-}
-
-function placePeek(overlay, image, crop) {
-  const naturalWidth = image.naturalWidth, naturalHeight = image.naturalHeight;
-  if (!naturalWidth || !naturalHeight) { hidePeek(); return; }
-  const max = Math.min(560, innerWidth - 32, innerHeight - 32);
-  const scale = Math.min(1, max / Math.max(naturalWidth, naturalHeight));
-  const width = Math.round(naturalWidth * scale);
-  const height = Math.round(naturalHeight * scale);
-  image.style.width = `${width}px`;
-  image.style.height = `${height}px`;
-  // Beside the pointer, flipped and kept inside the window; 14 px are the overlay's padding and border.
-  const boxWidth = width + 14, boxHeight = height + 14;
-  let left = peekPoint.x + 18;
-  let top = peekPoint.y + 18;
-  if (left + boxWidth > innerWidth - 8) left = peekPoint.x - boxWidth - 18;
-  if (top + boxHeight > innerHeight - 8) top = peekPoint.y - boxHeight - 18;
-  overlay.style.left = `${Math.round(Math.max(8, Math.min(left, innerWidth - boxWidth - 8)))}px`;
-  overlay.style.top = `${Math.round(Math.max(8, Math.min(top, innerHeight - boxHeight - 8)))}px`;
-  if (crop) {
-    // The same scale drawFace uses, then the size the picture is shown at.
-    const longer = Math.max(naturalWidth, naturalHeight);
-    const toPhoto = longer > PICTURE_SIDE ? longer / PICTURE_SIDE : 1;
-    const mark = el("div", { class: "peek-box" });
-    mark.style.left = `${crop.x * toPhoto * scale}px`;
-    mark.style.top = `${crop.y * toPhoto * scale}px`;
-    mark.style.width = `${crop.w * toPhoto * scale}px`;
-    mark.style.height = `${crop.h * toPhoto * scale}px`;
-    image.parentElement.append(mark);
-  }
-  overlay.hidden = false;
-}
-
-document.addEventListener("pointerdown", hidePeek);
-window.addEventListener("scroll", hidePeek, true);
-window.addEventListener("resize", hidePeek);
 
 // MARK: Choosing faces
 
@@ -909,7 +808,8 @@ function personCard(person) {
 function photoTile(entry, person, onChanged = () => {}, removeOnConfirm = false) {
   const image = el("img", { loading: "lazy", title: entry.path });
   image.ondblclick = () => openPath(entry.path);
-  peekOnHover(image, entry.path);
+  peekOnHover(image, { path: entry.path, kind: "image", size: entry.size, modified: entry.modified,
+    info: entry.width && entry.height ? { width: entry.width, height: entry.height } : undefined });
   if (direct.test(entry.path)) image.src = fileURL(entry.path);
   else ask({ op: "render", path: entry.path, kind: "image", pixels: 256 }).then((r) => { image.src = fileURL(r.image); }).catch(() => {});
   const suggested = entry.source === "auto";
@@ -2069,5 +1969,32 @@ window.addEventListener("resize", () => {
   sizeTimer = setTimeout(reportSize, 300);
 });
 reportSize();
+
+// The results window's hover peek, unchanged: the same 300 ms, the same bottom-right corner at the pointer, the same
+// caption strip and the same screen-pixel render. People has no PDF/doc or look-alike album behind a tile, so those are
+// the one item and no pages.
+Peek.init({
+  albumFor: () => null,
+  video: null,
+  partsOf: () => 0,
+  partOf: () => 0,
+  clampPart: (value) => value,
+  partLabel: () => "",
+  renderOf: (hit) => (hit.kind === "image" ? ["image", 0] : null),
+  rendered: (path, kind, loc, pixels) => ask({ op: "render", path, kind, pixels }).then((reply) => reply.image),
+  forgetRender: () => {},
+  caption: (hit) => {
+    const bits = [];
+    if (hit.info?.width && hit.info?.height) bits.push(`${hit.info.width} × ${hit.info.height}`);
+    if (hit.size) bits.push(`${Math.round(hit.size / 1024).toLocaleString()} KB`);
+    return {
+      name: fileBasename(hit.path),
+      facts: bits.join(" · "),
+      place: hit.path.replace(/[\\/][^\\/]*$/, ""),
+    };
+  },
+  fillText: null,
+  scrollRoot: $("main"),
+});
 
 (async () => { await initScan(); await show("groups"); })();
