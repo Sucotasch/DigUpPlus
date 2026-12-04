@@ -83,6 +83,12 @@ select.field {
   width: 76px; flex: none; font: inherit; font-size: 13px; color: var(--text); background: var(--card);
   border: 1px solid var(--line); border-radius: 7px; padding: 5px 8px;
 }
+/* Faces: a preset and the number it sets, side by side. */
+.option .controls { display: flex; align-items: center; gap: 8px; margin-left: auto; flex: none; }
+.option .controls select {
+  font: inherit; font-size: 13px; color: var(--text); background: var(--card); border: 1px solid var(--line);
+  border-radius: 7px; padding: 5px 8px;
+}
 input.field:focus, select.field:focus { outline: 2px solid color-mix(in srgb, var(--moss) 50%, transparent); outline-offset: -1px; }
 select.field {
   font: inherit; font-size: 13px; color: var(--text); background: var(--card); border: 1px solid var(--line);

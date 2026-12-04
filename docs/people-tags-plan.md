@@ -77,15 +77,17 @@ turning the bit off stops future scans but does not delete faces already found i
 them is the person's own action (Delete face data, or per-person Forget). A per-folder erase would need a
 helper op over a root and a confirmation, and is left for the next pass.
 
-**D8 — Clustering is centroid-with-margin (changed 2026-12-04).** The first version kept Chinese Whispers for v1 and
-guarded at >60 s / >20k faces. The first real run (6,418 faces, 3,854 photos) made groups of 1,762, 838 and 453
+**D8 — Clustering is centroid-with-margin (changed 2026-12-04).** The first version kept Chinese Whispers for v1 andguarded at >60 s / >20k faces. The first real run (6,418 faces, 3,854 photos) made groups of 1,762, 838 and 453
 faces of strangers: single linkage chained lookalikes. Faces are assigned to the nearest group's centroid
 when it scores ≥ 0.55 and beats the runner-up by 0.05 (else a new group); a group never takes two faces from
 one photo. `cluster_recipe` in `faces.sqlite` drops groups made by the old recipe once. **Measured on the
 same vectors:** 148 groups, the largest 28 faces, 15.4 s in a debug build. **Consequence:** groups start
 small and honest; the person merges them, never splits a thousand strangers. Matching named people moved
 with it: 0.45 and two agreeing core looks (785 → 46 suggestions for the one person named; see the review
-below).
+below). **The threshold is a setting:** Settings → Faces shows the grouping similarity as a percentage
+(55% balanced default; Loose 45 / Balanced 55 / Strict 65, or a custom 35–75), the search helper stores it in
+`faces.sqlite`, and the index helper is bounced so it regroups at once. Tested on the real copy: Strict 65
+regrouped (top group 28 → 24 faces) and the count stayed 182; names and group bans are untouched.
 
 **D9 — Faces paging and Suggested.** `faces_groups` and `faces_album` gain `offset`; the album's
 Confirmed/Suggested is the v1 review, and the Suggested tab lists every unconfirmed match a person has, with
@@ -194,6 +196,10 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
   - **A new person from a selection**: `This is…` in the bar ends with **New person…**, which asks for a name and
     makes the ticked faces that person (`faces_name` with faces, one operation). The rest of their group stays to
     name; the card's count drops and the page stays where it was.
+  - **Grouping strictness is a setting** (D8): Settings → Faces shows the similarity as a percentage with Loose 45 /
+    Balanced 55 / Strict 65 or a custom 35–75; the value is stored by the search helper in `faces.sqlite`, and the
+    index helper is bounced so the groups rebuild at once. Matching stays at its own 0.45. Live: 65 applied,
+    regrouped (top group 28 → 24), names and bans kept.
   - **Show more groups** is a full-row button after the cards, and the next page is inserted before it; it goes away
     once the last group is shown (182 → 183 cards counted the Singles card; the button was gone).
   - **Single faces say how many there are** and page 24 at a time (`faces_ungrouped` gained `offset` and a total):

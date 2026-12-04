@@ -207,9 +207,25 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                 }
                 // The People window's questions: reading groups and names, and the user's confirmations.
                 if op.hasPrefix("faces_") {
-                    // A look before faces were ever turned on must not create a face database. The window says
-                    // "No faces yet" from these empty answers.
-                    if !FileManager.default.fileExists(atPath: directory.appendingPathComponent(FaceStore.file).path) {
+                    // Settings → Faces: the grouping strictness. Reading it before any scan does not create a face
+                    // database; setting it does, because that is the person's explicit choice.
+                    if op == "faces_thresholds" || op == "faces_set_thresholds" {
+                        let exists = FileManager.default.fileExists(atPath: directory.appendingPathComponent(FaceStore.file).path)
+                        if !exists, op == "faces_thresholds" {
+                            let t = FaceThresholds.defaults
+                            reply = ["clustering": t.clustering, "margin": t.clusteringMargin]
+                        } else {
+                            if faceStore == nil { faceStore = try FaceStore(directory: directory, role: .search) }
+                            if op == "faces_set_thresholds" {
+                                let clustering = (request["clustering"] as? NSNumber)?.doubleValue
+                                let margin = (request["margin"] as? NSNumber)?.doubleValue
+                                guard let clustering else { throw CLIError("setting the grouping needs clustering") }
+                                try faceStore!.setClustering(clustering, margin: margin)
+                            }
+                            let t = try faceStore!.thresholds()
+                            reply = ["clustering": t.clustering, "margin": t.clusteringMargin]
+                        }
+                    } else if !FileManager.default.fileExists(atPath: directory.appendingPathComponent(FaceStore.file).path) {
                         switch op {
                         case "faces_status":
                             reply = ["faces": 0, "photos": 0, "scanned": 0, "failed": 0, "groups": 0,

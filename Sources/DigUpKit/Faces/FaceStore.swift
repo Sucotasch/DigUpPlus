@@ -143,6 +143,16 @@ public final class FaceStore {
         try setMeta("thresholds", String(decoding: try encoder.encode(value), as: UTF8.self))
     }
 
+    /// The grouping strictness the person chose (Settings → Faces), as a cosine and the runner-up margin. Clamped to
+    /// a range the models can tell apart; matching and the other thresholds stay as they are.
+    public func setClustering(_ clustering: Double, margin: Double? = nil) throws {
+        try requireOwner(.search, "the thresholds")
+        var value = try thresholds()
+        value.clustering = min(max(clustering, 0.30), 0.90)
+        if let margin { value.clusteringMargin = min(max(margin, 0.0), 0.20) }
+        try setThresholds(value)
+    }
+
     /// The detector, alignment and embedder in use. A scan made with another signature is made again (row 7); a threshold change does not.
     public func modelSignature() throws -> String? { try meta("model") }
     public func setModelSignature(_ signature: String) throws {

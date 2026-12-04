@@ -341,6 +341,16 @@ import Testing
         #expect(try search.label(forFace: faces[2]) == nil)
     }
 
+    @Test func theGroupingStrictnessIsStoredAndKeepsTheOtherThresholds() throws {
+        let search = try search()
+        let before = try search.thresholds()
+        try search.setClustering(0.65)
+        let after = try search.thresholds()
+        #expect(abs(after.clustering - 0.65) < 1e-9)
+        #expect(after.matching == before.matching)
+        #expect(after.clusteringMargin == before.clusteringMargin)
+    }
+
     @Test func singleFacesPageAndCount() throws {
         let index = try index()
         for i in 0..<10 {

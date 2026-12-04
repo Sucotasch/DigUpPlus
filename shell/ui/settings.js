@@ -150,6 +150,7 @@ function renderGeneral() {
   $("center").checked = info.centered;
   $("processor").checked = info.processorOnly;
   $("faces").checked = info.faces;
+  syncFaceGrouping();
   $("confirm-move-copy").checked = info.confirmMoveCopy;
   $("confirm-delete").checked = info.confirmDelete;
   $("include-datasets").checked = info.includeDatasets;
@@ -204,6 +205,67 @@ wire($("login"), "set_open_at_login");
 wire($("center"), "set_center_panel");
 wire($("processor"), "set_processor_only");
 wire($("faces"), "set_faces");
+$("faces").addEventListener("change", syncFaceGrouping);
+
+/// Settings → General → Faces: how alike two faces must be to be grouped, as a percentage of the cosine the matcher
+/// uses (55% = 0.55). The value lives in faces.sqlite's thresholds, which the search helper owns; the index helper
+/// regroups when it starts, so the change bounces it once. The People window is told by its grouped event.
+let faceGroupingSaving = null;
+
+function setFaceClustering(percent) {
+  $("face-clustering").value = percent;
+  $("face-preset").value = [45, 55, 65].includes(percent) ? String(percent) : "custom";
+}
+
+async function loadFaceGrouping() {
+  try {
+    const thresholds = await invoke("ask", { request: { op: "faces_thresholds" } });
+    if (!$("face-grouping").hidden) setFaceClustering(Math.round((thresholds.clustering ?? 0.55) * 100));
+  } catch { /* the default (55) stays */ }
+}
+
+function syncFaceGrouping() {
+  const on = $("faces").checked;
+  $("face-grouping").hidden = !on;
+  $("face-grouping-note").hidden = true;
+  if (on) loadFaceGrouping();
+}
+
+function saveFaceGrouping() {
+  const field = $("face-clustering");
+  const percent = Number(field.value);
+  const note = $("face-grouping-note");
+  if (!Number.isFinite(percent) || percent < 35 || percent > 75) {
+    note.hidden = false;
+    note.textContent = "Grouping strictness is a percentage, 35 to 75.";
+    return;
+  }
+  note.hidden = true;
+  clearTimeout(faceGroupingSaving);
+  faceGroupingSaving = setTimeout(async () => {
+    try {
+      await invoke("ask", { request: { op: "faces_set_thresholds", clustering: percent / 100, margin: 0.05 } });
+      // The index helper regroups on start: bounce it, so the new strictness shows up now rather than at the next launch.
+      await invoke("set_faces", { on: true });
+      note.hidden = false;
+      note.textContent = "Groups are being rebuilt with the new strictness.";
+    } catch (error) {
+      fail(error);
+    }
+  }, 500);
+}
+
+$("face-preset").onchange = () => {
+  const preset = $("face-preset").value;
+  if (preset === "custom") { $("face-clustering").focus(); return; }
+  $("face-clustering").value = preset;
+  saveFaceGrouping();
+};
+$("face-clustering").oninput = () => {
+  const percent = Number($("face-clustering").value);
+  $("face-preset").value = [45, 55, 65].includes(percent) ? String(percent) : "custom";
+  saveFaceGrouping();
+};
 $("open-people").onclick = () => invoke("open_people");
 $("delete-faces").onclick = async () => {
   if (!confirm("Delete every face, group and name DigUp Plus found? This cannot be undone.")) return;
@@ -212,6 +274,7 @@ $("delete-faces").onclick = async () => {
     await invoke("delete_face_data");
     info.faces = false;
     $("faces").checked = false;
+    syncFaceGrouping();
   } catch (error) {
     fail(error);
   }
