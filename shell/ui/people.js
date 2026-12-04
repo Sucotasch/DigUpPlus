@@ -11,6 +11,7 @@ const fileURL = (path) => tauri.core.convertFileSrc(path);
 const $ = (id) => document.getElementById(id);
 
 const PICTURE_SIDE = 1024;
+const isWindows = /Win/.test(navigator.platform);
 let tab = "groups";
 let people = [];
 /// null until `settings_info` answers; false shows the "turn it on" card instead of the tabs' errors.
@@ -762,8 +763,31 @@ function photoTile(entry, person, onChanged = () => {}, removeOnConfirm = false)
   const badge = el("span", { class: `badge ${suggested ? "suggested" : "confirmed"}` },
                       suggested ? "Suggested" : "Confirmed");
   const actions = el("div", { class: "photo-actions" });
-  const figure = el("figure", { class: "photo" }, image, badge, actions);
-  const drop = () => { figure.remove(); onChanged("removed"); };
+  const figure = el("figure", { class: "photo", tabIndex: 0 }, image, badge,
+                    ...(isWindows ? [photoCheckbox(entry)] : []), actions);
+  figure.dataset.path = entry.path;
+  figure.onclick = (event) => {
+    figure.focus({ preventScroll: true });
+    pickPhoto(entry.path, event);
+  };
+  figure.onkeydown = (event) => {
+    if (event.target.closest("button, input, select")) return;   // the tile's own buttons are their own
+    if (event.key === " " || event.key === "Spacebar") { event.preventDefault(); togglePhoto(entry.path); }
+    else if (event.key === "Enter") { event.preventDefault(); openPicture(entry.path); }
+    else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+      event.preventDefault();
+      selectAllPhotos();
+    }
+  };
+  const tile = { figure, drop: null };
+  const drop = () => {
+    forgetPhoto(entry.path, tile);
+    figure.remove();
+    onChanged("removed");
+    paintPhotoSelection();
+  };
+  tile.drop = drop;
+  registerPhoto(entry.path, tile);
   if (entry.face != null) {
     if (suggested) {
       const confirm = el("button", { class: "link" }, "Confirm");
@@ -810,9 +834,439 @@ function photoTile(entry, person, onChanged = () => {}, removeOnConfirm = false)
   return figure;
 }
 
+// MARK: Choosing photos, and their files
+
+// The main window's selection again, for photos: a click moves the cursor, Ctrl/Shift+click and the checkbox tick,
+// Ctrl+A ticks everything in sight, Space ticks the photo with the keyboard. Only ticked photos are moved, copied or
+// deleted; a photo's copies are not touched. Nothing here rebuilds the grid, it only repaints the tiles and the bar.
+// A photo can stand in two people's suggestions at once: the map keeps every tile of a path, the tick is the path's.
+const photoTiles = new Map();   // path -> [{ figure, drop }]
+let photoSelected = new Set();  // ticked photo paths
+let photoAnchor = null;         // where a Shift+click starts
+let photoCursor = null;         // the photo under the last click
+
+function registerPhoto(path, tile) {
+  const list = photoTiles.get(path) ?? [];
+  list.push(tile);
+  photoTiles.set(path, list);
+}
+
+function photoCheckbox(entry) {
+  const box = el("button", { class: "checkbox", type: "button" });
+  box.setAttribute("role", "checkbox");
+  box.setAttribute("aria-label", `Select ${fileBasename(entry.path)}`);
+  box.innerHTML = CHECK_ICON;
+  box.onmousedown = (event) => { event.stopPropagation(); event.preventDefault(); };
+  box.onclick = (event) => {
+    event.stopPropagation();
+    if (event.shiftKey) pickPhoto(entry.path, event);
+    else togglePhoto(entry.path);
+  };
+  return box;
+}
+
+function visiblePhotoPaths() { return [...photoTiles.keys()]; }
+
+function pickPhoto(path, event) {
+  const list = visiblePhotoPaths();
+  if (event.shiftKey && photoAnchor != null && list.includes(photoAnchor)) {
+    if (!event.ctrlKey && !event.metaKey) photoSelected.clear();
+    const from = list.indexOf(photoAnchor), to = list.indexOf(path);
+    for (let index = Math.min(from, to); index <= Math.max(from, to); index += 1) photoSelected.add(list[index]);
+  } else if (event.ctrlKey || event.metaKey) {
+    if (photoSelected.has(path)) photoSelected.delete(path);
+    else photoSelected.add(path);
+  }
+  photoAnchor = path;
+  photoCursor = path;
+  paintPhotoSelection();
+}
+
+function togglePhoto(path) {
+  if (photoSelected.has(path)) photoSelected.delete(path);
+  else photoSelected.add(path);
+  photoAnchor = path;
+  photoCursor = path;
+  paintPhotoSelection();
+}
+
+function selectAllPhotos() {
+  photoSelected = new Set(visiblePhotoPaths());
+  paintPhotoSelection();
+}
+
+function resetPhotoSelection() {
+  photoTiles.clear();
+  photoSelected.clear();
+  photoAnchor = photoCursor = null;
+  paintPhotoSelection();
+}
+
+function forgetPhoto(path, tile = null) {
+  const list = photoTiles.get(path);
+  if (list) {
+    if (tile) {
+      const at = list.indexOf(tile);
+      if (at >= 0) list.splice(at, 1);
+    }
+    if (!list.length || !tile) photoTiles.delete(path);
+  }
+  if (!photoTiles.has(path)) {
+    photoSelected.delete(path);
+    if (photoAnchor === path) photoAnchor = null;
+    if (photoCursor === path) photoCursor = null;
+  }
+}
+
+function paintPhotoSelection() {
+  for (const [path, list] of photoTiles) {
+    const chosen = photoSelected.has(path);
+    for (const tile of list) {
+      tile.figure.classList.toggle("checked", chosen);
+      tile.figure.classList.toggle("selected", photoCursor === path);
+      tile.figure.setAttribute("aria-selected", String(chosen));
+      const box = tile.figure.querySelector(".checkbox");
+      if (box) box.setAttribute("aria-checked", String(chosen));
+    }
+  }
+  updatePhotoBatch();
+}
+
+function updatePhotoBatch() {
+  const count = photoSelected.size;
+  $("photo-batch").hidden = count === 0 || !isWindows;
+  $("photo-batch-count").textContent = count ? `${plural(count, "photo", "photos")} selected` : "";
+  for (const id of ["photo-batch-copy", "photo-batch-move", "photo-batch-delete"]) $(id).disabled = count === 0;
+}
+
+const fileBasename = (path) => path.split(/[\\/]/).pop();
+
+// MARK: Moving, copying and deleting photos
+
+let fileBusy = null;        // the operation under way: cancel and the helper's events go by its id
+let fileView = null;        // the sheet's bar, line and Cancel while it runs
+let fileSheet = null;       // the timer that shows the sheet only if the work takes a moment
+let fileNumber = Date.now(); // this window's numbers, apart from the main window's (events reach both)
+
+function showSheet(box) {
+  const host = $("photo-modal");
+  host.replaceChildren(box);
+  host.hidden = false;
+  (box.querySelector("button.primary") ?? box.querySelector("[data-default]") ?? box.querySelector("button"))
+    ?.focus({ preventScroll: true });
+}
+
+function hideSheet() {
+  $("photo-modal").hidden = true;
+  $("photo-modal").replaceChildren();
+}
+
+async function fileSettings() {
+  try {
+    const info = await invoke("settings_info");
+    return {
+      confirmMoveCopy: info.confirmMoveCopy !== false,
+      confirmDelete: info.confirmDelete !== false,
+      folders: Array.isArray(info.folders) ? info.folders : null,
+    };
+  } catch {
+    // Unreadable settings: ask, never claim a folder is outside what DigUp searches.
+    return { confirmMoveCopy: true, confirmDelete: true, folders: null };
+  }
+}
+
+/// Whether the destination is one of the folders DigUp searches (or inside one). Windows paths compare without case
+/// and with either separator, since the picker and the settings can spell them differently.
+function withinWatchedFolders(destination, folders) {
+  if (!folders) return true;
+  const clean = (text) => text.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  const target = clean(destination);
+  return folders.some((folder) => {
+    const root = clean(folder);
+    return target === root || target.startsWith(`${root}\\`);
+  });
+}
+
+async function destinationConflicts(destination, paths) {
+  try {
+    const reply = await invoke("destination_conflicts", { destination, paths });
+    return { count: Number(reply.count) || 0, example: reply.example || null };
+  } catch {
+    return { count: 0, example: null };
+  }
+}
+
+/// Move To… / Copy To… / Delete on the ticked photos: the folder (the system's picker), a sheet saying what will
+/// happen, the same sheet while it happens with Cancel, and a report if anything needs saying. A move outside the
+/// folders DigUp searches warns — the photos stay on the disk but leave the index — and is not blocked.
+async function chooseFileOperation(kind) {
+  const paths = [...photoSelected];
+  if (!paths.length || fileBusy || !$("photo-modal").hidden) return;
+  let destination = null;
+  if (kind !== "delete") {
+    try {
+      destination = await invoke("pick_destination_folder", {
+        title: kind === "move" ? "Move Photos to Folder" : "Copy Photos to Folder",
+      });
+    } catch (error) {
+      say(String(error), true);
+      return;
+    }
+    if (!destination) return;
+  }
+  const settings = await fileSettings();
+  const outside = kind === "move" && !withinWatchedFolders(destination, settings.folders);
+  const asks = kind === "delete" ? settings.confirmDelete : paths.length > 1 && settings.confirmMoveCopy;
+  if (!asks && !outside) {
+    startFiles(kind, destination, paths);
+    return;
+  }
+  const conflicts = kind !== "delete" && paths.length > 1
+    ? await destinationConflicts(destination, paths) : { count: 0, example: null };
+  showOperationSheet(kind, destination, paths, outside, conflicts);
+}
+
+/// The sheet before a move, a copy or a delete: what goes where, what is taken, and — for a move outside the
+/// folders DigUp searches — that the photos leave the index though they stay on the disk.
+function showOperationSheet(kind, destination, paths, outside, conflicts) {
+  const box = el("div", { class: "modal-box" });
+  if (kind === "delete") {
+    box.append(el("h2", {}, `Move ${paths.length === 1 ? "this photo" : `${paths.length} photos`} to the Recycle Bin?`));
+    box.append(el("p", {}, "You can put it back from the Recycle Bin. A photo too large for it may be deleted for good "
+      + "instead; Windows asks before that."));
+  } else {
+    box.append(el("h2", {}, `${kind === "move" ? "Move" : "Copy"} ${plural(paths.length, "photo", "photos")}?`));
+    box.append(el("div", { class: "modal-path" }, destination));
+    const taken = conflicts.count
+      ? `${plural(conflicts.count, "name", "names")} ${conflicts.count === 1 ? "is" : "are"} already there: `
+        + `${conflicts.count === 1 ? "it gets" : "they get"} a number`
+        + (conflicts.example ? ` (${conflicts.example})` : "") + "."
+      : "Nothing is overwritten.";
+    box.append(el("p", {}, taken));
+    if (outside) {
+      box.append(el("p", { class: "warn" }, "This folder isn't one DigUp searches: the photos moved there won't be "
+        + "found in DigUp any more (they stay on the disk)."));
+    }
+  }
+  const actions = el("div", { class: "modal-actions" });
+  const cancel = el("button", {}, "Cancel");
+  cancel.onclick = hideSheet;
+  const go = el("button", { class: kind === "delete" ? "danger" : "primary" },
+                kind === "delete" ? "Move to Recycle Bin" : kind === "move" ? "Move" : "Copy");
+  if (kind === "delete") go.setAttribute("data-default", "");   // Enter confirms: the Recycle Bin is reversible
+  go.onclick = () => startFiles(kind, destination, paths);
+  actions.append(cancel, go);
+  box.append(actions);
+  showSheet(box);
+}
+
+function startFiles(kind, destination, paths) {
+  if (fileBusy || !paths.length) return;
+  hideSheet();
+  const id = ++fileNumber;
+  fileBusy = { id, kind, done: 0, total: paths.length, path: null, destination, bytes: null, size: null };
+  // A single quick photo shouldn't flash a sheet; a copy that takes a while gets its bar and Cancel.
+  fileSheet = setTimeout(() => {
+    fileSheet = null;
+    if (fileBusy?.id !== id) return;
+    showSheet(progressBox());
+    renderFileOperation();
+  }, 300);
+  invoke("file_operation", { request: { kind, id, destination, items: selectedItemsFor(paths) } })
+    .then((report) => finishFiles(report))
+    .catch((error) => {
+      clearTimeout(fileSheet);
+      fileSheet = null;
+      fileBusy = null;
+      fileView = null;
+      hideSheet();
+      say(String(error), true);
+    });
+}
+
+function selectedItemsFor(paths) {
+  // Nothing in the face store but the path: the shell still checks that the file is there and isn't a link, but a
+  // photo replaced since the scan is moved as it is (the main window also compares the size and date it showed).
+  // shortcut: path-only items, ask the face store for size and mtime if stale photos become a problem.
+  return paths.map((path) => ({ path }));
+}
+
+function verbOf(kind) {
+  return kind === "move" ? "Moving" : kind === "copy" ? "Copying"
+    : kind === "delete_permanent" ? "Deleting permanently" : "Moving to the Recycle Bin";
+}
+
+function progressBox() {
+  const { kind, total, destination } = fileBusy;
+  const box = el("div", { class: "modal-box" });
+  box.append(el("h2", {}, `${verbOf(kind)} ${plural(total, "photo", "photos")}…`));
+  if (destination) box.append(el("div", { class: "modal-path" }, destination));
+  const bar = el("div", { class: "modal-progress" });
+  bar.setAttribute("role", "progressbar");
+  bar.setAttribute("aria-label", "Progress");
+  bar.setAttribute("aria-valuemin", "0");
+  bar.setAttribute("aria-valuemax", "100");
+  bar.setAttribute("aria-valuenow", "0");
+  const fill = el("span");
+  bar.append(fill);
+  const line = el("div", { class: "modal-line" }, `0 of ${total}`);
+  const cancel = el("button", {}, "Cancel");
+  cancel.onclick = cancelFiles;
+  const actions = el("div", { class: "modal-actions" }, cancel);
+  box.append(bar, line, actions);
+  fileView = { bar, fill, line, cancel };
+  return box;
+}
+
+function renderFileOperation() {
+  if (!fileBusy || !fileView) return;
+  const { done, total, path, bytes, size } = fileBusy;
+  const shown = Math.min(done, total);
+  const partial = bytes != null && size ? Math.min(bytes / size, 1) : 0;
+  const fraction = total ? Math.min((shown + partial) / total, 1) : 0;
+  const percent = Math.round(fraction * 100);
+  const text = `${shown.toLocaleString()} of ${total.toLocaleString()}`
+    + (path ? ` — ${fileBasename(path)}` : "") + (partial > 0 && partial < 1 ? ` (${Math.round(partial * 100)}%)` : "");
+  fileView.fill.style.width = `${percent}%`;
+  fileView.line.textContent = text;
+  fileView.bar.setAttribute("aria-valuenow", String(percent));
+  fileView.bar.setAttribute("aria-valuetext", text);
+}
+
+function cancelFiles() {
+  if (!fileBusy || !fileView || fileView.cancel.disabled) return;
+  invoke("cancel_file_operation", { id: fileBusy.id }).catch(() => {});
+  fileView.cancel.disabled = true;
+  fileView.cancel.textContent = "Cancelling…";
+}
+
+function removePhotoTile(path) {
+  const list = photoTiles.get(path);
+  if (!list) {
+    forgetPhoto(path);
+    return;
+  }
+  for (const tile of [...list]) tile.drop();
+}
+
+function finishFiles(report) {
+  clearTimeout(fileSheet);
+  fileSheet = null;
+  fileBusy = null;
+  fileView = null;
+  if (report.kind === "copy") photoSelected.clear();
+  else {
+    // Moved and deleted photos leave the page; the ones that stayed (a failure, a skip, one a stop never reached) stay
+    // ticked, so they can be tried again.
+    for (const item of report.items) if (item.ok) removePhotoTile(item.from);
+    photoAnchor = photoCursor = null;
+  }
+  paintPhotoSelection();
+  hideSheet();
+  if (report.kind !== "copy") refreshCounts().catch(() => {});
+  say(fileOperationNote(report));
+  const problems = report.items.filter((item) => !item.ok);
+  if (problems.length || report.renamed || report.index === false) showFileReport(report, problems);
+}
+
+function fileOperationNote(report) {
+  const verb = report.kind === "move" ? "Moved" : report.kind === "copy" ? "Copied"
+    : report.kind === "delete_permanent" ? "Permanently deleted" : "Moved";
+  let text = report.cancelled ? `Stopped: ${verb.toLowerCase()} ${report.done} of ${report.total}`
+    : `${verb} ${plural(report.done, "photo", "photos")}`;
+  if (report.kind === "delete") text += " to the Recycle Bin (or for good, if one was too large for it)";
+  if (report.renamed) text += ` · ${report.renamed} renamed`;
+  if (report.failed) text += ` · ${report.failed} failed`;
+  if (report.skipped) text += ` · ${report.skipped} skipped`;
+  if (report.index === false) text += " · index update failed; resyncing";
+  return text;
+}
+
+function showFileReport(report, problems) {
+  const box = el("div", { class: "modal-box report" });
+  box.append(el("h2", {}, fileOperationNote(report)));
+  if (report.index === false) {
+    box.append(el("p", {}, "The index couldn't follow the files that changed; DigUp Plus is rescanning your folders."));
+  }
+  const renamed = report.items.filter((item) => item.ok && item.renamed);
+  if (renamed.length) {
+    box.append(el("p", {}, "The names were taken, so DigUp Plus added a number:"));
+    const list = el("ul", { class: "report-list" });
+    for (const item of renamed) list.append(el("li", {}, `${fileBasename(item.from)} → ${fileBasename(item.to)}`));
+    box.append(list);
+  }
+  if (problems.length) {
+    box.append(el("p", {}, "Not done:"));
+    const list = el("ul", { class: "report-list" });
+    for (const item of problems) {
+      list.append(el("li", {}, el("div", {}, fileBasename(item.from)),
+        el("div", { class: "why" }, item.error || "it wasn't done")));
+    }
+    box.append(list);
+  }
+  const actions = el("div", { class: "modal-actions" });
+  const longer = problems.filter((item) => item.reason === "path_too_long");
+  if (longer.length) {
+    const go = el("button", { class: "danger" }, `Delete ${plural(longer.length, "photo", "photos")} Permanently…`);
+    go.onclick = () => confirmPermanentFiles(longer.map((item) => item.from));
+    actions.append(go);
+  }
+  const close = el("button", { class: "primary" }, "Close");
+  close.onclick = hideSheet;
+  actions.append(close);
+  box.append(actions);
+  showSheet(box);
+}
+
+/// The second, explicit action after the Recycle Bin refused paths that are too long (the main window's rule): only
+/// those paths, and the first button is Keep.
+function confirmPermanentFiles(paths) {
+  if (!paths.length || fileBusy) return;
+  const box = el("div", { class: "modal-box" });
+  box.append(el("h2", {}, `Delete ${plural(paths.length, "photo", "photos")} permanently?`));
+  box.append(el("p", {}, "Their paths are too long for the Recycle Bin (260 characters). Permanent deletion cannot "
+    + "be undone."));
+  const actions = el("div", { class: "modal-actions" });
+  const keep = el("button", {}, "Keep Photos");
+  keep.setAttribute("data-default", "");
+  keep.onclick = hideSheet;
+  const go = el("button", { class: "danger" }, `Delete ${plural(paths.length, "photo", "photos")} Permanently`);
+  go.onclick = () => startFiles("delete_permanent", null, paths);
+  actions.append(keep, go);
+  box.append(actions);
+  showSheet(box);
+}
+
+$("photo-batch-copy").onclick = () => chooseFileOperation("copy").catch((error) => say(String(error), true));
+$("photo-batch-move").onclick = () => chooseFileOperation("move").catch((error) => say(String(error), true));
+$("photo-batch-delete").onclick = () => chooseFileOperation("delete").catch((error) => say(String(error), true));
+$("photo-batch-clear").onclick = () => {
+  photoSelected.clear();
+  photoAnchor = photoCursor = null;
+  paintPhotoSelection();
+};
+$("photo-modal").onmousedown = (event) => {
+  if (event.target === $("photo-modal") && !fileBusy) hideSheet();
+};
+window.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !$("photo-modal").hidden && !fileBusy) hideSheet();
+});
+
+// The files being moved, copied or deleted: the sheet's line moves along. The report comes back from the command
+// itself, so `done` here only closes the gap before it. The event is sent to every window; the id tells whose it is.
+tauri.event.listen("file-op", ({ payload }) => {
+  if (!fileBusy || payload.id !== fileBusy.id || payload.phase !== "progress") return;
+  fileBusy.done = payload.done;
+  fileBusy.path = payload.path;
+  fileBusy.bytes = payload.bytes ?? null;
+  fileBusy.size = payload.size ?? null;
+  renderFileOperation();
+});
+
 async function showAlbum(person) {
   const box = $("album");
   resetFaceSelection();
+  resetPhotoSelection();
   for (const id of ["groups", "people", "suggested"]) $(id).hidden = true;
   box.hidden = false;
   const back = el("button", { class: "plain" }, "‹ People");
@@ -934,6 +1388,7 @@ function facesOffCard(box) {
 async function show(name) {
   tab = name;
   resetFaceSelection();
+  resetPhotoSelection();
   $("refresh-groups").hidden = true;
   for (const button of document.querySelectorAll("#tabs button")) button.setAttribute("aria-selected", String(button.dataset.tab === name));
   for (const id of ["groups", "people", "suggested", "album"]) $(id).hidden = id !== name;

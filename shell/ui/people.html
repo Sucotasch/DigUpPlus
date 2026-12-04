@@ -32,12 +32,20 @@
     <button class="link" id="face-batch-clear">Clear selection</button>
     <span class="face-batch-bans" id="face-batch-bans" hidden></span>
   </div>
+  <div class="face-batch photo-batch" id="photo-batch" hidden>
+    <span class="face-batch-count" id="photo-batch-count"></span>
+    <button class="plain" id="photo-batch-copy">Copy To…</button>
+    <button class="plain" id="photo-batch-move">Move To…</button>
+    <button class="plain" id="photo-batch-delete">Delete</button>
+    <button class="link" id="photo-batch-clear">Clear selection</button>
+  </div>
   <main id="main">
     <section id="groups" class="tab" role="tabpanel"></section>
     <section id="suggested" class="tab" role="tabpanel" hidden></section>
     <section id="people" class="tab" role="tabpanel" hidden></section>
     <section id="album" class="tab" role="tabpanel" hidden></section>
   </main>
+  <div class="modal" id="photo-modal" hidden></div>
   <script src="people.js"></script>
 </body>
 </html>

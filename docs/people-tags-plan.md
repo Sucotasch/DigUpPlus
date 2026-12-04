@@ -231,4 +231,12 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
   - **A face's whole photo** opens on double-click or Enter, with the face spotlighted; Esc or a click
     outside closes it (Space now ticks, as in the main window).
   - **The person card** lays its buttons on their own row (they covered the counts and aliases).
-- **Next**: G13 with this build, G14, G15.
+  - **A person's photos can be moved, copied and deleted** like the main window's results: the tile's checkbox,
+    Ctrl/Shift+click, Ctrl+A and Space tick photos, and the batch bar offers Copy To…, Move To… and Delete. Only
+    ticked photos act; a photo's own copies are not touched. A move outside the folders DigUp searches warns in the
+    sheet — the file stays on the disk but leaves the index — and does not block. The sheet, progress with Cancel and
+    the report (renamed names, failures, a Recycle Bin refusal for long paths with an explicit permanent delete)
+    are this page's own, since `window.css` is not loaded there. `file_ops`' progress now goes to every window; the
+    ids keep the two pages' operations apart. Live-checked on a seeded album: 3 ticked, Copy To…, Move To… (counts
+    3 → 2), Delete through the Recycle Bin, and the outside-folder warning.
+- **Next**: G15 (#185 corpus), then the portable build with the People file operations.

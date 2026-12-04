@@ -280,7 +280,8 @@ fn operate(app: &AppHandle, shell: &crate::Shell, request: &Request, destination
 }
 
 fn emit(app: &AppHandle, payload: Value) {
-    let _ = app.emit_to(crate::WINDOW, "file-op", payload);
+    // Every window hears it; the operation's id says whose it is (the main window's and People's numbers are apart).
+    let _ = app.emit("file-op", payload);
 }
 
 // MARK: Each file
