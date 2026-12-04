@@ -62,7 +62,8 @@ let painted = null;
 
 const state = {
   query: "",
-  tag: null,            // the exact tag filter a chip or the side pane set; an empty query may still have this
+  tags: [],             // the exact tag filters chips set; an empty query may still have these (several are ANDed)
+  tagsKey: "",          // the tags the results on screen were found with, so a rerun of the same query is told apart
   sideToken: 0,         // the side pane's tag request, so a late answer for another file is dropped
   tagCounts: null,      // the autocomplete list, fetched once and after a tag change
   favoriteTags: new Set(loadTagPreference("favoriteTags")),
@@ -156,9 +157,9 @@ function run(immediate = false) {
   const typed = state.query.trim();
   const code = isCode();
   const text = /^code:/i.test(typed) ? typed.slice(5).trim() : typed;
-  const tag = state.tag;
+  const tags = state.tags;
   state.codePhase = null;
-  if ((!typed && !tag) || (code && (!state.info.hasCode || !text))) {
+  if ((!typed && !tags.length) || (code && (!state.info.hasCode || !text))) {
     Object.assign(state, { ranked: [], weaker: [], counts: {}, hasResults: false, selection: null, like: null,
                            total: 0, strongTotal: 0, nextOffset: 0, matchesGeneration: null,
                            tiered: false, tierCutoffs: null, hidden: [], hiddenTotal: 0, hiddenOffset: 0,
@@ -195,7 +196,7 @@ function run(immediate = false) {
       // numbers come from the ordinary ranking.
       const readyAt = state.ready;
       const all = await ask({ op: "search", q: text, code, meaning: Boolean(text) && !state.like,
-                              ...(tag ? { tag } : {}),
+                              ...(tags.length ? { tags } : {}),
                               limit: LIMIT, tier_cutoffs: [base.visible, base.weak],
                               ...(filter?.kinds ? { kinds: filter.kinds } : {}),
                               ...(filter?.section ? { section: filter.section } : {}),
@@ -212,12 +213,12 @@ function run(immediate = false) {
       const counts = countsOfReply(all, all.hits.slice(0, all.strong));
       // A rerun of the same query (the index moved under the list) keeps the person on the file they were on; a
       // new query starts at the top.
-      const sameQuery = text === state.text && tag === state.tag;
+      const sameQuery = text === state.text && tags.join("\u0000") === state.tagsKey;
       const previous = state.selection;
       const visible = [], weak = [];
       for (const hit of shown.hits) (tierOf(hit, layered ? cutoffs : null) === "visible" ? visible : weak).push(hit);
       const layers = layered && tiers != null;
-      Object.assign(state, { counts, text, tag, meaning: shown.meaning, warming: shown.warming === true,
+      Object.assign(state, { counts, text, tagsKey: tags.join("\u0000"), meaning: shown.meaning, warming: shown.warming === true,
                              hasResults: true,
                              // A kind filter asks for every result of that kind, so its weaker tail starts open. The
                              // All view keeps the fold: there the weak results are noise around unrelated kinds.
@@ -299,7 +300,7 @@ function remainingStrong() {
 /// The footer's page control: shown only while there is something to fetch, and never says "300 more" when fewer
 /// than 300 remain. `weaker` results are fetched only after the strong ones, by the button or by unfolding them.
 function renderPagination() {
-  const active = state.hasResults && (state.query.trim() || state.tag) && !state.error;
+  const active = state.hasResults && (state.query.trim() || state.tags.length) && !state.error;
   const remaining = active ? remainingResults() : 0;
   const strongRemaining = active ? remainingStrong() : 0;
   const total = state.total;
@@ -333,7 +334,7 @@ function renderPagination() {
 /// Asks for the next page. A scroll near the end asks only while strong results remain; the button also opens the
 /// weaker tail, so a click never loads rows the user cannot see.
 function loadMore(auto = false) {
-  if (state.loadingMore || !state.hasResults || (!state.query.trim() && !state.tag)) return;
+  if (state.loadingMore || !state.hasResults || (!state.query.trim() && !state.tags.length)) return;
   const strongRemaining = remainingStrong();
   const remaining = remainingResults();
   if (remaining <= 0) return;
@@ -352,7 +353,7 @@ function loadMore(auto = false) {
   // The same mode the first page was ranked in: if the encoder wasn't ready then, later pages must not suddenly
   // switch to meaning and mix two different rankings.
   ask({ op: "search", q: text, code, meaning: state.meaning, limit, offset,
-        ...(state.tag ? { tag: state.tag } : {}),
+        ...(state.tags.length ? { tags: state.tags } : {}),
         ...(state.like && !code ? { like: state.like } : {}),
         ...(filter?.kinds ? { kinds: filter.kinds } : {}),
         ...(filter?.section ? { section: filter.section } : {}),
@@ -530,7 +531,7 @@ function updateWeakerToggle() {
 
 /// The scroll listener: only strong pages load by themselves; the weaker tail waits for its fold or the button.
 function maybeLoadMore() {
-  if (!state.hasResults || state.loadingMore || (!state.query.trim() && !state.tag)) return;
+  if (!state.hasResults || state.loadingMore || (!state.query.trim() && !state.tags.length)) return;
   if ($content.scrollTop + $content.clientHeight < $content.scrollHeight - MORE_MARGIN) return;
   if (remainingStrong() > 0) loadMore(true);
 }
@@ -566,21 +567,114 @@ function setFilter(key) {
 }
 
 /// A tag chip in the side pane: an exact filter over the whole index, with no query of its own. The field is cleared
-/// because a tag is not a meaning search, and the user can type words after it to narrow further.
+/// because a tag is not a meaning search, and the user can type words after it to narrow further. The kind filter
+/// stays: clicking a tag on an image must not throw the person out of Images.
 function setTag(name) {
-  state.tag = name;
+  state.tags = [name];
   state.query = "";
   state.like = null;
-  state.filter = null;   // the tag is the filter: show every kind that carries it
   $query.value = "";
+  $("clear").hidden = true;
   rememberTag(name);
   run(true);
 }
 
-function clearTag() {
-  if (!state.tag) return;
-  state.tag = null;
+/// A tag chosen with `#` joins the filter instead of replacing it; several are ANDed.
+function addTagFilter(name) {
+  if (!state.tags.some((tag) => sameTagName(tag, name))) state.tags.push(name);
+  rememberTag(name);
   run(true);
+}
+
+function removeTagFilter(name) {
+  state.tags = state.tags.filter((tag) => !sameTagName(tag, name));
+  run(true);
+}
+
+function clearTag() {
+  if (!state.tags.length) return;
+  state.tags = [];
+  run(true);
+}
+
+// MARK: `#` tag suggestions
+
+let tagSuggestItems = [], tagSuggestIndex = -1;
+
+/// Case- and accent-insensitive: `#Chl` finds `Chloë`.
+const tagKey = (text) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+/// The `#…` token under the caret, when there is one: `#` at the start or after a space, no space after it.
+function tagToken() {
+  const value = $query.value;
+  const caret = $query.selectionStart ?? value.length;
+  const before = value.slice(0, caret);
+  const match = before.match(/(^|\s)#([^\s#]*)$/);
+  if (!match) return null;
+  return { start: caret - match[2].length - 1, caret, query: match[2] };
+}
+
+function hideTagSuggestions() {
+  $("tag-suggest").hidden = true;
+  tagSuggestItems = [];
+  tagSuggestIndex = -1;
+}
+
+function paintTagSuggestions() {
+  tagSuggestItems.forEach((item, at) => item.classList.toggle("active", at === tagSuggestIndex));
+}
+
+function showTagSuggestions(token) {
+  const box = $("tag-suggest");
+  if (!token) { hideTagSuggestions(); return; }
+  if (!state.tagCounts) loadTagCounts();
+  const needle = tagKey(token.query);
+  const counts = new Map((state.tagCounts || []).map((tag) => [tag.name, tag.count]));
+  const seen = new Set(), candidates = [];
+  const consider = (name) => {
+    if (state.tags.some((tag) => sameTagName(tag, name))) return;
+    if (needle && !tagKey(name).includes(needle)) return;
+    const key = tagKey(name);
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push({ name, count: counts.get(name) });
+  };
+  // What the person used lately first, then the tags by how many files carry them.
+  for (const name of state.favoriteTags) consider(name);
+  for (const name of state.recentTags) consider(name);
+  for (const tag of state.tagCounts || []) consider(tag.name);
+  const list = candidates.slice(0, 8);
+  box.replaceChildren();
+  tagSuggestIndex = list.length ? 0 : -1;
+  tagSuggestItems = list.map(({ name, count }) => {
+    const item = element("button", "tag-suggest-item");
+    item.type = "button";
+    item.append(element("span", "tag-suggest-name", name));
+    if (count != null) item.append(element("span", "tag-suggest-count", String(count)));
+    item.onmousedown = (event) => event.preventDefault();
+    item.onclick = () => chooseTag(name);
+    box.append(item);
+    return item;
+  });
+  if (!list.length) box.append(element("div", "tag-suggest-empty", "No tags match"));
+  paintTagSuggestions();
+  box.hidden = false;
+}
+
+/// A suggestion chosen: the `#…` token leaves the field and the tag joins the filter as a chip.
+function chooseTag(name) {
+  const token = tagToken();
+  if (token) {
+    const value = $query.value;
+    const before = value.slice(0, token.start).replace(/\s+$/, "");
+    const after = value.slice(token.caret).replace(/^\s+/, "");
+    $query.value = [before, after].filter(Boolean).join(" ");
+    state.query = $query.value;
+    $("clear").hidden = !state.query;
+    $query.setSelectionRange(state.query.length, state.query.length);
+  }
+  hideTagSuggestions();
+  addTagFilter(name);
 }
 
 /// Every result shown, in the order it's shown: the strong ones, then the weaker ones once they're unfolded; in the
@@ -882,11 +976,11 @@ function renderBar() {
     $kinds.append(chip("Code", "code", code ? state.counts.code : null, code,
                        () => setFilter(state.filter === "code" ? null : "code"), FILTERS.length + 2));
   }
-  if (state.tag) {
-    const tag = element("button", "chip tag-chip selected", `Tag: ${state.tag}  ×`);
-    tag.title = "Remove the tag filter";
+  for (const name of state.tags) {
+    const tag = element("button", "chip tag-chip selected", `Tag: ${name}  \u00d7`);
+    tag.title = "Remove this tag filter";
     tag.setAttribute("aria-pressed", "true");
-    tag.onclick = clearTag;
+    tag.onclick = () => removeTagFilter(name);
     $kinds.append(tag);
   }
   $("toggle-view").hidden = code;
@@ -898,7 +992,7 @@ function chip(title, icon, count, selected, action, number) {
   const button = element("button", "chip" + (selected ? " selected" : ""));
   if (icon) button.insertAdjacentHTML("beforeend", ICONS[icon]);
   button.append(title);
-  if (count != null && (state.query.trim() || state.tag)) button.append(element("span", "number", count.toLocaleString()));
+  if (count != null && (state.query.trim() || state.tags.length)) button.append(element("span", "number", count.toLocaleString()));
   button.title = `${title} (${MOD}${number})`;
   button.setAttribute("aria-pressed", String(selected));
   button.onclick = action;
@@ -949,7 +1043,7 @@ function renderContent() {
   $content.replaceChildren();
   $content.scrollTop = 0;
   if (!state.info.folders.length) $content.append(chooseFolders());
-  else if (!state.query.trim() && !state.tag) $content.append(home());
+  else if (!state.query.trim() && !state.tags.length) $content.append(home());
   else if (state.codePhase) $content.append(codeHintOrOff());
   else if (!state.hasResults) $content.append(spinnerWithNote());
   // Words found nothing while the model loads: "Nothing found" would be a lie, and the answer is on its way.
@@ -1778,7 +1872,7 @@ const TC_MIN = 2;
 /// the order the window shows them. The panel holds the real files, so operations there are the usual ones and the
 /// watcher takes the changes.
 async function toTotalCommander(every) {
-  if (!state.tc || (!state.query.trim() && !state.tag)) return;
+  if (!state.tc || (!state.query.trim() && !state.tags.length)) return;
   let paths;
   if (!every) {
     const chosen = selectedHits();
@@ -1788,7 +1882,7 @@ async function toTotalCommander(every) {
     const filter = pageFilter();
     try {
       const reply = await ask({ op: "search", q: state.text, code: isCode(),
-                                meaning: state.meaning, ...(state.tag ? { tag: state.tag } : {}),
+                                meaning: state.meaning, ...(state.tags.length ? { tags: state.tags } : {}),
                                 limit: 20000,
                                 ...(state.like && !isCode() ? { like: state.like } : {}),
                                 ...(filter?.kinds ? { kinds: filter.kinds } : {}),
@@ -2473,8 +2567,9 @@ function nothingFound() {
   icon.innerHTML = isCode() ? ICONS.code : SEARCH_ICON;
   // The window opens on Images: when that filter has nothing but other views do, say where the results went.
   const elsewhere = FILTERS.filter((f) => f.key !== state.filter && (state.counts[f.key] || 0) > 0);
-  const parts = [icon, element("h3", "", state.tag
-    ? `No files with the tag “${state.tag}”`
+  const parts = [icon, element("h3", "", state.tags.length
+    ? (state.tags.length === 1 ? `No files with the tag "${state.tags[0]}"`
+                               : `No files with all the tags "${state.tags.join('", "')}"`)
     : `No good matches for “${state.query.trim()}”`),
                  element("p", "", isCode() ? "Try saying what the code does, or a name that's in it."
                    : "Try describing what's in it: what you'd see or hear, or words you remember.")];
@@ -2519,7 +2614,7 @@ let playing = null;   // the audio of the selected result, while it plays
 
 function renderSide() {
   stopPlaying();
-  const shown = state.hasResults && !state.codePhase && (state.query.trim() || state.tag);
+  const shown = state.hasResults && !state.codePhase && (state.query.trim() || state.tags.length);
   const hit = shown ? selectedHit() : null;
   $side.hidden = !state.showsPreview || !hit;
   $splitter.hidden = $side.hidden;
@@ -3059,7 +3154,7 @@ function bigKey(event) {
 }
 
 function renderBig() {
-  const hit = bigOverride ?? (state.hasResults && (state.query.trim() || state.tag) ? selectedHit() : null);
+  const hit = bigOverride ?? (state.hasResults && (state.query.trim() || state.tags.length) ? selectedHit() : null);
   if (!hit) return closeBig();
   // The index catching up, a watcher redraw or a click on the same result must not rebuild the sheet under the hands
   // of someone with unsaved changes or a crop box open.
@@ -4507,11 +4602,11 @@ function renderStatus() {
       + `cy="6" r="4.6" stroke-dasharray="${(length * Math.max(0.02, app.progress)).toFixed(2)} ${length.toFixed(2)}"/></svg>`;
   }
   let count = "";
-  const chosen = isWindows && state.hasResults && (state.query.trim() || state.tag) ? selectedHits() : [];
+  const chosen = isWindows && state.hasResults && (state.query.trim() || state.tags.length) ? selectedHits() : [];
   if (state.error) count = `DigUp Plus's helper: ${state.error}`;
   else if (state.note) count = state.note;
   else if (chosen.length) count = `${chosen.length.toLocaleString()} selected · ${bytes(selectedSize(chosen))}`;
-  else if (state.hasResults && (state.query.trim() || state.tag)) {
+  else if (state.hasResults && (state.query.trim() || state.tags.length)) {
     const strong = state.ranked.length, weaker = state.weaker.length;
     const remaining = remainingResults();
     if (state.total > strong + weaker && remaining > 0) {
@@ -4584,7 +4679,46 @@ window.addEventListener("blur", hideMenu);
 
 // MARK: Keys and events
 
-$query.addEventListener("input", () => { state.like = null; queryChanged(); });
+$query.addEventListener("input", () => {
+  state.like = null;
+  const token = tagToken();
+  showTagSuggestions(token);
+  if (token) {
+    // Typing a `#tag` must not search for the marker: wait for the tag to be chosen from the list.
+    state.query = $query.value;
+    $("clear").hidden = !state.query;
+    return;
+  }
+  queryChanged();
+});
+$query.addEventListener("keydown", (event) => {
+  if ($("tag-suggest").hidden) return;
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    event.stopPropagation();
+    if (tagSuggestItems.length) {
+      tagSuggestIndex = (tagSuggestIndex + (event.key === "ArrowDown" ? 1 : -1) + tagSuggestItems.length) % tagSuggestItems.length;
+      paintTagSuggestions();
+    }
+  } else if (event.key === "Enter" || event.key === "Tab") {
+    if (tagSuggestItems.length) {
+      event.preventDefault();
+      event.stopPropagation();
+      tagSuggestItems[tagSuggestIndex].click();
+    }
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    hideTagSuggestions();
+  }
+});
+$query.addEventListener("blur", () => {
+  setTimeout(() => { if (document.activeElement !== $query) hideTagSuggestions(); }, 150);
+});
+$query.addEventListener("focus", () => {
+  const token = tagToken();
+  if (token) showTagSuggestions(token);
+});
 // A click back in the field: ← → move the cursor again (after picking a result, they moved the selection).
 $query.addEventListener("mousedown", () => { state.navigated = false; });
 $("clear").onmousedown = (event) => event.preventDefault();
@@ -4759,7 +4893,7 @@ document.addEventListener("keydown", (event) => {
         // A selection in the pane (the recognized text of a picture) is what Ctrl+C copies; the file copies only when
         // nothing is selected.
         if (window.getSelection()?.toString()) return;
-        copyResult(event, state.hasResults && (state.query.trim() || state.tag) ? selectedHit() : null, state.navigated);
+        copyResult(event, state.hasResults && (state.query.trim() || state.tags.length) ? selectedHit() : null, state.navigated);
         return;
       case "f":
       case "l":
@@ -4797,7 +4931,7 @@ document.addEventListener("keydown", (event) => {
     case " ":
       // After the arrows, a click, or Tab into the results: the big preview. In the field: a space.
       if (!plain || document.activeElement === $query || !(state.navigated || !$big.hidden || onResult())
-          || !state.hasResults || (!state.query.trim() && !state.tag) || !selectedHit()) return;
+          || !state.hasResults || (!state.query.trim() && !state.tags.length) || !selectedHit()) return;
       event.preventDefault();
       toggleBig();
       return;
@@ -4813,7 +4947,7 @@ document.addEventListener("keydown", (event) => {
         return;
       }
       if (event.ctrlKey || event.altKey || event.metaKey) return;
-      const hit = state.hasResults && (state.query.trim() || state.tag) ? selectedHit() : null;
+      const hit = state.hasResults && (state.query.trim() || state.tags.length) ? selectedHit() : null;
       const group = hit ? groupOf(hit.path) : null;
       if (!group) return;
       event.preventDefault();
@@ -4843,7 +4977,7 @@ document.addEventListener("keydown", (event) => {
     case "Insert": {
       // Add the one under the cursor to what's chosen (or take it away) and move on.
       const wasTyping = document.activeElement === $query;
-      const hit = state.hasResults && (state.query.trim() || state.tag) ? selectedHit() : null;
+      const hit = state.hasResults && (state.query.trim() || state.tags.length) ? selectedHit() : null;
       if (!hit || !isWindows || !MEDIA.has(hit.kind)) return;
       event.preventDefault();
       toggleSelected(hit.path);
@@ -4891,7 +5025,7 @@ document.addEventListener("keydown", (event) => {
       return;
     }
     case "Enter": {
-      const hit = state.hasResults && (state.query.trim() || state.tag) ? selectedHit() : null;
+      const hit = state.hasResults && (state.query.trim() || state.tags.length) ? selectedHit() : null;
       if (!hit) return;
       if (modifier && !event.altKey && !event.shiftKey) reveal(hit);
       else if (plain) open(hit);
@@ -5037,7 +5171,7 @@ function loadIndexed() {
         for (const [kind, count] of Object.entries(root.kinds || {})) kinds[kind] = (kinds[kind] || 0) + count;
       }
       state.indexed = kinds;
-      if (!state.query.trim() && !state.tag && state.info.folders.length) {
+      if (!state.query.trim() && !state.tags.length && state.info.folders.length) {
         $content.querySelector(".about")?.replaceWith(about());
       }
     } catch {
@@ -5202,9 +5336,13 @@ function tagsBlock(hit) {
       line.append(element("span", "tag-shortcut-title", title));
       for (const name of names) {
         const chip = element("button", "tag-chip shortcut", name);
-        chip.title = "Add this tag to the file";
-        chip.onclick = () => addTagTo(hit.path, name);
-        line.append(chip);
+        chip.title = "Show files with this tag";
+        chip.onclick = () => setTag(name);
+        const plus = element("button", "tag-add-one", "+");
+        plus.title = "Add this tag to the file";
+        plus.setAttribute("aria-label", `Add ${name} to this file`);
+        plus.onclick = (event) => { event.stopPropagation(); addTagTo(hit.path, name); };
+        line.append(chip, plus);
       }
       box.append(line);
     };
@@ -5215,9 +5353,13 @@ function tagsBlock(hit) {
       const line = element("div", "tag-suggested");
       line.append(element("span", "tag-suggested-title", "From the prompt"));
       for (const name of suggested) {
-        const chip = element("button", "tag-chip suggested", "+ " + name);
-        chip.title = "Add this tag";
-        chip.onclick = () => addTagTo(hit.path, name);
+        const chip = element("button", "tag-chip suggested", name);
+        chip.title = "Show files with this tag";
+        chip.onclick = () => setTag(name);
+        const add = element("button", "tag-add-one", "+");
+        add.title = "Add this tag to the file";
+        add.setAttribute("aria-label", `Add ${name} to this file`);
+        add.onclick = (event) => { event.stopPropagation(); addTagTo(hit.path, name); };
         const dismiss = element("button", "tag-remove", "\u00d7");
         dismiss.title = "Not this suggestion";
         dismiss.onclick = async (event) => {
@@ -5228,7 +5370,7 @@ function tagsBlock(hit) {
             renderSide();
           } catch (error) { failed(error); }
         };
-        line.append(chip, dismiss);
+        line.append(chip, add, dismiss);
       }
       box.append(line);
     }
@@ -5256,6 +5398,7 @@ function loadTagCounts(force = false) {
   ask({ op: "tag_counts" }).then((reply) => {
     state.tagCounts = reply.tags || [];
     fillTagDatalist();
+    if (tagToken()) showTagSuggestions(tagToken());
   }).catch(() => {});
 }
 
@@ -5284,7 +5427,10 @@ async function addTagTo(path, name) {
     rememberTag(name);
     state.tagCounts = null;
     loadTagCounts(true);
-    if (state.tag && state.tag.toLowerCase() === name.toLowerCase()) run(true);
+    if (/^people\//i.test(name.trim())) {
+      setNote("Tag added. This is a tag only: the person's Photos come from faces, so it adds no face.");
+    }
+    if (state.tags.some((tag) => sameTagName(tag, name))) run(true);
     else renderSide();
   } catch (error) {
     failed(error);
@@ -5296,7 +5442,7 @@ async function removeTagFrom(path, name) {
     await invoke("file_operation", { request: { kind: "tags", items: [{ path, remove: [name] }] } });
     state.tagCounts = null;
     loadTagCounts(true);
-    if (state.tag && state.tag.toLowerCase() === name.toLowerCase()) run(true);
+    if (state.tags.some((tag) => sameTagName(tag, name))) run(true);
     else renderSide();
   } catch (error) {
     failed(error);
@@ -5331,7 +5477,10 @@ async function tagSelected(mode = "add") {
       hideModal();
       state.tagCounts = null;
       loadTagCounts(true);
-      if (state.tag) run(true); else renderSide();
+      if (mode !== "remove" && /^people\//i.test(name)) {
+        setNote("Tag added. This is a tag only: the person's Photos come from faces, so it adds no faces.");
+      }
+      if (state.tags.length) run(true); else renderSide();
     } catch (error) {
       failed(error);
     }
@@ -5428,7 +5577,7 @@ async function tagManager() {
           if (target && !window.confirm(`Merge "${tag.name}" into "${target.name}" (${target.count} files)?`)) return;
           try {
             await invoke("file_operation", { request: { kind: "tags", action: "rename", from: tag.name, to } });
-            if (sameTagName(state.tag || "", tag.name)) state.tag = to;
+            state.tags = state.tags.map((active) => sameTagName(active, tag.name) ? to : active);
             state.favoriteTags = new Set([...state.favoriteTags].map((name) =>
               sameTagName(name, tag.name) ? to : name));
             state.recentTags = state.recentTags.map((name) => sameTagName(name, tag.name) ? to : name);
@@ -5438,7 +5587,7 @@ async function tagManager() {
             tags = (await ask({ op: "tag_counts" })).tags || [];
             fill();
             renderBar();
-            if (state.tag) run(true);
+            if (state.tags.length) run(true);
           } catch (error) { failed(error); }
         };
         save.onclick = commit;
@@ -5455,7 +5604,9 @@ async function tagManager() {
         if (!window.confirm(`Delete the tag "${tag.name}" from every file?${note}`)) return;
         try {
           await invoke("file_operation", { request: { kind: "tags", action: "delete", name: tag.name } });
-          if (sameTagName(state.tag || "", tag.name)) { state.tag = null; run(true); }
+          const wasActive = state.tags.some((active) => sameTagName(active, tag.name));
+          state.tags = state.tags.filter((active) => !sameTagName(active, tag.name));
+          if (wasActive) run(true);
           state.favoriteTags = new Set([...state.favoriteTags].filter((name) => !sameTagName(name, tag.name)));
           state.recentTags = state.recentTags.filter((name) => !sameTagName(name, tag.name));
           saveTagPreferences();
@@ -5483,7 +5634,7 @@ async function tagManager() {
       tags = (await ask({ op: "tag_counts" })).tags || [];
       fill();
       renderBar();
-      if (state.tag) run(true);
+      if (state.tags.length) run(true);
     } catch (error) { failed(error); }
   };
   const close = element("button", "primary", "Close");

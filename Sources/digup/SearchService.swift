@@ -342,7 +342,7 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             let text = parsed.text
             let code = request["code"] as? Bool ?? false
             let tag = (request["tag"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            let tags = parsed.tags + (tag.map { [$0] } ?? [])
+            let tags = parsed.tags + (tag.map { [$0] } ?? []) + (request["tags"] as? [String] ?? [])
             let kinds = (request["kinds"] as? [String]).map { Set($0.compactMap(FileKind.init(rawValue:))) }
             let limit = request["limit"] as? Int ?? 40
             let offset = request["offset"] as? Int ?? 0

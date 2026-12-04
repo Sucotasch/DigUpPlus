@@ -196,6 +196,10 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
   - **A new person from a selection**: `This is…` in the bar ends with **New person…**, which asks for a name and
     makes the ticked faces that person (`faces_name` with faces, one operation). The rest of their group stays to
     name; the card's count drops and the page stays where it was.
+  - **Tagging in the search field** (this pass): `#` opens the tag autocomplete (diacritic-insensitive, names with
+    spaces included), the chosen tags become structured chips and are ANDed; `tag:` stays for one-word tags.
+    Choosing a tag keeps the current kind filter (Images stays Images). In Recent/Favorites/prompt terms the name
+    filters and a separate `+` adds; a manual `People/…` add says it is a tag only, not a face.
   - **Grouping strictness is a setting** (D8): Settings → Faces shows the similarity as a percentage with Loose 45 /
     Balanced 55 / Strict 65 or a custom 35–75; the value is stored by the search helper in `faces.sqlite`, and the
     index helper is bounced so the groups rebuild at once. Matching stays at its own 0.45. Live: 65 applied,

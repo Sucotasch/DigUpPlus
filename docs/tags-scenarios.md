@@ -14,9 +14,14 @@ set a bar we do not meet yet.
 - **Tag manager (modal):** all tags in the connected scope, with counts, a star, Rename (inline) and
   Delete (confirmed). Rename into an existing name silently merges. It shows no source, no tree, no
   search, no "show files", and no paging.
-- **Result bar:** a tag chip filters; the chips' counts come from the tag pool.
-- **Search:** `tag:Helena wedding` (one word per `tag:`), several are AND; a click on a chip is the same
-  filter; a tag-only query lists the tagged files newest first. `tag:` is not documented in the window.
+- **Result bar:** a tag chip filters; the chips' counts come from the tag pool. A tag chosen from a chip, a
+  result, Recent or Favorites **does not change the kind filter** (an Images view stays Images).
+- **Search:** `#` opens the tag autocomplete from `tag_counts` (`#Chl` → `People/Chloë Grace Moretz`), also over
+  names with spaces and accents; choosing one adds a structured tag chip, and several chips are ANDed. `tag:Helena`
+  still works for one-word tags; `tag:` with several words is not split into a multi-word tag — use `#` and choose.
+  A tag-only query lists the tagged files newest first.
+- **Adding a tag is the `+`:** in Recent and in the prompt suggestions the name filters and a separate `+` adds the
+  tag to the open file. A manual `People/…` add says it is a tag only (Photos of a person come from faces).
 - **Face tags:** a confirmed person writes `People/<name>` with source `face:<id>`; the side pane shows it
   as "Your tag" (no Remove), the manager can rename or delete it, and the face bridge recreates it on the
   next person change.
@@ -70,8 +75,8 @@ hierarchy, history or source-aware manager.
 12. **Face tag vs tags.** Naming a person adds `People/…`; the main window's tag list and datalist are
     cached and are not refreshed by the People window; the manager can rename/delete the tag and the
     bridge recreates it. Two owners, no source display.
-13. **`tag:` in the UI.** Works, but is undocumented; a tag with a space can only be clicked; a `|` path
-    cannot be typed; `tag:` with `code:` is silently ignored.
+13. **Tag syntax in the UI.** `#` with autocomplete and structured chips covers names with spaces; `tag:` remains
+    for one-word tags (a multi-word `tag:` is a word search, not a tag). `tag:` + `code:` remains silent.
 14. **Code index.** Tags live in the main index; `tag:` on a code query has no effect.
 15. **Scope.** `tag_counts` is scoped to connected folders; a tag used only on an unplugged drive is not
     listed, and the manager looks as if it were gone.
@@ -98,8 +103,8 @@ hierarchy, history or source-aware manager.
 8. **Manager scale.** No search, source filter, tree or paging.
 9. **No synonyms/aliases, colours, keyword sets, private tags.**
 10. **No write/export.** DB-only v1; XMP/sidecar export is the portability feature Diffractor already has.
-11. **`tag:` discoverability and syntax.** Not in the window's help; no quoted tag with spaces; `tag:` +
-    `code:` silent.
+11. **`#` and `tag:`.** `#` autocompletes from the tag list and adds a chip; `tag:` is one word (a quoted span is
+    still a phrase, not a tag); `#` + `code:` is not offered.
 12. **Embedded shadow removal.** Removing a user tag reveals the embedded tag only after a rescan.
 
 ## Correction pass, 2026-12-03: honour the edit

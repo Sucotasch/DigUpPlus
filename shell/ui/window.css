@@ -68,7 +68,7 @@ svg { display: block; }
 
 .top { flex: none; padding: 12px 14px 10px; }
 
-.bar { display: flex; align-items: center; gap: 8px; height: 38px; }
+.bar { display: flex; align-items: center; gap: 8px; height: 38px; position: relative; }
 
 .field {
   flex: 1;
@@ -1289,6 +1289,27 @@ svg { display: block; }
 
 /* Tags: exact filters in the result bar and the selected file's own tags in the preview pane. */
 .chip.tag-chip { border-style: dashed; }
+/* `#` in the search field: the tags that match what was typed, under the field. */
+.tag-suggest {
+  position: absolute; top: 44px; left: 0; z-index: 40; width: min(460px, calc(100% - 120px)); max-height: 280px;
+  overflow-y: auto; padding: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+.tag-suggest[hidden] { display: none; }
+.tag-suggest-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 8px; border: 0; border-radius: 7px;
+  background: none; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.tag-suggest-item:hover, .tag-suggest-item.active { background: var(--fill); }
+.tag-suggest-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag-suggest-count { margin-left: auto; color: var(--tertiary); font-size: 11px; flex: none; }
+.tag-suggest-empty { padding: 6px 8px; color: var(--tertiary); font-size: 12px; }
+/* Adding a tag is this `+` only; the name beside it is always a filter. */
+.tag-add-one {
+  flex: none; width: 20px; height: 20px; padding: 0; border: 1px solid var(--line); border-radius: 50%;
+  background: var(--card); color: var(--text); font: inherit; font-size: 14px; line-height: 18px; cursor: pointer;
+}
+.tag-add-one:hover { background: var(--fill); }
 .tags { margin: 10px 0 2px; }
 .tags-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 .tags-title { font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; opacity: .75; }
