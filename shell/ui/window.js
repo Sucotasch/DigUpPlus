@@ -63,7 +63,7 @@ let painted = null;
 const state = {
   query: "",
   tags: [],             // the exact tag filters chips set; an empty query may still have these (several are ANDed)
-  tagsKey: "",          // the tags the results on screen were found with, so a rerun of the same query is told apart
+  searchKey: null,      // text, tags, filter and Find similar of the results on screen: a rerun keeps the ticks
   sideToken: 0,         // the side pane's tag request, so a late answer for another file is dropped
   tagCounts: null,      // the autocomplete list, fetched once and after a tag change
   favoriteTags: new Set(loadTagPreference("favoriteTags")),
@@ -145,23 +145,28 @@ function run(immediate = false) {
   state.startupSince = 0;  // the spinner, when it goes up, starts the seconds
   state.loadingMore = false;
   state.pageError = null;
+  const typed = state.query.trim();
+  const code = isCode();
+  const text = /^code:/i.test(typed) ? typed.slice(5).trim() : typed;
+  const tags = state.tags;
+  // A rerun of what is already on screen (the index moved, the model became ready, a page found a newer generation)
+  // must not throw away the person's ticks: only a different search or filter starts with nothing chosen.
+  const searchKey = [code ? "code" : "", state.filter ?? "", state.like ?? "", text, ...tags].join("\u0000");
+  const sameQuery = searchKey === state.searchKey;
+  const previous = state.selection;
   const wasChosen = state.selected.size;
-  clearSelection(false);   // a new query or filter starts with nothing chosen
+  if (!sameQuery) clearSelection(false);
   // Ticks belong to what is visible: a new search may hide them in weak or hidden results, so they go - said out loud.
-  if (wasChosen) setNote(`Selection cleared: ${countOf(wasChosen, "file")} chosen, and the search changed`);
+  if (wasChosen && !sameQuery) setNote(`Selection cleared: ${countOf(wasChosen, "file")} chosen, and the search changed`);
   // Find similar's look-alike groups belong to the query that is going; a new one starts them fresh.
   clearGroups();
   state.groupOpen.clear();
   state.expandAll = false;
   state.groupTries = 0;
-  const typed = state.query.trim();
-  const code = isCode();
-  const text = /^code:/i.test(typed) ? typed.slice(5).trim() : typed;
-  const tags = state.tags;
   state.codePhase = null;
   if ((!typed && !tags.length) || (code && (!state.info.hasCode || !text))) {
     Object.assign(state, { ranked: [], weaker: [], counts: {}, hasResults: false, selection: null, like: null,
-                           total: 0, strongTotal: 0, nextOffset: 0, matchesGeneration: null,
+                           total: 0, strongTotal: 0, nextOffset: 0, matchesGeneration: null, searchKey,
                            tiered: false, tierCutoffs: null, hidden: [], hiddenTotal: 0, hiddenOffset: 0,
                            showHidden: false, loadingHidden: false, hiddenError: null,
                            loadingMore: false, pageError: null });
@@ -211,14 +216,10 @@ function run(immediate = false) {
       // The chips count the whole query, the same on every request: a click can't rewrite them. A helper too old to
       // send its totals falls back to this page's kind counts.
       const counts = countsOfReply(all, all.hits.slice(0, all.strong));
-      // A rerun of the same query (the index moved under the list) keeps the person on the file they were on; a
-      // new query starts at the top.
-      const sameQuery = text === state.text && tags.join("\u0000") === state.tagsKey;
-      const previous = state.selection;
       const visible = [], weak = [];
       for (const hit of shown.hits) (tierOf(hit, layered ? cutoffs : null) === "visible" ? visible : weak).push(hit);
       const layers = layered && tiers != null;
-      Object.assign(state, { counts, text, tagsKey: tags.join("\u0000"), meaning: shown.meaning, warming: shown.warming === true,
+      Object.assign(state, { counts, text, searchKey, meaning: shown.meaning, warming: shown.warming === true,
                              hasResults: true,
                              // A kind filter asks for every result of that kind, so its weaker tail starts open. The
                              // All view keeps the fold: there the weak results are noise around unrelated kinds.
@@ -781,8 +782,15 @@ function settleSelection() {
     if (group && group[0] !== path && shown.has(group[0])) continue;
     state.selected.delete(path);
   }
-  if (state.anchor && !shown.has(state.anchor)) state.anchor = null;
-  if (state.selection && !shown.has(state.selection)) state.selection = rows()[0]?.path ?? null;
+  if (state.anchor && !shown.has(state.anchor)) {
+    const group = groupOf(state.anchor);
+    state.anchor = group && shown.has(group[0]) ? group[0] : null;
+  }
+  if (state.selection && !shown.has(state.selection)) {
+    // A folded copy keeps the cursor on the picture it folds under, not at the top of the list.
+    const group = groupOf(state.selection);
+    state.selection = group && shown.has(group[0]) ? group[0] : (rows()[0]?.path ?? null);
+  }
 }
 
 /// The helper's look-alike groups for what the list shows, then a redraw. Pictures an index made before schema 7 has
