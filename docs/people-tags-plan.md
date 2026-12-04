@@ -234,8 +234,12 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
     recognition** (the tabs showed "Can't read faces" three times).
   - **The whole photo is the big preview**: Space (or the first arrow, or a click) opens it with the face spotlighted;
     the arrows move through the tab's faces or photos, Enter opens the file in the app that owns it, and Space, Esc
-    or a click outside closes it. Double-click also opens the file in its own app, as the results window does — it no
-    longer opens an internal viewer.
+    or a click outside closes it. Double-click also opens the file in its own app, as the results window does - it no
+    longer opens an internal viewer. **Hovering** a face's crop or a photo tile for 320 ms shows the whole picture
+    beside the pointer, with the face marked for a crop and without moving the cursor or ticking anything (the main
+    window's peek, for this page's tiles); it hides on leave, scroll, click or a key. The peek reuses the crop's
+    already loaded picture and falls back to the helper's render when the web view can't decode the file, as Space's
+    preview does.
   - **The person card** lays its buttons on their own row (they covered the counts and aliases).
   - **One batch bar, the results window's, in every tab**: Select All / Deselect All, Copy Paths, Copy To…, Move To…,
     Delete, Selected to TC and All to TC at the bottom of the window (the face-naming actions — This is…, New person…,
