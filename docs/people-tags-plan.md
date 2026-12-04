@@ -239,4 +239,6 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
     are this page's own, since `window.css` is not loaded there. `file_ops`' progress now goes to every window; the
     ids keep the two pages' operations apart. Live-checked on a seeded album: 3 ticked, Copy To…, Move To… (counts
     3 → 2), Delete through the Recycle Bin, and the outside-folder warning.
-- **Next**: G15 (#185 corpus), then the portable build with the People file operations.
+  - **Migrations on a real face database**: a copy of the 6,418-face `faces.sqlite` set back to schema 2 (no `group_skip`) reopened at schema 3 through the packaged helper, with the table added and faces, labels and people unchanged. The 1 → 2 step was exercised on the same copy in the earlier pass.
+  - **The #185 corpus** (40 files, 60 queries; baseline 52/60 top-1, 55/60 top-5) ran against the packaged 0.1.27 helper: **53/60 top-1, 56/60 top-5**. The misses are Q13/Q14 (images) and Q36/Q47 (video); Q46/Q55/Q56 rank second. Index and query runs used `reproduce/run_queries.py`; the corpus had to be copied out of this repo's `.build` first, because the code crawler honours `.gitignore` and indexed no code files there.
+- **Next**: the portable build's review; no gate from this plan is open.
