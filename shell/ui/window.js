@@ -3809,26 +3809,38 @@ $query.addEventListener("input", () => {
   queryChanged();
 });
 $query.addEventListener("keydown", (event) => {
-  if ($("tag-suggest").hidden) return;
-  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+  if (event.isComposing) return;   // Enter while an input method is composing belongs to the IME
+  const suggestions = !$("tag-suggest").hidden;
+  if (suggestions && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
     event.preventDefault();
     event.stopPropagation();
     if (tagSuggestItems.length) {
       tagSuggestIndex = (tagSuggestIndex + (event.key === "ArrowDown" ? 1 : -1) + tagSuggestItems.length) % tagSuggestItems.length;
       paintTagSuggestions();
     }
-  } else if (event.key === "Enter" || event.key === "Tab") {
+    return;
+  }
+  if (suggestions && (event.key === "Enter" || event.key === "Tab")) {
     if (tagSuggestItems.length) {
       event.preventDefault();
       event.stopPropagation();
       tagSuggestItems[tagSuggestIndex].click();
-    } else {
-      hideTagSuggestions();
+      return;
     }
-  } else if (event.key === "Escape") {
+    hideTagSuggestions();
+    if (event.key === "Tab") return;
+  } else if (suggestions && event.key === "Escape") {
     event.preventDefault();
     event.stopPropagation();
     hideTagSuggestions();
+    return;
+  }
+  // Enter in the field is the search's: it must never fall through to the result under the cursor (which would open
+  // the file in another program).
+  if (event.key === "Enter") {
+    event.preventDefault();
+    event.stopPropagation();
+    run(true);
   }
 });
 $query.addEventListener("blur", () => {
@@ -3972,6 +3984,12 @@ document.addEventListener("keydown", (event) => {
       return;
     }
   }
+  // A text field other than the search keeps its typing keys: g, Enter, Space or Delete there must not fold a group,
+  // open the result, or start a file operation. The search field has its own handlers for Enter and Tab. Finding the
+  // field (Ctrl+F/L) and hiding the window (Ctrl+W) stay global.
+  if (event.target instanceof Element && event.target !== $query
+      && (event.target.matches("input, textarea, select") || event.target.isContentEditable)
+      && !((event.ctrlKey || event.metaKey) && ["f", "l", "w"].includes(event.key.toLowerCase()))) return;
   // A button with the keyboard answers Enter and Space itself (a checkbox's tick, a sheet's, the bar's).
   if (event.target instanceof Element && event.target.closest("button") && (event.key === "Enter" || event.key === " ")) {
     return;
@@ -4143,6 +4161,8 @@ document.addEventListener("keydown", (event) => {
       return;
     }
     case "Enter": {
+      // The field's Enter runs its search; it never opens the highlighted result as well.
+      if (document.activeElement === $query) return;
       const hit = state.hasResults && (state.query.trim() || state.tags.length) ? selectedHit() : null;
       if (!hit) return;
       if (modifier && !event.altKey && !event.shiftKey) reveal(hit);
