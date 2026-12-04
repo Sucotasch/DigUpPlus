@@ -152,6 +152,9 @@ let faceAnchor = null;            // where a Shift+click starts
 let faceCursor = null;            // the face under the last click
 let bansToken = 0;
 let singleInput = null, singleName = null, singleIDs = new Set();
+let singlesCardElement = null;
+let newPersonFor = null;        // the selection the inline "New person" form is open for
+const groupCards = new Map();   // group id -> { card, grid, count, group }
 
 const CHECK_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8" '
   + 'fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -230,6 +233,8 @@ function resetFaceSelection() {
   faceCursor = null;
   singleInput = singleName = null;
   singleIDs = new Set();
+  singlesCardElement = null;
+  groupCards.clear();
   paintFaceSelection();
 }
 
@@ -248,6 +253,61 @@ function paintFaceSelection() {
 
 function selectedFaceTiles() {
   return [...faceSelected].map((id) => faceTiles.get(id)).filter(Boolean);
+}
+
+/// A card leaving the page takes its face tiles out of the selection registry; a stale id must not be counted or
+/// painted after its element is gone.
+function dropCardFaces(card) {
+  for (const canvas of card.querySelectorAll("[data-face]")) faceTiles.delete(Number(canvas.dataset.face));
+  for (const id of [...faceSelected]) if (!faceTiles.has(id)) faceSelected.delete(id);
+}
+
+/// A group card's count after faces left it: exact numbers from the face store, the card removed when the group no
+/// longer has 3 faces from 2 photos. The page is not rebuilt, so the scroll place and the other cards stay.
+async function updateGroupCount(id) {
+  const record = groupCards.get(id);
+  if (!record) return;
+  try {
+    const info = await ask({ op: "faces_group", group: id, limit: 0 });
+    if ((info.total ?? 0) < 3 || (info.photos ?? 0) < 2) {
+      dropCardFaces(record.card);
+      record.card.remove();
+      groupCards.delete(id);
+      return;
+    }
+    record.group.faces = info.total;
+    record.group.photos = info.photos;
+    record.count.textContent = `${plural(info.total, "face", "faces")} in ${plural(info.photos, "photo", "photos")}`;
+    // Every shown face left the card while the group still waits for a name: show some of the rest.
+    if (!record.grid.querySelector(".face") && info.total > 0) {
+      const reply = await ask({ op: "faces_group", group: id, limit: 6 });
+      for (const crop of reply.faces) record.grid.append(faceTile(crop, id));
+    }
+  } catch {
+    dropCardFaces(record.card);
+    record.card.remove();
+    groupCards.delete(id);
+  }
+}
+
+/// Faces just acted on (named, banned, ignored): their tiles go, the groups they were shown in update their counts,
+/// and nothing else on the page moves.
+async function refreshAfterFaces(tiles) {
+  const groups = new Set();
+  for (const tile of tiles) {
+    if (tile.group != null) groups.add(tile.group);
+    tile.element.remove();
+    faceTiles.delete(tile.crop.id);
+  }
+  faceSelected.clear();
+  faceCursor = null;
+  paintFaceSelection();
+  for (const id of groups) await updateGroupCount(id);
+  if (singlesCardElement && !singlesCardElement.querySelector(".face")) {
+    singlesCardElement.remove();
+    singlesCardElement = null;
+  }
+  await refreshCounts();
 }
 
 async function updateFaceBatchBans(tiles) {
@@ -293,18 +353,23 @@ function updateFaceBatch() {
   if (tiles.length === 0) {
     $("face-batch-count").textContent = "";
     $("face-batch-bans").hidden = true;
+    $("face-batch-new").hidden = true;
+    newPersonFor = null;
     return;
+  }
+  const signature = tiles.map((tile) => tile.crop.id).sort((a, b) => a - b).join(",");
+  if (signature !== newPersonFor) {
+    $("face-batch-new").hidden = true;
+    $("face-batch-new-name").value = "";
+    newPersonFor = null;
   }
   $("face-batch-count").textContent = `${tiles.length} selected`;
   const pick = $("face-batch-person");
-  if (people.length === 0) {
-    pick.hidden = true;
-  } else {
-    pick.hidden = false;
-    if (pick.options.length !== people.length + 1) {
-      pick.replaceChildren(el("option", { value: "" }, "This is\u2026"),
-        ...people.map((person) => el("option", { value: String(person.id) }, person.name)));
-    }
+  pick.hidden = false;
+  if (pick.options.length !== people.length + 2) {
+    pick.replaceChildren(el("option", { value: "" }, "This is\u2026"),
+      ...people.map((person) => el("option", { value: String(person.id) }, person.name)),
+      el("option", { value: "new" }, "New person\u2026"));
   }
   // "Not in this group" only when the whole selection is shown inside one group.
   const groups = new Set(tiles.map((tile) => tile.group).filter((id) => id != null));
@@ -317,15 +382,49 @@ function updateFaceBatch() {
 }
 
 $("face-batch-person").onchange = async () => {
-  const person = Number($("face-batch-person").value);
+  const value = $("face-batch-person").value;
   const tiles = selectedFaceTiles();
+  if (value === "new" && tiles.length > 0) {
+    $("face-batch-person").value = "";
+    newPersonFor = tiles.map((tile) => tile.crop.id).sort((a, b) => a - b).join(",");
+    $("face-batch-new").hidden = false;
+    $("face-batch-new-name").value = "";
+    $("face-batch-new-name").focus();
+    return;
+  }
+  const person = Number(value);
   $("face-batch-person").value = "";
   if (!person || tiles.length === 0) return;
   try {
     await ask({ op: "faces_assign", faces: tiles.map((tile) => tile.crop.id), person });
     say(`Assigned ${tiles.length} ${tiles.length === 1 ? "face" : "faces"}`);
-    await show("groups");
+    await refreshAfterFaces(tiles);
   } catch (error) { say(String(error), true); }
+};
+
+$("face-batch-new-go").onclick = async () => {
+  const tiles = selectedFaceTiles();
+  const name = $("face-batch-new-name").value.trim();
+  if (!name || tiles.length === 0) { $("face-batch-new-name").focus(); return; }
+  try {
+    await ask({ op: "faces_name", faces: tiles.map((tile) => tile.crop.id), name });
+    say(`New person: ${name}`);
+    $("face-batch-new").hidden = true;
+    $("face-batch-new-name").value = "";
+    newPersonFor = null;
+    await refreshAfterFaces(tiles);
+  } catch (error) { say(String(error), true); }
+};
+
+$("face-batch-new-cancel").onclick = () => {
+  $("face-batch-new").hidden = true;
+  $("face-batch-new-name").value = "";
+  newPersonFor = null;
+};
+
+$("face-batch-new-name").onkeydown = (event) => {
+  if (event.key === "Enter") { event.preventDefault(); $("face-batch-new-go").click(); }
+  if (event.key === "Escape") $("face-batch-new-cancel").click();
 };
 
 $("face-batch-ban").onclick = async () => {
@@ -336,7 +435,7 @@ $("face-batch-ban").onclick = async () => {
   try {
     await ask({ op: "faces_group_exclude", group, faces: tiles.map((tile) => tile.crop.id) });
     say("Left out of this group; they are under Single faces");
-    await show("groups");
+    await refreshAfterFaces(tiles);
   } catch (error) { say(String(error), true); }
 };
 
@@ -356,7 +455,7 @@ $("face-batch-ignore").onclick = async () => {
   try {
     await ask({ op: "faces_ignore", faces: tiles.map((tile) => tile.crop.id) });
     say("Left out (not people)");
-    await show("groups");
+    await refreshAfterFaces(tiles);
   } catch (error) { say(String(error), true); }
 };
 
@@ -425,23 +524,31 @@ function singlesCard(faces) {
     } catch (error) { say(String(error), true); }
   };
   card.append(el("div", { class: "actions" }, input, name));
+  singlesCardElement = card;
   return card;
 }
 
 function groupCard(group) {
   const faces = el("div", { class: "faces" });
   for (const crop of group.samples) faces.append(faceTile(crop, group.id));
+  const count = el("span", { class: "sub" }, `${plural(group.faces, "face", "faces")} in ${plural(group.photos, "photo", "photos")}`);
   const card = el("div", { class: "card" },
-    el("div", { class: "head" }, el("span", { class: "title" }, "Who is this?"),
-      el("span", { class: "sub" }, `${plural(group.faces, "face", "faces")} in ${plural(group.photos, "photo", "photos")}`)),
+    el("div", { class: "head" }, el("span", { class: "title" }, "Who is this?"), count),
     faces);
+  groupCards.set(group.id, { card, grid: faces, count, group });
 
   const input = el("input", { type: "text", placeholder: "Name", maxLength: 200 });
   const name = el("button", { class: "primary", disabled: true }, "Name");
   input.oninput = () => { name.disabled = input.value.trim() === ""; };
   const finish = async (work, message) => {
-    try { await work(); say(message); card.remove(); await refreshCounts(); }
-    catch (error) { say(String(error), true); }
+    try {
+      await work();
+      say(message);
+      dropCardFaces(card);
+      card.remove();
+      groupCards.delete(group.id);
+      await refreshCounts();
+    } catch (error) { say(String(error), true); }
   };
   name.onclick = () => finish(() => ask({ op: "faces_name", group: group.id, name: input.value.trim() }), `Named ${input.value.trim()}`);
   input.onkeydown = (event) => { if (event.key === "Enter" && !name.disabled) name.click(); };
@@ -625,8 +732,9 @@ function personCard(person) {
 }
 
 /// One photo in a person's album or the Suggested queue: the picture, its Confirmed/Suggested badge and the
-/// corrections. `refresh` redraws whatever showed it.
-function photoTile(entry, person, refresh) {
+/// corrections. The tile answers in place — a confirmation turns the badge, a removal takes the tile — so the list
+/// never rebuilds and the scroll place stays (`onChanged` only updates counts).
+function photoTile(entry, person, onChanged = () => {}, removeOnConfirm = false) {
   const image = el("img", { loading: "lazy", title: entry.path });
   image.ondblclick = () => openPicture(entry.path);
   if (direct.test(entry.path)) image.src = fileURL(entry.path);
@@ -635,19 +743,35 @@ function photoTile(entry, person, refresh) {
   const badge = el("span", { class: `badge ${suggested ? "suggested" : "confirmed"}` },
                       suggested ? "Suggested" : "Confirmed");
   const actions = el("div", { class: "photo-actions" });
-  const act = (label, work) => {
-    const button = el("button", { class: "link" }, label);
-    button.onclick = async () => {
-      try { await work(); await refresh(); } catch (error) { say(String(error), true); }
-    };
-    return button;
-  };
+  const figure = el("figure", { class: "photo" }, image, badge, actions);
+  const drop = () => { figure.remove(); onChanged("removed"); };
   if (entry.face != null) {
     if (suggested) {
-      actions.append(act("Confirm", () => ask({ op: "faces_confirm", face: entry.face, person: person.id })));
+      const confirm = el("button", { class: "link" }, "Confirm");
+      confirm.onclick = async () => {
+        try {
+          await ask({ op: "faces_confirm", face: entry.face, person: person.id });
+          if (removeOnConfirm) { drop(); return; }
+          badge.className = "badge confirmed";
+          badge.textContent = "Confirmed";
+          confirm.remove();
+          onChanged("confirmed");
+        } catch (error) { say(String(error), true); }
+      };
+      actions.append(confirm);
     }
-    actions.append(act("Not this person", () => ask({ op: "faces_not_person", face: entry.face, person: person.id })));
-    actions.append(act("Ignore", () => ask({ op: "faces_ignore", faces: [entry.face] })));
+    const notPerson = el("button", { class: "link" }, "Not this person");
+    notPerson.onclick = async () => {
+      try { await ask({ op: "faces_not_person", face: entry.face, person: person.id }); drop(); }
+      catch (error) { say(String(error), true); }
+    };
+    actions.append(notPerson);
+    const ignore = el("button", { class: "link" }, "Ignore");
+    ignore.onclick = async () => {
+      try { await ask({ op: "faces_ignore", faces: [entry.face] }); drop(); }
+      catch (error) { say(String(error), true); }
+    };
+    actions.append(ignore);
     const someoneElse = el("button", { class: "link" }, "Someone else");
     someoneElse.onclick = () => {
       const input = el("input", { type: "text", placeholder: "Who?", maxLength: 200 });
@@ -657,14 +781,14 @@ function photoTile(entry, person, refresh) {
       go.onclick = async () => {
         const text = input.value.trim();
         if (!text) return;
-        try { await ask({ op: "faces_split", person: person.id, faces: [entry.face], name: text }); await refresh(); }
+        try { await ask({ op: "faces_split", person: person.id, faces: [entry.face], name: text }); drop(); }
         catch (error) { say(String(error), true); }
       };
       input.onkeydown = (event) => { if (event.key === "Enter") go.click(); };
     };
     actions.append(someoneElse);
   }
-  return el("figure", { class: "photo" }, image, badge, actions);
+  return figure;
 }
 
 async function showAlbum(person) {
@@ -674,19 +798,31 @@ async function showAlbum(person) {
   box.hidden = false;
   const back = el("button", { class: "plain" }, "‹ People");
   back.onclick = () => show("people");
-  box.replaceChildren(el("div", { class: "actions" }, back, el("strong", {}, person.name)));
-  const reply = await ask({ op: "faces_album", person: person.id, limit: 120 });
+  const subtitle = el("p", { class: "sub" });
   const grid = el("div", { class: "photos" });
-  const refresh = async () => { await showAlbum(person); await refreshCounts(); };
-  for (const entry of reply.photos) grid.append(photoTile(entry, person, refresh));
-  box.append(el("p", { class: "sub" }, `${plural(reply.total, "photo", "photos")}${reply.total > reply.photos.length ? `, the newest ${reply.photos.length} shown` : ""}`), grid);
-  if (reply.total > reply.photos.length) {
-    const more = el("button", { class: "plain" }, "Show more photos");
+  box.replaceChildren(el("div", { class: "actions" }, back, el("strong", {}, person.name)), subtitle, grid);
+  const reply = await ask({ op: "faces_album", person: person.id, limit: 120 });
+  let total = reply.total, loaded = reply.photos.length, more = null;
+  const updateSubtitle = () => {
+    subtitle.textContent = `${plural(total, "photo", "photos")}`
+      + (total > grid.children.length ? `, the newest ${grid.children.length} shown` : "");
+  };
+  const onChanged = (outcome) => {
+    if (outcome === "removed") total = Math.max(0, total - 1);
+    updateSubtitle();
+    if (more && loaded >= total) more.remove();
+    refreshCounts();
+  };
+  for (const entry of reply.photos) grid.append(photoTile(entry, person, onChanged));
+  updateSubtitle();
+  if (total > loaded) {
+    more = el("button", { class: "plain" }, "Show more photos");
     more.onclick = async () => {
       try {
-        const next = await ask({ op: "faces_album", person: person.id, limit: 120, offset: grid.children.length });
-        for (const entry of next.photos) grid.append(photoTile(entry, person, refresh));
-        if (grid.children.length >= next.total) more.remove();
+        const next = await ask({ op: "faces_album", person: person.id, limit: 120, offset: loaded });
+        for (const entry of next.photos) grid.append(photoTile(entry, person, onChanged));
+        loaded += next.photos.length;
+        if (loaded >= total) more.remove();
       } catch (error) { say(String(error), true); }
     };
     box.append(more);
@@ -701,19 +837,35 @@ async function renderSuggested() {
   const box = $("suggested");
   box.replaceChildren();
   const reply = await ask({ op: "faces_suggestions", limit: 120 });
-  $("suggested-count").textContent = reply.total > 0 ? String(reply.total) : "";
+  let total = reply.total;
+  const setCount = () => { $("suggested-count").textContent = total > 0 ? String(total) : ""; };
+  const empty = () => el("p", { class: "note" }, "No suggestions right now. They come from the named people as photos are scanned.");
+  setCount();
   if (!reply.people.length) {
-    box.append(el("p", { class: "note" }, "No suggestions right now. They come from the named people as photos are scanned."));
+    box.append(empty());
     return;
   }
-  const refresh = async () => { await renderSuggested(); await refreshCounts(); };
   for (const group of reply.people) {
     const person = people.find((one) => one.id === group.id) ?? { id: group.id, name: group.name };
     const card = el("div", { class: "card" });
-    card.append(el("div", { class: "name" }, group.name),
-      el("p", { class: "sub" }, `${plural(group.photos.length, "photo", "photos")} the matcher thinks are ${group.name}`));
+    const sub = el("p", { class: "sub" });
+    let shown = group.photos.length;
+    const update = () => { sub.textContent = `${plural(shown, "photo", "photos")} the matcher thinks are ${group.name}`; };
+    update();
+    card.append(el("div", { class: "name" }, group.name), sub);
     const grid = el("div", { class: "photos" });
-    for (const entry of group.photos) grid.append(photoTile(entry, person, refresh));
+    const onChanged = (outcome) => {
+      if (outcome === "removed") {
+        shown = Math.max(0, shown - 1);
+        total = Math.max(0, total - 1);
+        update();
+        setCount();
+        if (shown === 0) card.remove();
+        if (total === 0) box.replaceChildren(empty());
+      }
+      refreshCounts();
+    };
+    for (const entry of group.photos) grid.append(photoTile(entry, person, onChanged, true));
     card.append(grid);
     box.append(card);
   }
@@ -763,6 +915,7 @@ function facesOffCard(box) {
 async function show(name) {
   tab = name;
   resetFaceSelection();
+  $("refresh-groups").hidden = true;
   for (const button of document.querySelectorAll("#tabs button")) button.setAttribute("aria-selected", String(button.dataset.tab === name));
   for (const id of ["groups", "people", "suggested", "album"]) $(id).hidden = id !== name;
   if (facesOn === false) {
@@ -785,6 +938,10 @@ async function show(name) {
 }
 
 for (const button of document.querySelectorAll("#tabs button")) button.onclick = () => show(button.dataset.tab);
+$("refresh-groups").onclick = async () => {
+  $("refresh-groups").hidden = true;
+  await show(tab === "album" ? "groups" : tab);
+};
 $("undo").onclick = async () => {
   try {
     const reply = await ask({ op: "faces_undo" });
@@ -795,9 +952,9 @@ $("undo").onclick = async () => {
 window.addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "w") tauri.core.invoke("close_window");
 });
-// New groups can arrive while the window is open (indexing goes on). The index helper says so: the shell forwards its
-// events to every window, so there is nothing to poll. `scanning` updates the counts; `grouped` redraws, unless a name
-// is being typed — then the redraw waits for the field to lose focus, so it can't clear what the person wrote.
+// The helper's events say when its work changed, not when the window should jump: counts update in place, and a
+// regroup only offers a Refresh link. A redraw would lose the scroll place and any "Show more" pages, which the
+// main window never does while someone is browsing.
 let seenGroups = -1;
 let deferGroups = false;
 
@@ -809,8 +966,8 @@ async function onFacesEvent(event) {
   }
   if (event.state !== "grouped") return;
   if (typeof event.groups === "number") seenGroups = event.groups;
-  if (document.activeElement?.matches("input, select")) { deferGroups = true; return; }
-  await show(tab === "album" ? "groups" : tab);
+  await refreshCounts();
+  $("refresh-groups").hidden = false;
 }
 
 tauri.event.listen("helper", ({ payload }) => {
@@ -819,18 +976,12 @@ tauri.event.listen("helper", ({ payload }) => {
   if (event.event === "faces") onFacesEvent(event).catch(() => {});
 });
 
-document.addEventListener("focusout", () => {
-  if (!deferGroups || document.activeElement?.matches("input, select")) return;
-  deferGroups = false;
-  show(tab === "album" ? "groups" : tab);
-});
-
 window.addEventListener("focus", async () => {
   if (tab === "album" || document.activeElement?.matches("input")) return;
   try {
     const status = await ask({ op: "faces_status" });
-    if (seenGroups === -1 || status.groups === seenGroups) await refreshCounts();
-    else await show(tab);
+    await refreshCounts();
+    if (seenGroups !== -1 && status.groups !== seenGroups) $("refresh-groups").hidden = false;
     seenGroups = status.groups;
   } catch { /* the next look tries again */ }
 });

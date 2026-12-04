@@ -41,8 +41,14 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
         // The faces still waiting for a name, as the card counts them: a face already confirmed is not offered again.
         let named = try store.confirmedFaceIDs()
         let waiting = group.faceIDs.filter { !named.contains($0) }
+        var photos = 0
+        if !waiting.isEmpty {
+            let marks = Array(repeating: "?", count: waiting.count).joined(separator: ",")
+            try store.db.query("SELECT COUNT(DISTINCT COALESCE(content_key, path)) FROM face WHERE id IN (\(marks))",
+                               waiting.map { .int($0) }) { photos = Int($0.int(0)) }
+        }
         return ["faces": try store.crops(ids: Array(waiting.dropFirst(offset).prefix(limit))).map(cropJSON),
-                "total": waiting.count]
+                "total": waiting.count, "photos": photos]
     case "faces_people":
         return ["people": try store.summaries().map { person in
             var row: [String: Any] = ["id": person.id, "name": person.name, "aliases": person.aliases,

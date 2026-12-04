@@ -186,6 +186,16 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
     person named (628 after copies). Now 0.45 and, with a two-face core, two independent looks must agree — 46
     suggestions on the same vectors, 87% of the person's own pairs still above the bar. The recipe marker
     `centroid-margin/2` also resets stored thresholds once (there is no UI that sets them).
+  - **No redraws under the person's hands**: a focus, a helper `faces/grouped` event or a correction never rebuilds
+    the page. Counts update in place; a regroup only shows **Groups updated — Refresh**, which redraws when
+    clicked. Show all pages, expanded cards and the scroll place stay.
+  - **Corrections act on their tile**: Confirm turns the badge in an album and removes the tile in Suggested;
+    Not this person / Ignore / Someone else remove it. No page re-render, no jump to the top.
+  - **A new person from a selection**: `This is…` in the bar ends with **New person…**, which asks for a name and
+    makes the ticked faces that person (`faces_name` with faces, one operation). The rest of their group stays to
+    name; the card's count drops and the page stays where it was.
+  - **Batch actions update one card, not the page**: the acted tiles leave, the card's count comes from the face
+    store (`faces_group` totals), and the card disappears when fewer than 3 faces / 2 photos remain.
   - **A group's × is remembered** (D12): `group_skip` (faces schema 3) keeps the face out of that group on
     every regrouping; it stays a single and can be named. **Marks are cleared per face through the main
     window's selection**: checkbox / Ctrl+Shift+click / Ctrl+A / Space, then `Clear bans` for the ticked faces
