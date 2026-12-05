@@ -37,7 +37,8 @@ extension ImageExtractor {
         return Prepared(path: out.path, width: width, height: height,
                         taken: exif?[kCGImagePropertyExifDateTimeOriginal] as? String,
                         tags: [], generation: nil,
-                        fingerprint: Phash256.of(gray: grayPixels(of: thumbnail, side: Phash256.side) ?? []))
+                        fingerprint: Phash256.of(gray: grayPixels(of: thumbnail, side: Phash256.side) ?? []),
+                        orientation: properties[kCGImagePropertyOrientation] as? Int ?? 1)
     }
 
     /// The picture as `side x side` grayscale bytes, for `Phash256`: ImageIO decodes straight at that size (with the

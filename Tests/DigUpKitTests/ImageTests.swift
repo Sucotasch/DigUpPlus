@@ -36,6 +36,13 @@ import ImageIO
         }
     }
 
+    @Test func aRenderReportsTheSizeThePictureIsShownAt() throws {
+        let made = try PreviewImages.make(.image, of: Self.pictures.appendingPathComponent("pattern-o6.jpg").path,
+                                          at: nil, pixels: 64, in: folder)
+        // Stored 400 x 240, shown turned: the editor's crop is in the shown picture's pixels.
+        #expect(made.width == 240 && made.height == 400)
+    }
+
     @Test(arguments: ["pattern-o6.jpg", "pattern-o6.heic", "pattern-o6.webp"])
     func smallPicturesAreSkipped(_ name: String) {
         #expect(throws: ExtractError.self) {

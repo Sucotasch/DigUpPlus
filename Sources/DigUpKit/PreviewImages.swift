@@ -7,11 +7,11 @@ public enum PreviewImages {
         case pdf, video, image
     }
 
-    /// Writes the picture into `folder` and returns its path. `loc` is the page (from 1) or the second; `pixels` 0
-    /// keeps a video frame at the file's own size (a PDF page is still rasterized at its ceiling: a page has no pixels
-    /// of its own to take).
+    /// Writes the picture into `folder` and returns its path, with the source picture's own size when it is a picture
+    /// (0 × 0 for a page or a frame: their source has no pixels of its own to report). `loc` is the page (from 1) or the
+    /// second; `pixels` 0 keeps a video frame at the file's own size (a PDF page is still rasterized at its ceiling).
     public static func make(_ kind: Kind, of path: String, at loc: Double?, pixels: Int, in folder: URL) throws
-        -> String {
+        -> (path: String, width: Int, height: Int) {
         let url = URL(fileURLWithPath: path)
         let out = folder.appendingPathComponent(UUID().uuidString + ".jpg")
         switch kind {
@@ -21,9 +21,11 @@ public enum PreviewImages {
             let seconds = loc ?? 0
             try runBlocking { try await VideoExtractor.frame(at: seconds, of: url, pixels: pixels, to: out) }
         case .image:
-            return try ImageExtractor.prepare(url, maxPixel: pixels > 0 ? pixels : 4096, minSide: 0, to: folder,
-                                              png: false).path
+            let prepared = try ImageExtractor.prepare(url, maxPixel: pixels > 0 ? pixels : 4096, minSide: 0,
+                                                      to: folder, png: false)
+            // The size the picture is shown at: a camera-turned photo's stored width and height are swapped.
+            return (prepared.path, prepared.displayedWidth, prepared.displayedHeight)
         }
-        return out.path
+        return (out.path, 0, 0)
     }
 }

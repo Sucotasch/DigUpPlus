@@ -34,6 +34,12 @@ enum ImageExtractor {
         /// The picture's look-alike fingerprint, taken while its pixels are in memory — no second read and no second
         /// decode (the index keeps it for Find similar's groups). Nil for a picture whose reader keeps no bitmap.
         var fingerprint: Phash256? = nil
+        /// The EXIF orientation the reader applied: 5...8 put the shown picture on its side, so its displayed width
+        /// and height are the stored ones swapped.
+        var orientation = 1
+
+        var displayedWidth: Int { [5, 6, 7, 8].contains(orientation) ? height : width }
+        var displayedHeight: Int { [5, 6, 7, 8].contains(orientation) ? width : height }
     }
 }
 

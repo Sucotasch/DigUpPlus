@@ -61,7 +61,7 @@ function bigEditor(hit, dims, host) {
     crop: null,                         // in the turned picture's own pixels: { x, y, width, height }
     width: 0, height: 0,                // the size Save writes; the crop's own until Resize changes it
     format: "keep", quality: 92,
-    sourceW: 0, sourceH: 0, ready: false, image: new Image(),
+    sourceW: 0, sourceH: 0, renderW: 0, renderH: 0, ready: false, image: new Image(),
     panel: null,                        // "resize" | "format"
     cropping: false,
     confirm: null,                      // the question on screen, if any
@@ -607,7 +607,7 @@ function bigEditor(hit, dims, host) {
         host.note(`Saved ${host.nameOf(reply.path)} (${reply.width}×${reply.height})${reply.lossless ? " (lossless)" : ""} — Ctrl+Z to undo`);
         if (closeAfter) { host.close(); return; }
         bigPendingTool = then;
-        host.refresh(reply.path);
+        host.refresh(reply.path, reply);
       }
       refreshUndo();
     } catch (failure) {
@@ -646,8 +646,10 @@ function bigEditor(hit, dims, host) {
   body.append(rail, stage);
 
   state.image.onload = () => {
-    state.sourceW = Number(hit.info?.width) || state.image.naturalWidth;
-    state.sourceH = Number(hit.info?.height) || state.image.naturalHeight;
+    // The index's size when the result carries it (the results window), else the source's own size from the helper's
+    // render: the 1800 px preview is not the picture, and a crop in its coordinates would cut the wrong part.
+    state.sourceW = state.renderW || Number(hit.info?.width) || state.image.naturalWidth;
+    state.sourceH = state.renderH || Number(hit.info?.height) || state.image.naturalHeight;
     state.width = state.sourceW;
     state.height = state.sourceH;
     state.ready = true;
@@ -665,8 +667,12 @@ function bigEditor(hit, dims, host) {
   // as it now is (the window's asset cache would happily show the one from before).
   ask({ op: "render", kind: "image", path: hit.path, pixels: 1800, data: true }).then((reply) => {
     if (!reply?.data) throw new Error("the helper sent no picture");
+    if (reply.width > 0 && reply.height > 0) { state.renderW = reply.width; state.renderH = reply.height; }
     state.image.src = `data:image/jpeg;base64,${reply.data}`;
-  }).catch((failure) => { dims.textContent = String(failure); });
+  }).catch((failure) => {
+    dims.textContent = String(failure);
+    host.fail(`The picture couldn't be shown: ${failure}`);
+  });
   return { body, headActions: [cancel, save], confirm: confirmBar };
 }
 
@@ -785,14 +791,36 @@ function bigEditor(hit, dims, host) {
 
   /// The editor owns the keyboard while it is up: one Escape per level, Space leaves, Enter finishes the panel or the
   /// crop, Tab stays inside, and the window's own shortcuts do not run underneath.
+  /// Whether the editor takes this key. An open question, panel, crop box, focused field or unsaved change means yes;
+  /// in ordinary viewing the page keeps its arrows, Enter and Space, as it did before the editor was layered on.
+  function ownsKey(event) {
+    const editor = bigEditorState;
+    if (!editor) return false;
+    const target = event.target instanceof Element ? event.target : null;
+    const field = target?.closest("input, select, textarea");
+    const modifier = isMac ? event.metaKey : event.ctrlKey;
+    if (event.key === "Escape" || event.key === " ") return true;
+    if (modifier && !event.altKey && event.key.toLowerCase() === "w") return true;
+    if (modifier && !event.altKey && event.key.toLowerCase() === "z") return !field;
+    if (field) return true;
+    return Boolean(editor.confirm || editor.panel || editor.cropping || editor.isDirty());
+  }
+
   function key(event, root, host) {
     const target = event.target instanceof Element ? event.target : null;
     const field = target?.closest("input, select, textarea");
     const editor = bigEditorState;
     const modifier = isMac ? event.metaKey : event.ctrlKey;
     if (modifier && !event.altKey && event.key.toLowerCase() === "z") {
+      if (field) return;   // the field's own undo
       event.preventDefault();
       host.undo();
+      return;
+    }
+    // Closing the window with unsaved changes goes through the same question as Escape.
+    if (modifier && !event.altKey && event.key.toLowerCase() === "w") {
+      event.preventDefault();
+      if (!editor) host.close(); else editor.onEscape();
       return;
     }
     if (event.key === "Tab") {
@@ -836,12 +864,14 @@ function bigEditor(hit, dims, host) {
     // Everything else belongs to the field, or to nothing while the editor is open.
   }
 
-  function reset() {
+  /// Drops the editor and its listeners. `keepTool` keeps the tool a "Save and continue" asked for, so the sheet a
+  /// host rebuilds after a save opens it as the results window's own refresh does.
+  function reset(keepTool = false) {
     bigEditorState?.onClose?.();
     closeBigCropper();
     bigEditorState = null;
-    bigPendingTool = null;
+    if (!keepTool) bigPendingTool = null;
   }
 
-  return { sheet, editor: bigEditor, key, state: () => bigEditorState, reset, closeCropper: closeBigCropper };
+  return { sheet, editor: bigEditor, key, ownsKey, state: () => bigEditorState, reset, closeCropper: closeBigCropper };
 })();
