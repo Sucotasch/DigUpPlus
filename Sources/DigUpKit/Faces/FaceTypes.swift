@@ -97,6 +97,9 @@ public struct AlbumEntry: Equatable, Sendable {
     /// Other paths with the same content key (copies, shown as copies and not as other photos).
     public var copies: [String]
     public var taken: Int64
+    /// The photo as the face scan saw it: what a move or delete compares before it touches the file (0 when unknown).
+    public var size: Int64
+    public var mtime: Int64
     /// The strongest label on this photo: a user/group confirmation, or the matcher's suggestion.
     public var source: LabelSource
     /// The face the strongest label is on, for Confirm / Not this person / Ignore.

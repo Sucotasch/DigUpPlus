@@ -3,7 +3,25 @@ import DigUpKit
 import Foundation
 
 private func cropJSON(_ crop: FaceCrop) -> [String: Any] {
-    ["id": crop.id, "path": crop.path, "x": crop.box.x, "y": crop.box.y, "w": crop.box.w, "h": crop.box.h]
+    var row: [String: Any] = ["id": crop.id, "path": crop.path, "x": crop.box.x, "y": crop.box.y,
+                              "w": crop.box.w, "h": crop.box.h]
+    if crop.size > 0 {
+        row["size"] = crop.size
+        row["modified"] = Double(crop.mtime)
+    }
+    return row
+}
+
+/// One photo of an album or a suggestion: the path and what the face scan saw of it, so a move or delete from People
+/// can refuse a file replaced since that scan.
+private func photoJSON(_ entry: AlbumEntry) -> [String: Any] {
+    var row: [String: Any] = ["path": entry.path, "taken": entry.taken, "copies": entry.copies.count,
+                              "source": entry.source.rawValue, "face": entry.faceID.map { $0 as Any } ?? NSNull()]
+    if entry.size > 0 {
+        row["size"] = entry.size
+        row["modified"] = Double(entry.mtime)
+    }
+    return row
 }
 
 /// The face questions a shell asks (`faces_*` ops), answered from the faces file as the *search* service, which owns people and corrections.
@@ -86,16 +104,16 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
     case "faces_ungrouped":
         let limit = request["limit"] as? Int ?? 40
         let offset = max(0, request["offset"] as? Int ?? 0)
-        return ["faces": try store.ungroupedFaces(limit: limit, offset: offset).map(cropJSON),
-                "total": try store.ungroupedCount()]
+        // "usable" is the grouper's pool; "low" is what it cannot cluster, shown apart so it can still be named.
+        let quality = request["quality"] as? String
+        let usable: Bool? = quality == "usable" ? true : quality == "low" ? false : nil
+        return ["faces": try store.ungroupedFaces(limit: limit, offset: offset, usable: usable).map(cropJSON),
+                "total": try store.ungroupedCount(usable: usable)]
     case "faces_suggestions":
         let limit = max(1, request["limit"] as? Int ?? 120)
         let groups = try store.suggestions(limit: limit)
         return ["total": groups.reduce(0) { $0 + $1.photos.count }, "people": groups.map { group in
-            ["id": group.person.id, "name": group.person.name, "photos": group.photos.map { entry in
-                ["path": entry.path, "taken": entry.taken, "copies": entry.copies.count,
-                 "source": entry.source.rawValue, "face": entry.faceID.map { $0 as Any } ?? NSNull()] as [String: Any]
-            }] as [String: Any]
+            ["id": group.person.id, "name": group.person.name, "photos": group.photos.map(photoJSON)] as [String: Any]
         }]
     case "faces_person":
         let id = try int("person")
@@ -105,10 +123,8 @@ func faceOp(_ op: String, _ request: [String: Any], store: FaceStore) throws -> 
         let id = try int("person")
         let entries = try store.album(of: id)
         let offset = max(0, request["offset"] as? Int ?? 0)
-        return ["photos": entries.dropFirst(offset).prefix(request["limit"] as? Int ?? 200).map { entry in
-            ["path": entry.path, "taken": entry.taken, "copies": entry.copies.count,
-             "source": entry.source.rawValue, "face": entry.faceID.map { $0 as Any } ?? NSNull()] as [String: Any]
-        }, "total": entries.count]
+        return ["photos": entries.dropFirst(offset).prefix(request["limit"] as? Int ?? 200).map(photoJSON),
+                "total": entries.count]
     case "faces_name":
         // A group becomes a new person, or (with `person`) joins one that exists; a chosen face can be named alone.
         if let chosen = request["faces"] as? [NSNumber] {

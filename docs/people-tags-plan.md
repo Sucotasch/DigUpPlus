@@ -16,9 +16,8 @@ reviews are `docs/tags-scenarios.md` and `docs/faces-scenarios.md`; the original
 - **Provenance is shown, never used as a veto.** A tag comes from the person (`user`), the file
   (`embedded`), or a face (`face:<id>`). Renaming or deleting any of them persists: imported tags use
   `tag_aliases`/`tag_mutes`, a face tag is the person's `tag_name` (rename / turn off).
-- **No media writes.** Tags and names live in `index.sqlite` and `faces.sqlite`. The one write out is the
-  opt-in `digup export-tags` sidecar (`.xmp` beside the file, never in it); in-file metadata is a separate
-  decision and is refused by name in this build.
+- **No media writes.** Tags and names live in `index.sqlite` and `faces.sqlite`; nothing is written beside
+  the files either (the XMP sidecar was removed: a second source of truth and thousands of `.xmp` files).
 
 ## 2. What is left
 
@@ -47,9 +46,11 @@ so removing an alias can't delete a hand rename; an exact tag of the alias's nam
 replaced by the next sync, never accumulated.
 
 **D3 — Tag undo is its own log.** Faces have `faces.sqlite` `op_log`; tags are in `index.sqlite` and must
-not depend on the face database. A `tag_log` (schema 15) records rename/delete/merge/batch edits; the
-manager gets Undo. It will not undo a person's name or a face correction. **Consequence:** the two Undo
-buttons are separate by design; a single global history would need a third store and is rejected.
+not depend on the face database. A `tag_log` (schema 15) records only the tags a rename/delete touched,
+before and after (their files, aliases, mutes and the people whose tag changed), so an Undo never deletes a
+tag added since. If one of those tags changed after the edit, the Undo refuses and says so instead of
+merging the two states. **Consequence:** the two Undo buttons are separate by design; a single global
+history would need a third store and is rejected.
 
 **D4 — Search and paging are manager-local.** The manager filters the whole tag list on the client: a
 paged `tag_counts` would break the tree, whose parents must see their children. Counts stay over the whole
@@ -61,13 +62,9 @@ is consulted by `suggestedTags`; adding the term as a tag clears its mute. The p
 `info.ai_*`; nothing is generated. **Consequence:** a re-import of the same prompt does not resurrect a
 dismissed term.
 
-**D6 — XMP export is opt-in, staged and read back.** `digup export-tags` writes a `.xmp` sidecar beside
-every tagged file (`dc:subject` plus `lr:hierarchicalSubject` with `|`), and `EXIF.read` reads it back, so
-the export survives a rescan and a deletion still wins through `tag_mutes`. The media file is never
-written: the export is `Data.write` to `<file>.xmp` and the tests check the media's mtime. In-file writes
-are a separate opt-in and are refused by name (`--in-file`) until that decision is made. **Consequence:** a
-program that reads only in-file metadata won't see the tags; an in-file writer needs backup, atomic replace
-and the "tags do not change media dates" promise reworded.
+**D6 — XMP export was removed.** The writer, `digup export-tags` and the sidecar reader are gone: tags are
+the index's alone, so there is no second source of truth and no extra `.xmp` files beside the media.
+Imported tags still come from the file's own embedded XMP/IPTC/EXIF keywords, which is a read, not a write.
 
 **D7 — A folder can say "no faces".** The folder rule has a `facesPictures` bit next to `looksPictures` and
 `ocrPictures`; without the bit faces follow the look bit, so an older rule keeps them on. The crawler
@@ -140,8 +137,7 @@ person" on the photo is the durable no.
 2. **B / manager**: search + paging, tag log + Undo, batch remove/rename, prompt dismissal.
 3. **A / identity**: same-name rendering and aliases/synonyms; a person's alias can become a tag synonym.
 4. **C / faces**: paging, Suggested tab, split before naming, orphan review.
-5. **D / XMP export** (sidecar done; in-file writes await the decision); **per-folder faces** done in the
-   same pass.
+5. **D / XMP export** removed (no sidecars); **per-folder faces** done in the same pass.
 6. **Proof**: migration on a copy, live People/tag run, #185, O(n²) measurement.
 
 The three open face gates (G13 live window, G14 6k backfill/regroup, G15 #185) stay in `GATES-faces.md`;
@@ -155,12 +151,10 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
 - **B manager** (commit `be14cab`): filter box, Undo that restores the tag tables **and** the people's tag names
   (`tag_log`, schema 15), batch **Untag:**, per-file prompt-suggestion dismissal (`prompt_mutes`, schema 15),
   and the `tag:` hint in the query box. Faces groups/albums page with `offset` and Show more.
-- **D interop, per-folder faces** (this pass): `digup export-tags [--dry-run]` writes `dc:subject` /
-  `lr:hierarchicalSubject` `.xmp` sidecars (the media's mtime is unchanged and the test asserts it), the
-  reader takes them back so an export survives a rescan, and `--in-file` is refused until that decision.
-  A folder's `Faces` checkbox (`facesPictures`, schema 16) keeps its pictures indexed but out of the face
-  scan; a changed bit rewrites only `files.faces_pictures`. The 6,044-file copy went 15 → 17 with the same
-  files and 164,681 vectors.
+- **D interop removed, per-folder faces** (this pass): the XMP writer, the `digup export-tags` command and
+  the sidecar reader are gone. A folder's `Faces` checkbox (`facesPictures`, schema 16) keeps its pictures
+  indexed but out of the face scan; a changed bit rewrites only `files.faces_pictures`. The 6,044-file copy
+  went 15 → 17 with the same files and 164,681 vectors.
 - **A identity** (this pass): a person's aliases are tag synonyms (`tag:Mary` → `People/Mary Ann`), the
   People card edits them, the manager says `2 people, N photos` rather than counting files as people. An
   exact tag of the same name still wins, and a synonym row is owned by its person (`tag_aliases.source`,
@@ -207,13 +201,18 @@ this plan adds gates for the hierarchy (migration, tree, no tag loss) and the ta
     window's look-alike Difference. The value is stored by the search helper in `faces.sqlite`, and the index helper
     is bounced so the groups rebuild at once. Matching stays at its own 0.45. Live: 65 applied, regrouped (top group
     28 → 24), names and bans kept; the 2026-12-04 packaged check applied 65 and read the note "Groups are being
-    rebuilt with the new strictness."
+    rebuilt with the new strictness." Since 2026-12-05 the window redraws itself on the next `grouped` event, so a
+    preset or a typed number needs no second click; a background regroup still only offers the Refresh link.
   - **Show more groups** is a full-row button after the cards, and the next page is inserted before it; it goes away
     once the last group is shown (182 → 183 cards counted the Singles card; the button was gone).
   - **Single faces say how many there are** and page 24 at a time (`faces_ungrouped` gained `offset` and a total):
     the real copy showed "5,439 faces no group holds", 24 first, 48 after one Show more. That is where the faces
     outside the 182 groups are — most detections never reach 3 faces / 2 photos, and named people and ignored faces
     are not in groups at all.
+  - **Low-quality faces are a second card** (2026-12-05): faces below the usability thresholds (`usableConfidence`,
+    `usablePixels`, `usableSharpness`) are shown apart as "Low quality faces" with their own count and 24-page, so
+    they can still be named or ignored. Single faces now counts only the grouper's pool (real copy: 4,032 + 1,407 =
+    5,439). `faces_ungrouped` takes `quality: usable|low`; omitted keeps both, which the CLI does.
   - **Suggested card names are bold** (`.card > .name`), like the review card's heading.
   - **Batch actions update one card, not the page**: the acted tiles leave, the card's count comes from the face
     store (`faces_group` totals), and the card disappears when fewer than 3 faces / 2 photos remain.

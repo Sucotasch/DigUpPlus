@@ -79,6 +79,14 @@ public final class FaceStep {
         do { try openStore().prune(keepingUnder: roots) } catch { lastError = "removing the faces of removed folders: \(error)" }
     }
 
+    /// The same when the person had faces off for this run: the face database is not opened for scanning, but a folder
+    /// just removed must not leave its faces (and names) behind.
+    public static func prune(directory: URL, keepingUnder roots: [String]) {
+        guard FileManager.default.fileExists(atPath: directory.appendingPathComponent(FaceStore.file).path),
+              let store = try? FaceStore(directory: directory, role: .index) else { return }
+        _ = try? store.prune(keepingUnder: roots)
+    }
+
     /// DOWNSTREAM-FORK (2026-11-19): a sync's single photos: the ones that moved keep their faces and names under the new path, the ones that were
     /// deleted lose theirs. Only files that are really gone are passed as removed (a file the index merely left out is still on the disk). Never throws.
     public func follow(moved: [(from: String, to: String, size: Int64?, mtime: Int64?)], removed: [String]) {

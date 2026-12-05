@@ -53,6 +53,7 @@ main { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 24px 28px; user-s
 .card .head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
 .card .head .title { font-weight: 600; font-size: 15px; }
 .card .head .sub { color: var(--secondary); font-size: 12px; flex: 1; text-align: right; }
+.card > .hint { color: var(--secondary); font-size: 12px; line-height: 1.4; margin: -4px 0 12px; }
 .faces { display: grid; grid-template-columns: repeat(3, minmax(0, 104px)); gap: 8px; justify-content: start; }
 .faces canvas { width: 100%; aspect-ratio: 1; height: auto; border-radius: 10px; background: var(--fill); display: block; }
 .faces.big { grid-template-columns: repeat(auto-fill, 88px); }

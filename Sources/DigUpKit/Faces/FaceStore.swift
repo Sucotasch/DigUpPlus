@@ -293,11 +293,14 @@ public final class FaceStore {
     }
 
     public func faceRecords(ids: [Int64]) throws -> [FaceRecord] {
-        var out: [FaceRecord] = []
-        for id in ids {
-            try db.query("SELECT \(Self.faceColumns) FROM face WHERE id = ?", [.int(id)]) { out.append(Self.record($0)) }
+        guard !ids.isEmpty else { return [] }
+        let marks = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        var byID: [Int64: FaceRecord] = [:]
+        try db.query("SELECT \(Self.faceColumns) FROM face WHERE id IN (\(marks))", ids.map { .int($0) }) {
+            let record = Self.record($0)
+            byID[record.id] = record
         }
-        return out
+        return ids.compactMap { byID[$0] }
     }
 
     public func allFaces() throws -> [FaceRecord] {

@@ -8,7 +8,7 @@ private struct LabelRow: Codable {
     var id: Int64, path: String, x: Double, y: Double, w: Double, h: Double, embedding: Data
     var faceID: Int64?, personID: Int64?, source: String, confidence: Double, date: Int64
 }
-private struct PersonRow: Codable { var id: Int64, name: String, aliases: String, isPrivate: Int64 }
+private struct PersonRow: Codable { var id: Int64, name: String, aliases: String, isPrivate: Int64, tagName: String? }
 private struct RejectionRow: Codable {
     var id: Int64, path: String, x: Double, y: Double, w: Double, h: Double, embedding: Data, personID: Int64, date: Int64
 }
@@ -39,14 +39,28 @@ extension FaceStore {
         return out
     }
 
-    /// Names with the number of confirmed and suggested photos each has (one per content key), for the panel and the CLI.
+    /// Names with the number of confirmed and suggested photos each has (one per content key), for the panel and the
+    /// CLI. One query for every person: an album per person made each refresh as many queries as there are people.
     public func summaries() throws -> [PersonSummary] {
-        try people().map { person in
-            let entries = try album(of: person.id)
-            let confirmed = entries.filter { $0.source != .auto }.count
-            return PersonSummary(id: person.id, name: person.name, aliases: person.aliases,
-                                 photos: confirmed, suggested: entries.count - confirmed,
-                                 tag: FaceTags.name(of: person))
+        var confirmed: [Int64: Set<String>] = [:]
+        var suggested: [Int64: Set<String>] = [:]
+        try db.query("""
+            SELECT l.person_id, COALESCE(f.content_key, f.path),
+                   MAX(CASE WHEN l.source IN ('user', 'group') THEN 1 ELSE 0 END)
+            FROM label l JOIN face f ON f.id = l.face_id
+            WHERE l.person_id IS NOT NULL
+            GROUP BY l.person_id, COALESCE(f.content_key, f.path)
+            """) {
+            let person = $0.int(0)
+            let key = $0.text(1) ?? ""
+            if $0.int(2) != 0 { confirmed[person, default: []].insert(key) }
+            else { suggested[person, default: []].insert(key) }
+        }
+        return try people().map { person in
+            PersonSummary(id: person.id, name: person.name, aliases: person.aliases,
+                          photos: confirmed[person.id]?.count ?? 0,
+                          suggested: suggested[person.id]?.count ?? 0,
+                          tag: FaceTags.name(of: person))
         }
     }
 
@@ -60,9 +74,12 @@ extension FaceStore {
             WHERE l.person_id = ? AND l.source IN ('user', 'group'\(includeSuggested ? ", 'auto'" : ""))
             """
         var byKey: [String: (taken: Int64, paths: Set<String>, rank: Int, source: LabelSource, faceID: Int64?)] = [:]
-        try db.query("SELECT f.path, COALESCE(f.content_key, f.path), COALESCE(f.taken, f.mtime), l.source, f.id \(own)",
-                     [.int(person)]) {
+        var sizes: [String: (size: Int64, mtime: Int64)] = [:]
+        try db.query("SELECT f.path, COALESCE(f.content_key, f.path), COALESCE(f.taken, f.mtime), l.source, f.id,"
+                     + " f.size, f.mtime \(own)", [.int(person)]) {
             let key = $0.text(1) ?? ""
+            let path = $0.text(0) ?? ""
+            sizes[path] = ($0.int(5), $0.int(6))
             let source = LabelSource(rawValue: $0.text(3) ?? "") ?? .auto
             let rank = source == .auto ? 1 : 2   // a confirmation outranks a suggestion
             var entry = byKey[key] ?? ($0.int(2), [], 0, LabelSource.auto, nil)
@@ -81,7 +98,10 @@ extension FaceStore {
         }
         return byKey.values.map { entry in
             let paths = entry.paths.sorted()
+            // The row of the path shown, not of whichever copy happened to be read first.
+            let seen = sizes[paths[0]] ?? (0, 0)
             return AlbumEntry(path: paths[0], copies: Array(paths.dropFirst()), taken: entry.taken,
+                              size: seen.size, mtime: seen.mtime,
                               source: entry.source, faceID: entry.faceID)
         }.sorted { $0.taken != $1.taken ? $0.taken > $1.taken : $0.path < $1.path }
     }
@@ -114,8 +134,9 @@ extension FaceStore {
 
     private func personRow(_ id: Int64) throws -> PersonRow? {
         var row: PersonRow?
-        try db.query("SELECT id, name, aliases, private FROM person WHERE id = ?", [.int(id)]) {
-            row = PersonRow(id: $0.int(0), name: $0.text(1) ?? "", aliases: $0.text(2) ?? "", isPrivate: $0.int(3))
+        try db.query("SELECT id, name, aliases, private, tag_name FROM person WHERE id = ?", [.int(id)]) {
+            row = PersonRow(id: $0.int(0), name: $0.text(1) ?? "", aliases: $0.text(2) ?? "", isPrivate: $0.int(3),
+                            tagName: $0.text(4))
         }
         return row
     }
@@ -227,12 +248,19 @@ extension FaceStore {
 
     /// The tag the bridge writes for this person: nil follows the name, "" turns it off, a value is the person's own
     /// (a tag-manager rename, or another hierarchy). The faces and the person's name are untouched.
-    public func setTagName(person id: Int64, _ name: String?) throws {
+    /// A person's own tag name. `journal: false` is for a caller that already owns the history of this change (the tag
+    /// manager's Undo, whose state lives in `tag_log`, not in the People window's `op_log`).
+    public func setTagName(person id: Int64, _ name: String?, journal: Bool = true) throws {
         try requirePerson(id)
-        try requireOwner(.search, "a person's tag")
         let clean = name?.trimmingCharacters(in: .whitespacesAndNewlines)
-        try db.run("UPDATE person SET tag_name = ? WHERE id = ?",
-                   [clean.map { .text($0) } ?? .null, .int(id)])
+        if journal {
+            try operation("tag name", "person \(id)") { j in
+                try changePerson(id, j, "UPDATE person SET tag_name = ? WHERE id = ?", [clean.map { .text($0) } ?? .null])
+            }
+        } else {
+            try db.run("UPDATE person SET tag_name = ? WHERE id = ?",
+                       [clean.map { .text($0) } ?? .null, .int(id)])
+        }
     }
 
     public func setAliases(person: Int64, _ aliases: [String]) throws {
@@ -420,7 +448,9 @@ extension FaceStore {
                 case .dropPerson(let id): try db.run("DELETE FROM person WHERE id = ?", [.int(id)])
                 case .dropRejection(let id): try db.run("DELETE FROM rejection WHERE id = ?", [.int(id)])
                 case .restorePerson(let p):
-                    try db.run("INSERT OR REPLACE INTO person(id, name, aliases, private) VALUES (?, ?, ?, ?)", [.int(p.id), .text(p.name), .text(p.aliases), .int(p.isPrivate)])
+                    try db.run("INSERT OR REPLACE INTO person(id, name, aliases, private, tag_name) VALUES (?, ?, ?, ?, ?)",
+                               [.int(p.id), .text(p.name), .text(p.aliases), .int(p.isPrivate),
+                                p.tagName.map { .text($0) } ?? .null])
                 case .restoreLabel(let l):
                     try db.run("DELETE FROM label WHERE id = ? OR (face_id IS NOT NULL AND face_id = ?)", [.int(l.id), l.faceID.map { .int($0) } ?? .null])
                     try db.run("""

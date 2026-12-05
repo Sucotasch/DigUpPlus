@@ -145,9 +145,9 @@ function stepPicture(step) {
   showPicture();
 }
 
-function showPicture() {
+function showPicture(keepTool = false) {
   closePictureElement();
-  PicturePreview.reset();
+  PicturePreview.reset(keepTool);
   const item = lightboxItems[lightboxAt];
   if (!item) return;
   const built = PicturePreview.sheet({ path: item.path, kind: "image" }, peoplePreviewHost);
@@ -160,16 +160,61 @@ function showPicture() {
   lightbox = overlay;
 }
 
+// The edited photo, wherever this page shows it: its tile, its faces and the open sheet are re-read; nothing else on
+// the page is rebuilt, so ticks, the cursor, the scroll and every "Show more" stay where they are.
+function refreshPeoplePicture(path, saved = null) {
+  pictures.delete(path);
+  // The size and date a move or delete compares: ours are now the file's, not the scan's from before the edit.
+  if (saved?.size) {
+    for (const tile of photoTiles.get(path) ?? []) {
+      if (tile.entry) { tile.entry.size = saved.size; tile.entry.modified = saved.mtime; }
+    }
+  }
+  for (const list of photoTiles.get(path) ?? []) {
+    const image = list.figure.querySelector("img");
+    if (!image) continue;
+    // A direct asset URL would keep the bytes the web view already has; the helper's render is a fresh file.
+    ask({ op: "render", path, kind: "image", pixels: 256 })
+      .then((reply) => { image.src = fileURL(reply.image); }).catch(() => {});
+  }
+  for (const tile of faceTiles.values()) {
+    if (tile.crop.path !== path) continue;
+    const canvas = tile.element.querySelector("canvas");
+    if (canvas) drawFace(canvas, tile.crop);
+  }
+  if (lightboxItems[lightboxAt]?.path === path) showPicture(true);
+}
+
+/// A converted photo keeps its place: the page's tiles, ticks and cursor move to the new name instead of the sheet
+/// closing and the whole tab reloading (which used to lose all of them).
+function replacePeoplePath(oldPath, newPath) {
+  if (!oldPath || oldPath === newPath) return;
+  const photos = photoTiles.get(oldPath);
+  if (photos) {
+    photoTiles.delete(oldPath);
+    for (const tile of photos) {
+      if (tile.entry) tile.entry.path = newPath;
+      tile.figure.dataset.path = newPath;
+      const image = tile.figure.querySelector("img");
+      if (image && direct.test(newPath)) image.src = fileURL(newPath);
+    }
+    photoTiles.set(newPath, photos);
+  }
+  for (const tile of faceTiles.values()) if (tile.crop.path === oldPath) tile.crop.path = newPath;
+  if (photoSelected.delete(oldPath)) photoSelected.add(newPath);
+  if (photoCursor === oldPath) photoCursor = newPath;
+  if (photoAnchor === oldPath) photoAnchor = newPath;
+  for (const item of lightboxItems) if (item.path === oldPath) item.path = newPath;
+}
+
 async function undoPeoplePicture() {
   try {
     const reply = await invoke("undo_image_edit");
     if (!reply?.path) { say("Nothing to undo"); return; }
     say(`Edit undone: ${fileBasename(reply.path)}`);
-    pictures.delete(reply.path);
-    closePicture();
-    const person = albumPerson;
-    if (tab === "album" && person) await showAlbum(person); else await show(tab);
-    openPicture(reply.path);
+    // The undo stack is the shell's: the undone photo may not be the one on screen, so refresh that one only and
+    // never jump to another picture.
+    refreshPeoplePicture(reply.path, reply);
   } catch (error) { say(String(error), true); }
 }
 
@@ -178,19 +223,15 @@ async function undoPeoplePicture() {
 const peoplePreviewHost = {
   note: (text) => say(text),
   fail: (error) => say(String(error), true),
-  refresh: (path) => {
-    pictures.delete(path);
-    const person = albumPerson;
-    const reload = tab === "album" && person ? showAlbum(person) : show(tab);
-    reload.then(() => openPicture(path)).catch((error) => say(String(error), true));
-  },
+  refresh: refreshPeoplePicture,
   afterConversion: () => {},
-  converted: () => {
-    closePicture();
-    const person = albumPerson;
-    setTimeout(() => {
-      (tab === "album" && person ? showAlbum(person) : show(tab)).catch(() => {});
-    }, 2500);
+  converted: (hit) => {
+    const old = lightboxItems[lightboxAt]?.path;
+    replacePeoplePath(old, hit.path);
+    pictures.delete(hit.path);
+    const item = lightboxItems[lightboxAt];
+    if (item) { item.path = hit.path; item.crop = null; showPicture(true); }
+    paintPhotoSelection();
   },
   undo: undoPeoplePicture,
   close: closePicture,
@@ -214,8 +255,7 @@ let faceCursor = null;            // the face under the last click
 let bansToken = 0;
 let bansFor = null;             // the face selection the ban list was fetched for
 let activeCard = null;          // the card Select All acts on: the group card, a Suggested card, or the album grid
-let singleInput = null, singleName = null, singleIDs = new Set();
-let singlesCardElement = null;
+let singleCards = [];            // the Single faces and Low quality faces cards, each with its own name field
 let newPersonFor = null;        // the selection the inline "New person" form is open for
 const groupCards = new Map();   // group id -> { card, grid, count, group }
 
@@ -284,9 +324,7 @@ function resetFaceSelection() {
   faceAnchor = null;
   faceCursor = null;
   activeCard = null;
-  singleInput = singleName = null;
-  singleIDs = new Set();
-  singlesCardElement = null;
+  singleCards = [];
   groupCards.clear();
   paintFaceSelection();
 }
@@ -300,7 +338,9 @@ function paintFaceSelection() {
     const box = tile.element.querySelector(".checkbox");
     if (box) box.setAttribute("aria-checked", String(chosen));
   }
-  if (singleName) singleName.disabled = !(faceCursor && singleIDs.has(faceCursor) && singleInput.value.trim() !== "");
+  for (const state of singleCards) {
+    state.name.disabled = !(faceCursor && state.ids.has(faceCursor) && state.input.value.trim() !== "");
+  }
   updateFaceBatch();
 }
 
@@ -359,11 +399,17 @@ async function refreshAfterFaces(tiles) {
   faceCursor = null;
   paintFaceSelection();
   for (const id of groups) await updateGroupCount(id);
-  if (singlesCardElement && !singlesCardElement.querySelector(".face")) {
-    singlesCardElement.remove();
-    singlesCardElement = null;
-  }
+  dropEmptySingleCards();
   await refreshCounts();
+}
+
+/// A card whose faces all went (named, ignored, deleted) leaves the page; the other card keeps its tiles.
+function dropEmptySingleCards() {
+  singleCards = singleCards.filter((state) => {
+    if (state.card.querySelector(".face")) return true;
+    state.card.remove();
+    return false;
+  });
 }
 
 async function updateFaceBatchBans(tiles) {
@@ -544,8 +590,16 @@ async function renderGroups() {
   }
   for (const group of reply.groups) box.append(groupCard(group));
   // A family with one photo of someone never reaches the three-face group: those faces are offered one by one.
-  const singles = await ask({ op: "faces_ungrouped", limit: 24 });
+  const singles = await ask({ op: "faces_ungrouped", limit: 24, quality: "usable" });
   if (singles.faces.length > 0) box.append(singlesCard(singles.faces, singles.total ?? singles.faces.length));
+  // The grouper ignores too-small and unclear faces; they stay visible apart, so naming or ignoring them is still
+  // possible instead of losing them behind the "no group holds" count.
+  const low = await ask({ op: "faces_ungrouped", limit: 24, quality: "low" });
+  if (low.faces.length > 0) {
+    box.append(singlesCard(low.faces, low.total ?? low.faces.length,
+      { title: "Low quality faces", quality: "low",
+        note: "Too small or unclear to group automatically. You can still name or ignore them." }));
+  }
   $("groups-count").textContent = reply.total > 0 ? String(reply.total) : "";
   if (reply.total > reply.groups.length) {
     let shown = reply.groups.length;
@@ -568,24 +622,27 @@ async function renderGroups() {
 }
 
 /// The faces no group holds, offered one by one. A click puts the cursor on one (the name field acts on it); ticking
-/// them is how a batch of them is named, left out or allowed back into a group.
-function singlesCard(faces, total = faces.length) {
+/// them is how a batch of them is named, left out or allowed back into a group. `quality` pages the same split the
+/// caller asked for; the low-quality card must not quietly page in grouper-eligible faces.
+function singlesCard(faces, total = faces.length, { title = "Single faces", quality = "usable", note = null } = {}) {
   const grid = el("div", { class: "faces big singles" });
   const card = el("div", { class: "card" },
-    el("div", { class: "head" }, el("span", { class: "title" }, "Single faces"),
-      el("span", { class: "sub" }, `${plural(total, "face", "faces")} no group holds`)),
-    grid);
+    el("div", { class: "head" }, el("span", { class: "title" }, title),
+      el("span", { class: "sub" }, `${plural(total, "face", "faces")} ${quality === "low" ? "too small or unclear to group" : "no group holds"}`)));
+  if (note) card.append(el("p", { class: "sub hint" }, note));
+  card.append(grid);
   for (const crop of faces) grid.append(faceTile(crop, null));
-  singleIDs = new Set(faces.map((crop) => crop.id));
+  const ids = new Set(faces.map((crop) => crop.id));
   let loaded = faces.length;
   if (loaded < total) {
-    const more = el("button", { class: "link show-more-singles" }, "Show more single faces");
+    const more = el("button", { class: "link show-more-singles" },
+      quality === "low" ? "Show more low-quality faces" : "Show more single faces");
     more.onclick = async () => {
       try {
-        const next = await ask({ op: "faces_ungrouped", limit: 24, offset: loaded });
+        const next = await ask({ op: "faces_ungrouped", limit: 24, offset: loaded, quality });
         for (const crop of next.faces) {
           grid.append(faceTile(crop, null));
-          singleIDs.add(crop.id);
+          ids.add(crop.id);
         }
         loaded += next.faces.length;
         total = next.total ?? total;
@@ -597,12 +654,11 @@ function singlesCard(faces, total = faces.length) {
   }
   const input = el("input", { type: "text", placeholder: "Name this face", maxLength: 200 });
   const name = el("button", { class: "primary", disabled: true }, "Name");
-  singleInput = input;
-  singleName = name;
-  input.oninput = () => { name.disabled = !(faceCursor && singleIDs.has(faceCursor) && input.value.trim() !== ""); };
+  singleCards.push({ card, ids, input, name });
+  input.oninput = () => { name.disabled = !(faceCursor && ids.has(faceCursor) && input.value.trim() !== ""); };
   input.onkeydown = (event) => { if (event.key === "Enter" && !name.disabled) name.click(); };
   name.onclick = async () => {
-    if (!faceCursor || !singleIDs.has(faceCursor)) return;
+    if (!faceCursor || !ids.has(faceCursor)) return;
     try {
       await ask({ op: "faces_name", faces: [faceCursor], name: input.value.trim() });
       say(`Named ${input.value.trim()}`);
@@ -610,7 +666,6 @@ function singlesCard(faces, total = faces.length) {
     } catch (error) { say(String(error), true); }
   };
   card.append(el("div", { class: "actions" }, input, name));
-  singlesCardElement = card;
   return card;
 }
 
@@ -842,7 +897,7 @@ function photoTile(entry, person, onChanged = () => {}, removeOnConfirm = false)
     figure.focus({ preventScroll: true });
     pickPhoto(entry.path, event);
   };
-  const tile = { figure, drop: null };
+  const tile = { figure, drop: null, entry };
   const drop = (paint = true) => {
     forgetPhoto(entry.path, tile);
     figure.remove();
@@ -1336,10 +1391,14 @@ function startFiles(kind, destination, paths) {
 }
 
 function selectedItemsFor(paths) {
-  // Nothing in the face store but the path: the shell still checks that the file is there and isn't a link, but a
-  // photo replaced since the scan is moved as it is (the main window also compares the size and date it showed).
-  // shortcut: path-only items, ask the face store for size and mtime if stale photos become a problem.
-  return paths.map((path) => ({ path }));
+  // The same size and date the face store scanned: a photo replaced since then is refused, as in the main window, not
+  // moved or sent to the Recycle Bin as content the person never saw.
+  return paths.map((path) => {
+    const photo = photoTiles.get(path)?.[0]?.entry;
+    const face = photo ? null : [...faceTiles.values()].find((tile) => tile.crop.path === path)?.crop;
+    const seen = photo ?? face;
+    return seen?.size ? { path, size: seen.size, mtime: seen.modified } : { path };
+  });
 }
 
 function verbOf(kind) {
@@ -1429,10 +1488,7 @@ function finishFiles(report) {
     for (const item of report.items) if (item.ok) removeTilesForPath(item.from, groups);
     photoAnchor = photoCursor = null;
     for (const id of groups) updateGroupCount(id).catch(() => {});
-    if (singlesCardElement && !singlesCardElement.querySelector(".face")) {
-      singlesCardElement.remove();
-      singlesCardElement = null;
-    }
+    dropEmptySingleCards();
     // The preview was of a file that has just left the disk: put it away rather than show a stale picture.
     const shown = lightboxItems[lightboxAt]?.path;
     if (lightbox && shown && report.items.some((item) => item.ok && item.from === shown)) closePicture();
@@ -1587,13 +1643,8 @@ document.addEventListener("keydown", (event) => {
     }
     return;
   }
-  if (modifier && !event.altKey && event.key.toLowerCase() === "w") {
-    event.preventDefault();
-    tauri.core.invoke("close_window");
-    return;
-  }
   if (lightbox) {
-    if (PicturePreview.state()) {
+    if (PicturePreview.ownsKey(event)) {
       PicturePreview.key(event, lightbox, peoplePreviewHost);
       return;
     }
@@ -1612,6 +1663,12 @@ document.addEventListener("keydown", (event) => {
       if (item) { event.preventDefault(); openPath(item.path); closePicture(); }
       return;
     }
+  }
+  // A window shortcut, but not while the editor has unsaved changes: the editor answered it above.
+  if (modifier && !event.altKey && event.key.toLowerCase() === "w") {
+    event.preventDefault();
+    tauri.core.invoke("close_window");
+    return;
   }
   if (inField) return;
   if (event.target instanceof Element && event.target.closest("button")
@@ -1885,6 +1942,14 @@ async function onFacesEvent(event) {
   }
   if (event.state !== "grouped") return;
   if (typeof event.groups === "number") seenGroups = event.groups;
+  // The user asked for this regroup by changing the strictness: redraw the list they are looking at. A background
+  // regroup only shows the link, so it cannot move the page while someone is browsing.
+  if (refreshAfterRegroup) {
+    refreshAfterRegroup = false;
+    await show(tab === "album" ? "groups" : tab);
+    $("face-strictness-note").textContent = "Groups rebuilt.";
+    return;
+  }
   await refreshCounts();
   $("refresh-groups").hidden = false;
 }
@@ -1933,6 +1998,9 @@ async function initScan() {
 /// value lives in faces.sqlite's thresholds, which the search helper owns; the index helper regroups when it starts, so
 /// the change bounces it once. The People window is told by its grouped event.
 let strictnessTimer = null;
+/// The next `grouped` event is the answer to the user's strictness change: redraw instead of offering the link. A
+/// background regroup keeps the link, so browsing is not yanked away.
+let refreshAfterRegroup = false;
 
 function setStrictness(percent) {
   $("face-strictness").value = percent;
@@ -1961,6 +2029,7 @@ function saveStrictness() {
       await ask({ op: "faces_set_thresholds", clustering: percent / 100, margin: 0.05 });
       // The index helper regroups on start: bounce it, so the new strictness shows up now rather than at the next launch.
       await invoke("set_faces", { on: true });
+      refreshAfterRegroup = true;
       note.textContent = "Groups are being rebuilt with the new strictness.";
     } catch (error) {
       note.textContent = String(error);

@@ -296,7 +296,9 @@ import Testing
         let index = try index(), search = try search()
         let a = try photos(index, of: 1, count: 5), b = try photos(index, of: 2, count: 5)
         func snapshot() throws -> String {
-            let people = try search.people().map { "\($0.id):\($0.name):\($0.aliases.joined(separator: "|"))" }
+            let people = try search.people().map {
+                "\($0.id):\($0.name):\($0.aliases.joined(separator: "|")):\($0.tagName ?? "")"
+            }
             let labels = try search.labels(where: "1 = 1").map { "\($0.faceID ?? -1):\($0.personID ?? -1):\($0.source.rawValue)" }
             var rejections: [String] = []
             try search.db.query("SELECT path, person_id FROM rejection ORDER BY id") { rejections.append("\($0.text(0) ?? ""):\($0.int(1))") }
@@ -307,6 +309,7 @@ import Testing
         let operations: [(String, () throws -> Void)] = [
             ("rename", { try search.rename(person: priya, to: "Priya S") }),
             ("aliases", { try search.setAliases(person: priya, ["Pri"]) }),
+            ("tag name", { try search.setTagName(person: priya, "Family/Priya") }),
             ("move", { try search.move(face: a[0], to: rahul) }),
             ("reject", { try search.reject(face: a[1], notPerson: priya) }),
             ("split", { _ = try search.split(person: priya, faces: [a[2]], as: "Other") }),
@@ -422,6 +425,22 @@ import Testing
         #expect(first.count == 4 && second.count == 4)
         #expect(Set(first.map(\.id)).isDisjoint(with: Set(second.map(\.id))))
         #expect(try index.ungroupedFaces(limit: 4, offset: 8).count == 2)
+    }
+
+    @Test func singleFacesAreSplitByQuality() throws {
+        let index = try index()
+        try index.recordScan(path: "/usable.jpg", size: 10, mtime: 1, signature: sig,
+                             detections: [detection(vector(1), size: 100)])
+        try index.recordScan(path: "/small.jpg", size: 10, mtime: 2, signature: sig,
+                             detections: [detection(vector(2), size: 30)])
+        try index.recordScan(path: "/unclear.jpg", size: 10, mtime: 3, signature: sig,
+                             detections: [detection(vector(3), confidence: 0.65)])
+        // The grouper's pool and the faces it cannot use are counted apart, but neither is hidden.
+        #expect(try index.ungroupedCount() == 3)
+        #expect(try index.ungroupedCount(usable: true) == 1)
+        #expect(try index.ungroupedCount(usable: false) == 2)
+        #expect(try index.ungroupedFaces(limit: 10, usable: true).map(\.path) == ["/usable.jpg"])
+        #expect(Set(try index.ungroupedFaces(limit: 10, usable: false).map(\.path)) == ["/small.jpg", "/unclear.jpg"])
     }
 
     @Test func bansAreClearedForTheChosenFaceAndMarkOnly() throws {

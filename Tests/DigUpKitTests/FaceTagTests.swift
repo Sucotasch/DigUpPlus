@@ -19,6 +19,21 @@ import Testing
         return value
     }
 
+    @Test func onlyPicturesAFacePassWillReadAreCounted() throws {
+        let index = try IndexStore(directory: folder)
+        func add(_ name: String, _ kind: FileKind, done: Bool = true) throws -> Int64 {
+            let id = try index.insert(Candidate(path: "/face/\(name)", kind: kind, size: 10, mtime: 1, inode: 1, device: 1))
+            if done { try index.finish(id, state: "done") }
+            return id
+        }
+        _ = try add("a.jpg", .image)
+        _ = try add("pending.jpg", .image, done: false)
+        let off = try add("faces-off.jpg", .image)
+        try index.setFacesPicture(off, false)
+        _ = try add("screen.png", .screenshot)
+        #expect(try index.facePictureCount(under: ["/face"]) == 1)
+    }
+
     @Test func anUnconfirmedMatchWaitsInTheSuggestedQueueAndCarriesNoTag() throws {
         let index = try IndexStore(directory: folder)
         var confirmed: [Int64] = []
