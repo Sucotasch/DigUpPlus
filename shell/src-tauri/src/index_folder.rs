@@ -1,6 +1,6 @@
-//! The index's own folder: the two SQLite databases (with their WAL and shared-memory files), what indexing measured,
-//! and the note a watchdog leaves. Settings can move all of it to another disk; the helpers must be stopped first, and
-//! the old files leave only after the copy is in place. Logs stay where they were: they're small and not the index.
+//! The index's own folder: its SQLite databases (with their WAL and shared-memory files), what indexing measured, and
+//! the note a watchdog leaves. Settings can move all of it to another disk; the helpers must be stopped first, and the
+//! old files leave only after the copy is in place. Logs stay where they were: they're small and not the index.
 
 use crate::models;
 use serde_json::{json, Value};
@@ -8,10 +8,12 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// Everything that belongs to the index. `-wal`, `-shm` and `-journal` are SQLite's; `stopped-file.json` is the
-/// watchdog's; `costs.json` is what indexing measured for the estimates.
-const DATA_FILES: [&str; 10] = [
+/// watchdog's; `costs.json` is what indexing measured for the estimates. Faces and People live in `faces.sqlite`:
+/// moving the index without it would lose them.
+const DATA_FILES: [&str; 14] = [
     "index.sqlite", "index.sqlite-wal", "index.sqlite-shm", "index.sqlite-journal",
     "code.sqlite", "code.sqlite-wal", "code.sqlite-shm", "code.sqlite-journal",
+    "faces.sqlite", "faces.sqlite-wal", "faces.sqlite-shm", "faces.sqlite-journal",
     "costs.json", "stopped-file.json",
 ];
 
@@ -253,6 +255,8 @@ mod tests {
         std::fs::write(old.join("index.sqlite"), b"index").unwrap();
         std::fs::write(old.join("index.sqlite-wal"), b"wal").unwrap();
         std::fs::write(old.join("code.sqlite"), b"code").unwrap();
+        std::fs::write(old.join("faces.sqlite"), b"faces").unwrap();
+        std::fs::write(old.join("faces.sqlite-wal"), b"fwal").unwrap();
         std::fs::write(old.join("costs.json"), b"{}").unwrap();
         std::fs::write(old.join("worker.log"), b"log").unwrap();
         std::fs::write(old.join("notes.txt"), b"keep").unwrap();
@@ -261,16 +265,19 @@ mod tests {
 
         let plan = plan(&old, &new);
         assert_eq!(plan["kind"], "move");
-        assert_eq!(copy_to(&old, &new, None).unwrap(), 14);
+        assert_eq!(copy_to(&old, &new, None).unwrap(), 23);
         assert!(new.join("index.sqlite").is_file());
         assert!(new.join("index.sqlite-wal").is_file());
         assert!(new.join("code.sqlite").is_file());
+        assert!(new.join("faces.sqlite").is_file(), "People data moves with the index");
+        assert!(new.join("faces.sqlite-wal").is_file());
         assert!(new.join("costs.json").is_file());
         assert!(!new.join("worker.log").exists());
         assert!(!new.join("notes.txt").exists());
 
         assert!(cleanup(&old).is_empty());
         assert!(!old.join("index.sqlite").exists());
+        assert!(!old.join("faces.sqlite").exists(), "the old copy of People data goes too");
         assert!(old.join("worker.log").exists(), "logs are not the index");
         assert!(old.join("notes.txt").exists(), "a stranger is never touched");
         assert!(!old.join("previews").exists(), "previews are remade in the new folder");

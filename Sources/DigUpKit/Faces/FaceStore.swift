@@ -375,7 +375,48 @@ public final class FaceStore {
         return removal
     }
 
-    /// DOWNSTREAM-FORK (2026-11-19): what the index learned from a sync about single photos in folders that are still kept. A photo that moved
+    /// A chosen folder moved: every face table's paths under `from` move to `to`. The index's own `repoint` runs the
+    /// same mapping; this keeps faces, labels, rejections, scan rows and the content map with their photos. A file whose
+    /// size or date changed at the new place gets its scan row marked for a re-read, so a name does not sit on stale
+    /// boxes; a matched file keeps its vectors and names untouched.
+    @discardableResult
+    public func repoint(from: String, to: String) throws -> Int {
+        let fromFolder = FolderSelection.crawlPath(from)
+        let toFolder = FolderSelection.crawlPath(to)
+        guard fromFolder != toFolder, !FolderSelection.isInside(toFolder, fromFolder),
+              !FolderSelection.isInside(fromFolder, toFolder) else {
+            throw Failure(message: "that's the same folder, or one is inside the other")
+        }
+        guard FileManager.default.fileExists(atPath: toFolder) else {
+            throw Failure(message: "there's no folder at \(to)")
+        }
+        let ranges = IndexStore.pathRanges(under: fromFolder)
+        let toPrefix = toFolder.hasSuffix("/") ? toFolder : toFolder + "/"
+        let paths = try recordedPaths().compactMap { path -> (from: String, to: String, size: Int64?, mtime: Int64?, changed: Bool)? in
+            guard let prefix = ranges.map(\.from).filter({ path.hasPrefix($0) }).max(by: { $0.count < $1.count })
+            else { return nil }
+            let newPath = toPrefix + String(path.dropFirst(prefix.count))
+            let info = FileSystem.info(of: newPath)
+            var old: (Int64, Int64)?
+            try db.query("SELECT size, mtime FROM scan WHERE path = ?", [.text(path)]) {
+                old = ($0.int(0), $0.int(1))
+            }
+            let changed = info.map { info in
+                old.map { info.size != $0.0 || abs(info.mtime - Double($0.1)) > 0.001 } ?? false
+            } ?? false
+            return (path, newPath, info?.size, info.map { Int64($0.mtime) }, changed)
+        }
+        guard !paths.isEmpty else { return 0 }
+        try follow(moved: paths.map { ($0.from, $0.to, $0.size, $0.mtime) }, removed: [])
+        for path in paths where path.changed {
+            // `follow` rewrote the scan's size/date; marking it failed after that keeps the face worker from trusting
+            // the old measurements on a changed picture.
+            try db.run("UPDATE scan SET status = ?, attempts = 0 WHERE path = ?",
+                       [.text(ScanStatus.failed.rawValue), .text(path.to)])
+        }
+        return paths.count
+    }
+
     /// or was renamed (the index follows it by inode) keeps its faces, labels and rejections under the new path; a photo that was deleted loses
     /// them, embedding copies included (privacy, §11). `removed` is what the sync dropped; the caller passes only the files that are really gone.
     /// Undo is cleared only when a label or rejection went, since the log holds copies of those rows.

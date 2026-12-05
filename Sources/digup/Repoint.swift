@@ -13,9 +13,27 @@ func repick(_ args: Arguments) throws -> Int32 {
     }
     let store = try IndexStore(directory: args.indexFolder)
     let apply = args.flags.contains("--apply")
-    let counts = apply ? try store.repoint(from: from, to: to) : try store.repointPreview(from: from, to: to)
+    var faces = 0
+    var faceStore: FaceStore?
+    if apply {
+        // Faces and People live beside the index; a folder move must take them too. Applied before the index so a
+        // failure here changes nothing; if the index then fails, the faces are put back.
+        let faceFile = args.indexFolder.appendingPathComponent(FaceStore.file)
+        if FileManager.default.fileExists(atPath: faceFile.path) {
+            let opened = try FaceStore(directory: args.indexFolder, role: .index)
+            faceStore = opened
+            faces = try opened.repoint(from: from, to: to)
+        }
+    }
+    let counts: IndexStore.RepointCounts
+    do {
+        counts = apply ? try store.repoint(from: from, to: to) : try store.repointPreview(from: from, to: to)
+    } catch {
+        if let faceStore { _ = try? faceStore.repoint(from: to, to: from) }
+        throw error
+    }
     emit(["event": "repoint", "applied": apply, "rows": counts.rows, "matched": counts.matched,
-          "changed": counts.changed, "missing": counts.missing])
+          "changed": counts.changed, "missing": counts.missing, "faces": faces])
     return 0
 }
 

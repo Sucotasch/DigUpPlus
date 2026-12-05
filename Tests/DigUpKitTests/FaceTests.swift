@@ -443,6 +443,45 @@ import Testing
         #expect(Set(try index.ungroupedFaces(limit: 10, usable: false).map(\.path)) == ["/small.jpg", "/unclear.jpg"])
     }
 
+    @Test func aRepickTakesFacesLabelsRejectionsAndTheContentMap() throws {
+        let old = folder.appendingPathComponent("old", isDirectory: true)
+        let new = folder.appendingPathComponent("new", isDirectory: true)
+        try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: new, withIntermediateDirectories: true)
+        let oldPhoto = old.appendingPathComponent("a.jpg")
+        let newPhoto = new.appendingPathComponent("a.jpg")
+        let data = Data(repeating: 0x41, count: 100)
+        try data.write(to: oldPhoto)
+        try data.write(to: newPhoto)
+        let attributes = try FileManager.default.attributesOfItem(atPath: oldPhoto.path)
+        let size = (attributes[.size] as? NSNumber)?.int64Value ?? 100
+        let mtime = Int64(((attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0).rounded())
+
+        let store = try index()
+        try store.recordScan(path: oldPhoto.path, size: size, mtime: mtime, contentKey: "photo-key",
+                             signature: sig, detections: [detection(vector(1))])
+        let search = try search()
+        let face = try store.faceRecords(path: oldPhoto.path)[0]
+        let person = try search.enrol(faces: [face.id], as: "Moved Person")
+        let other = try search.enrol(faces: [], as: "Other Person")
+        try search.reject(face: face.id, notPerson: other)
+
+        #expect(try store.repoint(from: old.path, to: new.path) == 1)
+        #expect(try store.faceRecords(path: oldPhoto.path).isEmpty)
+        #expect(try store.faceRecords(path: newPhoto.path).map(\.id) == [face.id])
+        #expect(try store.label(forFace: face.id)?.path == newPhoto.path)
+        var rejectionPaths: [String] = []
+        try store.db.query("SELECT path FROM rejection") { rejectionPaths.append($0.text(0) ?? "") }
+        #expect(rejectionPaths == [newPhoto.path])
+        var contentPaths: [String] = []
+        try store.db.query("SELECT path FROM content WHERE key = 'photo-key'") {
+            contentPaths.append($0.text(0) ?? "")
+        }
+        #expect(contentPaths == [newPhoto.path])
+        #expect(try store.scanStatus(of: newPhoto.path) != nil)
+        #expect(try store.scanStatus(of: oldPhoto.path) == nil)
+    }
+
     @Test func bansAreClearedForTheChosenFaceAndMarkOnly() throws {
         let index = try index()
         let first = try photos(index, of: 1, count: 5)
