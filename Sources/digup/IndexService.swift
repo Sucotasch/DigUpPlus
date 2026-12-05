@@ -54,9 +54,15 @@ final class IndexService: @unchecked Sendable {
     /// between runs adds files and must not start the apps' bar over). Cleared when the index goes idle.
     private var pass: [Bool: (done: Int, total: Int)] = [:]
     private let linger: Double
+    /// Read-only collections: a full startup sync compares these roots' folder dates and reads only the folders that
+    /// changed. A scoped sync and Index Now always read their paths.
+    private let stable: Set<String>
+    /// Ignore the folder dates once (a rule or folder changed): read everything, then record fresh dates.
+    private let recheck: Bool
 
     private let lock = NSLock()
-    private var syncRequested = true       // the first thing it does
+    /// The first thing it does, unless the shell started it just to follow one file operation (`--skip-initial-sync`).
+    private var syncRequested: Bool
     /// nil means a full walk; a set is the coalesced set of changed paths.
     private var changedPaths: Set<String>?
     /// Folders asked to be read again (Settings → Folders → Re-read): their rows are queued before the next sync.
@@ -64,7 +70,7 @@ final class IndexService: @unchecked Sendable {
     /// Ids this helper's syncs queued (new or changed files): the person is waiting for them (a new folder, the first
     /// launch), so their media reads go full speed while they are at the computer.
     private var fresh: Set<Int64> = []
-    private var codeSyncRequested = true
+    private var codeSyncRequested: Bool
     private var codeChangedPaths: Set<String>?
     private var stopRequested = false
     private var backfillAllowed: Bool
@@ -80,12 +86,17 @@ final class IndexService: @unchecked Sendable {
     private let wake = DispatchSemaphore(value: 0)
 
     init(main: Part, code: Part?, folder: URL, faces: FaceStep? = nil, model: SharedEmbedder,
-         modelReady: @escaping () -> Bool, backfill: Bool, newFilesLimit: Int, linger: Double,
-         restWhenIdle: Double = 0, speed: ManualIndexing = ManualIndexing()) {
+         modelReady: @escaping () -> Bool, backfill: Bool, syncOnStart: Bool = true, newFilesLimit: Int,
+         linger: Double, restWhenIdle: Double = 0, speed: ManualIndexing = ManualIndexing(),
+         stable: Set<String> = [], recheck: Bool = false) {
         self.main = main
         self.code = code
         self.folder = folder
         self.faces = faces
+        self.stable = stable
+        self.recheck = recheck
+        syncRequested = syncOnStart
+        codeSyncRequested = syncOnStart
         self.model = model
         self.modelReady = modelReady
         self.backfillAllowed = backfill
@@ -117,8 +128,12 @@ final class IndexService: @unchecked Sendable {
                 if let keepOnly = part.keepOnly {
                     let pruned = try part.store.prune(keepingUnder: keepOnly.map(\.path))
                     if pruned > 0 { emit(["event": "pruned", "files": pruned, "code": part.code]) }
-                    // The faces of a folder taken out go too; the code index has none.
-                    if !part.code { faces?.prune(keepingUnder: keepOnly.map(\.path)) }
+                    // The faces of a folder taken out go too; the code index has none. Faces being off for this run
+                    // must not keep them.
+                    if !part.code {
+                        if let faces { faces.prune(keepingUnder: keepOnly.map(\.path)) }
+                        else { FaceStep.prune(directory: folder, keepingUnder: keepOnly.map(\.path)) }
+                    }
                 }
             }
             // Photos deleted while nothing was watching (or while faces were off).
@@ -305,8 +320,23 @@ final class IndexService: @unchecked Sendable {
         }
         do {
             let roots = availableRoots(part)
+            // Fast start compares folder dates; it never skips a folder entirely. A scoped sync (the watcher, a file
+            // operation, an edit inside DigUp) has no snapshot to trust, so it reconciles its paths normally and then
+            // records their new dates.
+            var snapshot: [String: Double] = [:]
+            if !part.code, changedPaths == nil, !recheck {
+                let known = (try? part.store.directoryMtimes(under: Array(stable))) ?? [:]
+                // A fast root with no rows (a folder re-added after its rows were pruned) has no snapshot worth
+                // trusting: read it once and build the rows and dates together.
+                let withRows = stable.filter { (try? part.store.hasFiles(under: $0)) == true }
+                for (path, mtime) in known
+                    where withRows.contains(where: { path == $0 || FolderSelection.isInside(path, $0) }) {
+                    snapshot[path] = mtime
+                }
+            }
             emit(["event": "scanning", "checked": 0, "code": part.code])
-            let summary = try part.indexer.sync(roots, changedPaths: changedPaths) { progress in
+            let summary = try part.indexer.sync(roots, changedPaths: changedPaths, fastRoots: part.code ? [] : stable,
+                                                directoryMtimes: snapshot) { progress in
                 var event: [String: Any] = ["event": "scanning", "checked": progress.checked, "code": part.code]
                 if let root = progress.root { event["root"] = root }
                 emit(event)

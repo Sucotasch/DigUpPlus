@@ -241,7 +241,8 @@ function rulesObject() {
     const outRule = { kinds, shallow: rule.shallow, audioTags: tags, audioContent: content,
                       looksPictures: pics.images, facesPictures: rule.facesPictures,
                       ocrPictures: pics.ocr ? "all" : "off",
-                      looksDocuments: docs.documents, ocrScans: docs.ocrDocuments };
+                      looksDocuments: docs.documents, ocrScans: docs.ocrDocuments,
+                      fastStart: rule.fastStart === true };
     if ((rule.skipTypes || []).length) outRule.skipTypes = rule.skipTypes;
     // The chosen root's stored spelling, or the subfolder's own path.
     const root = roots.filter((one) => same(one, folder) || inside(folder, one))
@@ -267,7 +268,8 @@ function rulePanel(folder) {
     panel.append(back);
   }
   panel.append(element("p", "", `What “${nameOf(folder)}” holds:`));
-  const controls = ruleControls(rule, panel);
+  const isRoot = selection.folders().some((root) => same(root, folder));
+  const controls = ruleControls(rule, panel, isRoot);
   const hint = controls.hint;
   const onAudio = () => {
     const missing = controls.tags.checked && !(info.tagTypes || []).length;
@@ -282,6 +284,7 @@ function rulePanel(folder) {
     input.onchange = () => { onAudio(); store(); };
   }
   controls.skip.oninput = () => store();
+  if (controls.fastStart) controls.fastStart.onchange = () => store();
   // Its subfolders, while it reads them at all (the rules and choices stay when it doesn't).
   const listSlot = element("div", "subfolders");
   panel.append(listSlot);
@@ -1101,7 +1104,7 @@ async function start() {
                                  skipTypes: rule.skipTypes || [], looksPictures: pics.images,
                                  facesPictures: rule.facesPictures,
                                  ocrPictures: pics.ocr ? "all" : "off", looksDocuments: docs.documents,
-                                 ocrScans: docs.ocrDocuments });
+                                 ocrScans: docs.ocrDocuments, fastStart: rule.fastStart === true });
     rulePaths.set(key(path), path);
   }
   // Folders picked before this page loaded (Add Folders… opens the picker first).

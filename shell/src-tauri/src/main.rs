@@ -79,6 +79,9 @@ struct Shell {
     /// A picture is being written: its watcher event must not start the index helper before the rows and the faces
     /// have been told what happened.
     picture_edit: AtomicBool,
+    /// The next index launch must ignore fast start once (a folder or rule changed): a rule change does not change a
+    /// folder's date, so the quick check alone would miss it.
+    recheck: AtomicBool,
     /// Held while a helper starts and while the index moves, so neither can happen in the middle of the other.
     index_move: Mutex<()>,
     /// The model for the setup window and the tray: {"state": "checking|downloading|waiting|ready|failed", …}.
@@ -291,6 +294,12 @@ impl Shell {
 
     /// `index-service` for the folders as they are now.
     fn index_launch(&self) -> Launch {
+        self.index_launch_inner(true)
+    }
+
+    /// `full` is false for a helper started with `--skip-initial-sync`: `--recheck` is read only by a full sync, so
+    /// consuming it there would drop the next full launch's one forced check.
+    fn index_launch_inner(&self, full: bool) -> Launch {
         let settings = self.settings.lock().unwrap().clone();
         let mut args = vec!["index-service".to_string(), "--backfill".to_string()];
         if settings.faces {
@@ -310,6 +319,14 @@ impl Shell {
         args.extend(folder_arguments(&settings, &self.code_folders()));
         args.extend(rule_arguments(&settings));
         args.extend(tag_arguments(&settings));
+        // Read-only collections: the launch sync compares their folder dates. A settings/folder change sets `recheck`
+        // for one launch, because it can change what a folder should read without changing the folder's own date.
+        if take_recheck(&self.recheck, full) { args.push("--recheck".into()); }
+        let stable = stable_roots(&settings, &self.folders());
+        if !stable.is_empty() {
+            args.push("--stable-roots".into());
+            args.push(serde_json::to_string(&stable).unwrap_or_else(|_| "[]".into()));
+        }
         args.extend(self.folders());
         let mut launch = self.launch(args, "index.log");
         // One llama.cpp context leaves a fast graphics card mostly idle while indexing: the helper starts as many as
@@ -318,6 +335,21 @@ impl Shell {
         if std::env::var_os("DIGUP_INDEX_WORKERS").is_none() {
             launch.env.push(("DIGUP_INDEX_WORKERS".into(), "auto".into()));
         }
+        launch
+    }
+
+    /// A helper started only to follow paths the shell already handled (a move, a delete, an edit): it must not walk
+    /// every chosen folder first, which on a large HDD is minutes of disk load for a handful of changed files.
+    fn index_launch_scoped(&self) -> Launch {
+        let mut launch = self.index_launch_inner(false);
+        launch.args.insert(1, "--skip-initial-sync".into());
+        launch
+    }
+
+    /// Index Now: every folder is read, fast-start or not, and the folder dates are recorded again.
+    fn index_launch_checking_all(&self) -> Launch {
+        let mut launch = self.index_launch();
+        launch.args.push("--recheck".into());
         launch
     }
 
@@ -395,6 +427,14 @@ const KINDS: [&str; 7] = ["screenshot", "image", "pdf", "doc", "audio", "video",
 fn clean_rule(kinds: Vec<String>, shallow: bool, audio_tags: bool, audio_content: bool,
               skip_types: Vec<String>, ocr_pictures: Option<String>, looks_pictures: Option<bool>,
               looks_documents: Option<bool>, ocr_scans: bool, faces_pictures: Option<bool>) -> Option<settings::RootRule> {
+    clean_rule_with_fast_start(kinds, shallow, audio_tags, audio_content, skip_types, ocr_pictures, looks_pictures,
+                               looks_documents, ocr_scans, faces_pictures, None)
+}
+
+fn clean_rule_with_fast_start(kinds: Vec<String>, shallow: bool, audio_tags: bool, audio_content: bool,
+                              skip_types: Vec<String>, ocr_pictures: Option<String>, looks_pictures: Option<bool>,
+                              looks_documents: Option<bool>, ocr_scans: bool, faces_pictures: Option<bool>,
+                              fast_start: Option<bool>) -> Option<settings::RootRule> {
     let sent = kinds;
     // A rule saved before the picture/document bits existed said whether it read them by its kinds; the new editor
     // always sends the bits. An empty kind list in an old rule meant every kind. Audio is two reading bits too.
@@ -430,8 +470,9 @@ fn clean_rule(kinds: Vec<String>, shallow: bool, audio_tags: bool, audio_content
     // Faces follow the look unless the folder says otherwise; off is the only value worth storing.
     let faces = faces_pictures.unwrap_or(looks);
     let faces_pictures = (!faces).then_some(false);
+    let fast_start = fast_start.filter(|on| *on);
     let plain = looks && ocr.as_deref().unwrap_or("off") == "off" && faces
-        && looks_documents.is_none() && ocr_scans.is_none();
+        && looks_documents.is_none() && ocr_scans.is_none() && fast_start.is_none();
     let ocr_pictures = ocr.filter(|value| value == "all");
     // Every kind the main index has (the code index has kinds of its own and never gets a folder rule).
     let all_kinds = !kinds.iter().any(|kind| kind == "code") && kinds.len() == KINDS.len() - 1;
@@ -446,7 +487,8 @@ fn clean_rule(kinds: Vec<String>, shallow: bool, audio_tags: bool, audio_content
         // just that.
         Some(settings::RootRule { kinds: if all_kinds { Vec::new() } else { kinds }, shallow,
                                   audio_tags: Some(audio_tags), audio_content: Some(audio_content), skip_types,
-                                  ocr_pictures, looks_pictures, looks_documents, ocr_scans, faces_pictures })
+                                  ocr_pictures, looks_pictures, looks_documents, ocr_scans, faces_pictures,
+                                  fast_start })
     }
 }
 
@@ -463,9 +505,9 @@ fn rules_for(folders: &[String], sent: BTreeMap<String, settings::RootRule>) -> 
         let key = if models::same_path(Path::new(owner), Path::new(&path)) { owner.clone() } else { path };
         let (tags, content) = (rule.tags_bit(), rule.content_bit());
         let scans = rule.ocr_scans.unwrap_or(false);
-        if let Some(rule) = clean_rule(rule.kinds, rule.shallow, tags, content, rule.skip_types,
+        if let Some(rule) = clean_rule_with_fast_start(rule.kinds, rule.shallow, tags, content, rule.skip_types,
                                        rule.ocr_pictures, rule.looks_pictures, rule.looks_documents, scans,
-                                       rule.faces_pictures) {
+                                       rule.faces_pictures, rule.fast_start) {
             out.insert(key, rule);
         }
     }
@@ -476,6 +518,21 @@ fn rules_for(folders: &[String], sent: BTreeMap<String, settings::RootRule>) -> 
 /// search service never crawls (a bad rule must not take search down with it). An empty rule is no rule.
 fn rule_arguments(settings: &Settings) -> Vec<String> {
     rules_to_arguments(&settings.root_rules)
+}
+
+/// The chosen folders whose rule says "fast start": a full launch sync compares their folder dates and reads only the
+/// folders that changed. A subfolder rule is not a launch root, so it does not belong here.
+fn stable_roots(settings: &Settings, chosen: &[String]) -> Vec<String> {
+    settings.root_rules.iter()
+        .filter(|(root, rule)| rule.fast_start == Some(true)
+            && chosen.iter().any(|folder| models::same_path(Path::new(folder), Path::new(root))))
+        .map(|(root, _)| root.clone()).collect()
+}
+
+/// A full launch is the only one that can act on `--recheck`: a scoped helper starts with `--skip-initial-sync`, so
+/// the flag must stay set for the next full launch. (A scoped launch used to take it and drop it.)
+fn take_recheck(recheck: &AtomicBool, full: bool) -> bool {
+    full && recheck.swap(false, Ordering::SeqCst)
 }
 
 /// The same for a set of rules: each one flag and one JSON object; nothing empty or unknown.
@@ -540,20 +597,51 @@ fn inside(path: &str, folder: &str) -> bool {
     path == folder || path.strip_prefix(&folder).is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// The file commands only touch what the window is showing: a path outside the searched folders is refused, as the
+/// asset protocol already refuses it.
+fn searched_file(shell: &Shell, path: &str) -> Result<(), String> {
+    let code = shell.code_folders();
+    let searched = shell.folders().iter().chain(code.iter()).any(|root| inside(path, root));
+    if searched {
+        Ok(())
+    } else {
+        Err("this file is not in the folders DigUp searches".into())
+    }
+}
+
+/// Settings shows the app's own folders (the index, the model, the data folder) as well as the searched ones.
+fn showable_folder(shell: &Shell, path: &str) -> bool {
+    if shell.folders().iter().any(|root| inside(path, root)) { return true; }
+    [shell.index_folder().map(|folder| folder.display().to_string()),
+     Some(shell.models_folder().display().to_string()),
+     shell.options.data_root().map(|folder| folder.display().to_string())]
+        .into_iter().flatten().any(|folder| inside(path, &folder))
+}
+
 // MARK: Commands
 
 /// What the window may ask the search service: reading and rendering, never a write to the index. File changes go
 /// through `file_operation`, which takes `index_move` and tells the watcher its echo; `file_op` here was a second,
 /// unguarded way to move or delete rows.
-const ASK_OPS: [&str; 10] = ["search", "embed_ahead", "text", "render", "prewarm", "status", "summaries",
-                             "visual_groups", "tags", "tag_counts"];
+const ASK_OPS: &[&str] = &["search", "embed_ahead", "text", "render", "prewarm", "status", "summaries",
+    "visual_groups", "tags", "tag_counts",
+    // The People window's questions, named one by one: a new `faces_*` op does not become reachable by its prefix.
+    "faces_status", "faces_groups", "faces_group", "faces_people", "faces_group_exclude", "faces_bans",
+    "faces_clear_bans", "faces_clear_ban", "faces_assign", "faces_ungrouped", "faces_suggestions", "faces_person",
+    "faces_album", "faces_name", "faces_confirm", "faces_tag", "faces_split", "faces_dissolve", "faces_restore",
+    "faces_rename", "faces_aliases", "faces_review", "faces_review_forget", "faces_merge", "faces_ignore_group",
+    "faces_ignore", "faces_not_person", "faces_undo", "faces_thresholds", "faces_set_thresholds"];
 
 /// The panel's and the window's questions for `search-service`.
 #[tauri::command]
 async fn ask(shell: State<'_, Arc<Shell>>, request: Value) -> Result<Value, String> {
     let op = request.get("op").and_then(Value::as_str).unwrap_or_default();
-    if !ASK_OPS.contains(&op) && !op.starts_with("faces_") {
+    if !ASK_OPS.contains(&op) {
         return Err(format!("not a question the panel asks: {op}"));
+    }
+    if op == "render" || op == "text" {
+        // `text` may name a segment instead of a file; a file it does name must be one of the window's.
+        if let Some(path) = request.get("path").and_then(Value::as_str) { searched_file(&shell, path)?; }
     }
     if shell.index_busy.load(Ordering::SeqCst) {
         return Err("The index is being moved; search works again in a moment.".into());
@@ -567,6 +655,11 @@ async fn ask(shell: State<'_, Arc<Shell>>, request: Value) -> Result<Value, Stri
 #[tauri::command]
 async fn file_operation(app: AppHandle, shell: State<'_, Arc<Shell>>, request: Value) -> Result<Value, String> {
     let shell = shell.inner().clone();
+    if let Some(items) = request["items"].as_array() {
+        for item in items {
+            if let Some(path) = item["path"].as_str() { searched_file(&shell, path)?; }
+        }
+    }
     // Tags are a write to the index's rows, so they take the same guarded path as a move or a delete. Nothing touches
     // the files, so there is no watcher echo to suppress and no reload: the filters read the rows live.
     if request.get("kind").and_then(Value::as_str) == Some("tags") {
@@ -579,17 +672,55 @@ async fn file_operation(app: AppHandle, shell: State<'_, Arc<Shell>>, request: V
         }
         return shell.search.ask(op).await;
     }
+    // A move or delete also moves or drops the face rows, so the index helper must not be reading those paths while
+    // the rows follow the files. The same window as `picture_changed`: no scan can start until it ends. A copy changes
+    // no rows: the watcher indexes the copy as any new file, and the helper keeps going.
+    let changes_index = request["kind"].as_str() != Some("copy");
+    let editing = if changes_index {
+        shell.picture_edit.store(true, Ordering::SeqCst);
+        let guard = PictureEdit(shell.clone());
+        shell.index.stop();
+        Some(guard)
+    } else {
+        None
+    };
+    let restart_shell = shell.clone();
     let worker = app.clone();
-    let (report, index_failed) = tauri::async_runtime::spawn_blocking(move || {
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
         file_ops::run(&worker, &shell, request).map(|report| {
             let failed = report["index"].as_bool() == Some(false);
             (report, failed)
         })
     })
     .await
-    .map_err(|error| error.to_string())??;
+    .map_err(|error| error.to_string());
+    drop(editing);
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            if changes_index { later(&app, run_index); }
+            return Err(error);
+        }
+    };
+    let (report, index_failed) = outcome?;
     if index_failed {
-        run_index(&app);
+        set_status(&app, "Some files moved, but the index didn't follow; it will be resynced.");
+    }
+    // The helper was stopped for the operation: let it take up the new rows. A successful operation already told the
+    // index and the faces, so only these paths need checking; a failed follow needs the full rescan.
+    if changes_index {
+        if index_failed {
+            later(&app, run_index);
+        } else {
+            let mut changed = Vec::new();
+            for item in report["items"].as_array().into_iter().flatten() {
+                if item["ok"].as_bool() != Some(true) { continue; }
+                for key in ["from", "to"] {
+                    if let Some(path) = item[key].as_str() { changed.push(PathBuf::from(path)); }
+                }
+            }
+            restart_index_scoped(&app, &restart_shell, changed);
+        }
     }
     // The files moved or went; the watcher's echo is passed over, so no sync comes to bring the counts down. Ask the
     // search service (which reads the index as it is now) and let the pages follow. A copy changes nothing yet: the
@@ -1128,7 +1259,9 @@ fn finish_setup(app: AppHandle, shell: State<'_, Arc<Shell>>) -> Result<(), Stri
 /// Opens a result in its default app: at `page` (a PDF's, from 1) or at `seconds` (a recording's or video's) when that
 /// app can be told where.
 #[tauri::command]
-fn open_path(app: AppHandle, path: String, page: Option<u32>, seconds: Option<f64>) -> Result<(), String> {
+fn open_path(app: AppHandle, shell: State<'_, Arc<Shell>>, path: String, page: Option<u32>,
+             seconds: Option<f64>) -> Result<(), String> {
+    searched_file(&shell, &path)?;
     hide_panel(app.clone());
     if (page.is_some() || seconds.is_some()) && moments::open_at(&path, page, seconds) {
         return Ok(());
@@ -1140,6 +1273,7 @@ fn open_path(app: AppHandle, path: String, page: Option<u32>, seconds: Option<f6
 /// app.
 #[tauri::command]
 fn open_code(app: AppHandle, shell: State<'_, Arc<Shell>>, path: String, line: u32) -> Result<(), String> {
+    searched_file(&shell, &path)?;
     hide_panel(app.clone());
     let choice = shell.settings.lock().unwrap().code_editor.clone();
     if let Some((editor, program)) = editors::chosen(&choice) {
@@ -1153,7 +1287,8 @@ fn open_code(app: AppHandle, shell: State<'_, Arc<Shell>>, path: String, line: u
 
 /// Ctrl+C on a result: the file on the clipboard, to paste in a file manager, a mail or a chat.
 #[tauri::command]
-fn copy_file(window: tauri::WebviewWindow, path: String) -> Result<(), String> {
+fn copy_file(window: tauri::WebviewWindow, shell: State<'_, Arc<Shell>>, path: String) -> Result<(), String> {
+    searched_file(&shell, &path)?;
     clipboard::copy_file(&window, Path::new(&path)).inspect_err(|error| eprintln!("digup-shell: can't copy {path}: {error}"))
 }
 
@@ -1207,6 +1342,7 @@ fn available_path(parent: &Path, name: &str, extension: Option<&str>) -> Option<
 async fn extract_frames(shell: State<'_, Arc<Shell>>, path: String, mode: String, start: f64, count: i64,
                         step: String, pixels: i64) -> Result<Value, String> {
     let shell = shell.inner().clone();
+    searched_file(&shell, &path)?;
     let source = PathBuf::from(&path);
     let parent = source.parent().ok_or("the video has no folder")?.to_path_buf();
     let stem = safe_stem(&source);
@@ -1302,9 +1438,11 @@ async fn extract_frames(shell: State<'_, Arc<Shell>>, path: String, mode: String
 async fn rotate_image(app: AppHandle, shell: State<'_, Arc<Shell>>, path: String, degrees: i64,
                       flip: Option<String>) -> Result<Value, String> {
     let shell = shell.inner().clone();
+    searched_file(&shell, &path)?;
     shell.picture_edit.store(true, Ordering::SeqCst);
     let _editing = PictureEdit(shell.clone());
     let flip_name = flip.clone();
+    let edited_path = PathBuf::from(&path);
     shell.index.stop();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let flip = match flip.as_deref() {
@@ -1337,7 +1475,7 @@ async fn rotate_image(app: AppHandle, shell: State<'_, Arc<Shell>>, path: String
         Err(error) => Err(error),
     };
     shell.picture_edit.store(false, Ordering::SeqCst);
-    later(&app, run_index);
+    restart_index_scoped(&app, &shell, vec![edited_path]);
     answer
 }
 
@@ -1350,9 +1488,11 @@ async fn edit_picture(app: AppHandle, shell: State<'_, Arc<Shell>>, path: String
                       rotate: Option<i64>, flip: Option<String>, format: Option<String>,
                       quality: Option<u8>) -> Result<Value, String> {
     let shell = shell.inner().clone();
+    searched_file(&shell, &path)?;
     shell.picture_edit.store(true, Ordering::SeqCst);
     let _editing = PictureEdit(shell.clone());
     let original = path.clone();
+    let mut changed_paths = vec![PathBuf::from(&path)];
     let cropping = crop.is_some();
     let rotate_degrees = rotate.unwrap_or(0);
     let flip_name = flip.clone();
@@ -1395,6 +1535,8 @@ async fn edit_picture(app: AppHandle, shell: State<'_, Arc<Shell>>, path: String
     let answer = match outcome {
         Ok(Ok(outcome)) => {
             let target = outcome.path.display().to_string();
+            changed_paths.push(PathBuf::from(&target));
+            let saved = file_stat(&outcome.path);
             if cropping {
                 // The crop is a different picture: the old row, its tags and its faces go, and the new file is added
                 // afresh (a face may come back as a suggestion, never as a name it did not earn).
@@ -1407,7 +1549,7 @@ async fn edit_picture(app: AppHandle, shell: State<'_, Arc<Shell>>, path: String
                         let _ = shell.search.ask(json!({"op": "file_op", "kind": "move", "items": [item]})).await;
                     }
                 }
-                if let Some((size, mtime)) = file_stat(&outcome.path) {
+                if let Some((size, mtime)) = saved {
                     let identity = crate::file_ops::identity(&outcome.path);
                     let _ = shell.search.ask(json!({
                         "op": "picture_changed", "path": target,
@@ -1425,13 +1567,14 @@ async fn edit_picture(app: AppHandle, shell: State<'_, Arc<Shell>>, path: String
                 "width": outcome.width, "height": outcome.height,
                 "before": outcome.bytes_before, "after": outcome.bytes_after, "lossless": outcome.lossless,
                 "converted": outcome.converted,
+                "size": saved.map(|(size, _)| size), "mtime": saved.map(|(_, mtime)| mtime),
             }))
         }
         Ok(Err(error)) => Err(error),
         Err(error) => Err(error),
     };
     shell.picture_edit.store(false, Ordering::SeqCst);
-    later(&app, run_index);
+    restart_index_scoped(&app, &shell, changed_paths);
     answer
 }
 
@@ -1454,24 +1597,29 @@ async fn undo_image_edit(app: AppHandle, shell: State<'_, Arc<Shell>>) -> Result
     let result = tauri::async_runtime::spawn_blocking(image_edit::undo)
         .await
         .map_err(|error| error.to_string());
+    let mut changed_paths = Vec::new();
     let answer = match result {
         Ok(Ok(Some(undone))) => {
             let path = undone.path.display().to_string();
+            changed_paths.push(PathBuf::from(&path));
+            let saved = file_stat(&undone.path);
             if undone.crop {
                 // The restored file is the old picture again: the cropped row's tags/faces are gone, and the index
                 // adds the restored one as a new file. A conversion's new name is the row that remains.
                 let stale = undone.added.as_ref().map(|added| added.display().to_string()).unwrap_or_else(|| path.clone());
+                changed_paths.push(PathBuf::from(&stale));
                 let _ = shell.search.ask(json!({"op": "file_op", "kind": "delete",
                                                 "items": [{"from": stale}]})).await;
             } else {
                 if let Some(added) = &undone.added {
                     // The edited file is already in the Recycle Bin; the row only needs its size/date, which the undo
                     // entry kept, to follow the restored name without reading anything again.
+                    changed_paths.push(added.clone());
                     let item = json!({"from": added.display().to_string(), "to": path,
                                       "size": undone.edited_size, "mtime": undone.edited_mtime});
                     let _ = shell.search.ask(json!({"op": "file_op", "kind": "move", "items": [item]})).await;
                 }
-                if let Some((size, mtime)) = file_stat(&undone.path) {
+                if let Some((size, mtime)) = saved {
                     let identity = crate::file_ops::identity(&undone.path);
                     let flip = match undone.flip {
                         Some(image_edit::Flip::Horizontal) => Some("horizontal"),
@@ -1493,6 +1641,7 @@ async fn undo_image_edit(app: AppHandle, shell: State<'_, Arc<Shell>>) -> Result
             Ok(json!({
                 "path": path,
                 "width": size.map(|(width, _)| width), "height": size.map(|(_, height)| height),
+                "size": saved.map(|(size, _)| size), "mtime": saved.map(|(_, mtime)| mtime),
             }))
         }
         Ok(Ok(None)) => Ok(json!({ "path": Value::Null, "width": Value::Null, "height": Value::Null })),
@@ -1500,7 +1649,7 @@ async fn undo_image_edit(app: AppHandle, shell: State<'_, Arc<Shell>>) -> Result
         Err(error) => Err(error),
     };
     shell.picture_edit.store(false, Ordering::SeqCst);
-    later(&app, run_index);
+    restart_index_scoped(&app, &shell, changed_paths);
     answer
 }
 
@@ -1518,6 +1667,7 @@ fn file_stat(path: &Path) -> Option<(i64, f64)> {
 async fn save_frame(window: tauri::WebviewWindow, app: AppHandle, shell: State<'_, Arc<Shell>>, path: String,
                     loc: f64, kind: String, default_dir: Option<String>) -> Result<Value, String> {
     let shell = shell.inner().clone();
+    searched_file(&shell, &path)?;
     let reply = shell.search.ask(json!({"op": "render", "path": path, "kind": kind, "loc": loc, "full": true}))
         .await?;
     let frame = reply["image"].as_str().ok_or("the helper made no frame")?.to_string();
@@ -1593,7 +1743,10 @@ const RELEASES: &str = "https://github.com/Sucotasch/DigUpPlus/releases";
 
 /// Shows a result in the file manager, selected.
 #[tauri::command]
-fn reveal(app: AppHandle, path: String) -> Result<(), String> {
+fn reveal(app: AppHandle, shell: State<'_, Arc<Shell>>, path: String) -> Result<(), String> {
+    if !showable_folder(&shell, &path) {
+        return Err("this folder is not one DigUp shows".into());
+    }
     hide_panel(app.clone());
     app.opener().reveal_item_in_dir(path).map_err(|error| error.to_string())
 }
@@ -2081,6 +2234,7 @@ fn setup(app: &mut tauri::App, options: Options) -> Result<(), Box<dyn std::erro
         models_busy: AtomicBool::new(false),
         index_busy: AtomicBool::new(false),
         picture_edit: AtomicBool::new(false),
+        recheck: AtomicBool::new(false),
         index_move: Mutex::new(()),
         model_state: Mutex::new(json!({"state": "checking"})),
         watcher: Mutex::new(None),
@@ -2225,6 +2379,7 @@ fn setup(app: &mut tauri::App, options: Options) -> Result<(), Box<dyn std::erro
 fn apply_folders(app: &AppHandle) {
     let shell = app.state::<Arc<Shell>>().inner().clone();
     shell.manual_indexing.store(false, Ordering::SeqCst);   // a folder change is a new ask
+    shell.recheck.store(true, Ordering::SeqCst);            // rules can change without a folder date changing
     let folders = shell.folders();
     for folder in &folders {
         let _ = app.asset_protocol_scope().allow_directory(folder, true);
@@ -2291,7 +2446,7 @@ fn watch_folders(app: &AppHandle) {
 /// indexing isn't paused or waiting for its hours.
 fn may_index(shell: &Shell) -> bool {
     // Removing the last folder still needs a helper to prune the index, even without a model.
-    !shell.index_busy.load(Ordering::SeqCst)
+    !shell.index_busy.load(Ordering::SeqCst) && !shell.picture_edit.load(Ordering::SeqCst)
         && (shell.prune.load(Ordering::SeqCst)
             || ((!shell.folders().is_empty() || !shell.code_folders().is_empty()) && shell.model_ready()))
         && !shell.measuring.load(Ordering::SeqCst) && !shell.quitting.load(Ordering::SeqCst) && {
@@ -2321,9 +2476,12 @@ fn start_index_now(app: &AppHandle) -> Result<(), String> {
     if shell.index_busy.load(Ordering::SeqCst) {
         return Err("The index is being moved; try again in a moment.".into());
     }
+    if shell.picture_edit.load(Ordering::SeqCst) {
+        return Err("A file operation is running; indexing starts when it ends.".into());
+    }
     shell.manual_indexing.store(true, Ordering::SeqCst);
     let _moving = shell.index_move.lock().unwrap_or_else(|error| error.into_inner());
-    shell.index.index_now(&shell.index_launch())
+    shell.index.index_now(&shell.index_launch_checking_all())
         .map_err(|error| format!("Indexing couldn't start: {error}"))?;
     // A half-minute hours tick can't cancel what was just started: this run is the ask, until it ends.
     shell.manual_indexing.store(true, Ordering::SeqCst);
@@ -2346,6 +2504,22 @@ fn run_index(app: &AppHandle) {
     if let Err(error) = shell.index.run(&shell.index_launch()) {
         set_status(app, &format!("Indexing couldn't start: {error}"));
     }
+}
+
+/// Restarts the index helper for just these paths, after the shell already changed their rows (a move, a delete, an
+/// edit). A full sync is for a launch or a rescan, not for following one operation on a large library.
+fn restart_index_scoped(app: &AppHandle, shell: &Arc<Shell>, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        later(app, run_index);
+        return;
+    }
+    let launch = shell.index_launch_scoped();
+    later(app, move |app| {
+        let shell = app.state::<Arc<Shell>>().inner().clone();
+        if let Err(error) = shell.index.sync_paths(&launch, &paths) {
+            set_status(app, &format!("Indexing couldn't start: {error}"));
+        }
+    });
 }
 
 /// Files changed in the folders: the helper reconciles only their folders, which a move or a save makes quick, where
@@ -3803,7 +3977,7 @@ fn set_skipped(app: AppHandle, shell: State<'_, Arc<Shell>>, skipped: Vec<String
 fn set_root_rule(app: AppHandle, shell: State<'_, Arc<Shell>>, folder: String, kinds: Vec<String>, shallow: bool,
                  audio_tags: bool, audio_content: bool, skip_types: Vec<String>,
                  ocr_pictures: Option<String>, looks_pictures: Option<bool>, looks_documents: Option<bool>,
-                 ocr_scans: bool, faces_pictures: Option<bool>) -> Result<(), String> {
+                 ocr_scans: bool, faces_pictures: Option<bool>, fast_start: Option<bool>) -> Result<(), String> {
     // The folders actually searched: the launch arguments' in a dev run, else the settings'.
     let searched = shell.folders();
     {
@@ -3823,8 +3997,9 @@ fn set_root_rule(app: AppHandle, shell: State<'_, Arc<Shell>>, folder: String, k
             settings.root_rules.remove(&existing);
         }
         // The engine's order, without repeats, and nothing it doesn't know.
-        if let Some(rule) = clean_rule(kinds, shallow, audio_tags, audio_content, skip_types, ocr_pictures,
-                                       looks_pictures, looks_documents, ocr_scans, faces_pictures) {
+        if let Some(rule) = clean_rule_with_fast_start(kinds, shallow, audio_tags, audio_content, skip_types,
+                                                       ocr_pictures, looks_pictures, looks_documents, ocr_scans,
+                                                       faces_pictures, fast_start) {
             settings.root_rules.insert(key, rule);
         }
         settings.save(&shell.settings_path).map_err(|error| format!("can't save the settings: {error}"))?;
@@ -4719,6 +4894,30 @@ mod tests {
     }
 
     #[test]
+    fn fast_start_is_for_a_chosen_folder_only() {
+        let mut settings = Settings::default();
+        settings.folders = vec!["C:\\Ref".into()];
+        settings.root_rules.insert("C:\\Ref".into(),
+                                   RootRule { fast_start: Some(true), ..RootRule::default() });
+        settings.root_rules.insert("C:\\Ref\\Sub".into(),
+                                   RootRule { fast_start: Some(true), ..RootRule::default() });
+        settings.root_rules.insert("C:\\Work".into(),
+                                   RootRule { fast_start: Some(true), ..RootRule::default() });
+        assert_eq!(super::stable_roots(&settings, &settings.folders.clone()), vec!["C:\\Ref"]);
+    }
+
+    #[test]
+    fn a_scoped_launch_leaves_recheck_for_the_next_full_one() {
+        let recheck = std::sync::atomic::AtomicBool::new(true);
+        // A scoped helper has --skip-initial-sync, where --recheck is never read: the flag must survive.
+        assert!(!super::take_recheck(&recheck, false));
+        assert!(recheck.load(std::sync::atomic::Ordering::SeqCst));
+        // A full launch is the one that reads it, and clears it.
+        assert!(super::take_recheck(&recheck, true));
+        assert!(!recheck.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
     fn folder_rules_become_root_rule_arguments_and_empty_ones_are_dropped() {
         let mut settings = Settings::default();
         settings.root_rules.insert("D:\\Photos".into(),
@@ -4887,6 +5086,10 @@ mod tests {
         // The same folder with faces on is no rule at all.
         assert!(super::clean_rule(Vec::new(), false, true, true, Vec::new(), None, None, None, false,
                                   Some(true)).is_none());
+        // A fast-start folder keeps a rule even when everything else is the default.
+        let fast = super::clean_rule_with_fast_start(Vec::new(), false, true, true, Vec::new(), None, None, None,
+                                                     false, None, Some(true)).unwrap();
+        assert_eq!(fast.fast_start, Some(true));
     }
 
     #[test]
@@ -4917,6 +5120,7 @@ mod tests {
             audio_tags: Some(false), audio_content: Some(false), skip_types: Vec::new(),
             ocr_pictures: Some("all".into()), looks_pictures: None, looks_documents: None, ocr_scans: Some(true),
             faces_pictures: None,
+            fast_start: None,
         });
         let rules = super::rules_for(&folders, sent);
         let rule = rules.get("C:\\Photos\\Screenshoot").expect("the subfolder's rule is kept");

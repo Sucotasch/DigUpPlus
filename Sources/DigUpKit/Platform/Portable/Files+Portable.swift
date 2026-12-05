@@ -103,6 +103,21 @@ enum FileSystem {
                         mtime: (Double(ticks) - 116_444_736_000_000_000) / 10_000_000,   // from 1601, in 100 ns
                         inode: inode, device: device, dataless: dataless)
     }
+
+    /// The file's id and volume, for a file the crawl already knows changed: the directory listing gave its size and
+    /// date, so an unchanged file never needs this second open.
+    static func identity(of path: String) -> (inode: UInt64, device: UInt64)? {
+        let native = path.replacingOccurrences(of: "/", with: "\\")
+        let handle = native.withCString(encodedAs: UTF16.self) {
+            CreateFileW($0, 0, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil,
+                        DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil)
+        }
+        guard let handle, handle != INVALID_HANDLE_VALUE else { return nil }
+        defer { CloseHandle(handle) }
+        var file = BY_HANDLE_FILE_INFORMATION()
+        guard GetFileInformationByHandle(handle, &file) else { return nil }
+        return (UInt64(file.nFileIndexHigh) << 32 | UInt64(file.nFileIndexLow), UInt64(file.dwVolumeSerialNumber))
+    }
     #else
     /// The file's own facts, without following a link.
     static func info(of path: String) -> FileInfo? {
@@ -112,6 +127,11 @@ enum FileSystem {
                         size: Int64(info.st_size),
                         mtime: Double(info.st_mtim.tv_sec) + Double(info.st_mtim.tv_nsec) / 1e9,
                         inode: UInt64(info.st_ino), device: UInt64(info.st_dev), dataless: false)
+    }
+
+    static func identity(of path: String) -> (inode: UInt64, device: UInt64)? {
+        guard let info = info(of: path) else { return nil }
+        return (info.inode, info.device)
     }
     #endif
 
@@ -177,6 +197,11 @@ enum FileSystem {
 final class DirectoryWalk {
     private var pending: [URL]   // what's next, last first
     private var opened: URL?     // the folder just returned: its contents come next, unless skipped
+    /// The facts `WIN32_FIND_DATAW` already carried, so a file the crawl keeps doesn't need a second open for size
+    /// and date. Identity (inode/device) is still resolved later, and only for a file that is new or changed.
+    private var facts: [String: FileInfo] = [:]
+
+    func info(of path: String) -> FileInfo? { facts[path] }
 
     init(_ root: URL) {
         pending = []
@@ -219,7 +244,15 @@ final class DirectoryWalk {
                 && (found.dwReserved0 == 0xA000_000C || found.dwReserved0 == 0xA000_0003)
             let directory = attributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0
             if directory && link { continue }
-            entries.append(folder.appendingPathComponent(name, isDirectory: directory))
+            let url = folder.appendingPathComponent(name, isDirectory: directory)
+            let ticks = UInt64(found.ftLastWriteTime.dwHighDateTime) << 32 | UInt64(found.ftLastWriteTime.dwLowDateTime)
+            let dataless = attributes & (0x0040_0000 | 0x0004_0000 | DWORD(FILE_ATTRIBUTE_OFFLINE)) != 0
+            facts[url.path] = FileInfo(
+                isRegular: !directory && attributes & DWORD(FILE_ATTRIBUTE_DEVICE) == 0 && !link,
+                size: Int64(found.nFileSizeHigh) << 32 | Int64(found.nFileSizeLow),
+                mtime: (Double(ticks) - 116_444_736_000_000_000) / 10_000_000,
+                inode: 0, device: 0, dataless: dataless)
+            entries.append(url)
         } while FindNextFileW(search, &found)
         return entries
     }

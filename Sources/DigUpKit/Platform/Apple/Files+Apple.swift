@@ -89,6 +89,11 @@ enum FileSystem {
                         dataless: info.st_flags & 0x4000_0000 != 0)   // SF_DATALESS
     }
 
+    static func identity(of path: String) -> (inode: UInt64, device: UInt64)? {
+        guard let info = info(of: path) else { return nil }
+        return (info.inode, info.device)
+    }
+
     /// The folder opens for listing (macOS's Files and Folders privacy says no here, and may ask first). Cheaper than
     /// listing it: a cloud folder's top level can hold thousands of entries the provider answers for one by one.
     static func canList(_ path: String) -> Bool {

@@ -115,7 +115,8 @@ public final class Indexer {
     /// Crawls `roots` and reconciles the index: new files are queued, changed ones re-queued, moved ones re-pathed
     /// (no re-embedding), and files that are gone or newly excluded are removed.
     /// `changedPaths` limits reconciliation to their affected folders; nil requests a full sync, [] does nothing.
-    public func sync(_ roots: [URL], changedPaths: [String]? = nil,
+    public func sync(_ roots: [URL], changedPaths: [String]? = nil, fastRoots: Set<String> = [],
+                     directoryMtimes: [String: Double] = [:],
                      progress: ((CrawlProgress) -> Void)? = nil) throws -> SyncSummary {
         let roots = roots.map { URL(fileURLWithPath: FolderSelection.crawlPath($0.path), isDirectory: true) }
         // A file event reconciles its containing directory: besides handling deletes and atomic saves, this
@@ -147,7 +148,12 @@ public final class Indexer {
                 scopes.contains { FolderSelection.isInside(root.path, $0.path) }
             }
         } ?? roots
-        let crawl = Crawler.crawl(walkRoots, options: options, chosenRoots: roots, progress: progress)
+        // Fast start trusts a folder's own date only on a full launch sync. A scoped sync was asked for a change, so
+        // it reconciles its paths normally even inside a read-only collection.
+        let crawl = Crawler.crawl(walkRoots, options: options, chosenRoots: roots,
+                                  fastRoots: fastRoots,
+                                  directoryMtimes: changedPaths == nil ? directoryMtimes : [:],
+                                  progress: progress)
         let pathsToReconcile = scopes?.map(\.path) ?? roots.map(\.path)
         guard !pathsToReconcile.isEmpty else { return SyncSummary(crawl: crawl) }
         let existing = try store.files(under: pathsToReconcile)
@@ -176,8 +182,25 @@ public final class Indexer {
         // written under this root's own spelling: a byte prefix is exact for it. A row spelled with another case (a
         // destination from the window) isn't selected at all and is fixed by the inode branch above on this same pass.
         summary.emptyRoots = emptyRoots
+        // The Windows walk supplies size and date without opening the file. Identity is needed only for a file that is
+        // new, changed or moved; an unchanged one keeps the row's identity and is never opened. Resolved before the
+        // write transaction: a first index of 25k files must not hold the database open while opening each one.
+        var identities: [String: (inode: UInt64, device: UInt64)] = [:]
+        for file in crawl.candidates where file.inode == 0 && file.device == 0 {
+            if let row = byPath[file.path], (row.inode != 0 || row.device != 0),
+               row.size == file.size, abs(row.mtime - file.mtime) <= 0.001 {
+                identities[file.path] = (row.inode, row.device)
+            } else if let identity = FileSystem.identity(of: file.path) {
+                identities[file.path] = identity
+            }
+        }
         try store.db.transaction {
-            for file in crawl.candidates {
+            for candidate in crawl.candidates {
+                var file = candidate
+                if let identity = identities[file.path] {
+                    file.inode = identity.inode
+                    file.device = identity.device
+                }
                 if let row = byPath[file.path] {
                     // What a folder's bits decide is part of the row's identity: a recording's tags vs sound, a
                     // picture's look, a document's place, a scan's words. The pictures' text choice is compared by what
@@ -224,12 +247,18 @@ public final class Indexer {
             let vanished = roots.map(\.path)
                 .filter { !FileManager.default.fileExists(atPath: $0) }.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
             for row in existing where !seen.contains(row.path) && !movedFrom.contains(row.path)
+                && !crawl.trustedFolders.contains((row.path as NSString).deletingLastPathComponent)
                 && !vanished.contains(where: { row.path.hasPrefix($0) })
                 && !emptyRoots.contains(where: { row.path.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }) {
                 try store.delete(row.id)
                 summary.removed += 1
                 summary.removedPaths.append(row.path)
             }
+        }
+        if changedPaths == nil {
+            try store.replaceDirectoryMtimes(under: roots.map(\.path), with: crawl.directoryMtimes)
+        } else {
+            try store.setDirectoryMtimes(crawl.directoryMtimes)
         }
         try backfillTagFields()
         return summary

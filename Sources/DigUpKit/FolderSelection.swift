@@ -132,7 +132,7 @@ public struct FolderSelection: Equatable, Sendable {
     }
 
     /// The crawl's spelling, even for a deleted path: resolve its closest surviving ancestor first.
-    static func crawlPath(_ path: String) -> String {
+    public static func crawlPath(_ path: String) -> String {
         let path = standardized(path)
         if FileManager.default.fileExists(atPath: path) { return realPath(path) }
         #if os(Windows)

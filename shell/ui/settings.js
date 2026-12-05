@@ -587,7 +587,8 @@ function ruleEditor(folder) {
       `A rule for “${nameOf(folder)}”: its files are still searched as part of “${nameOf(owner || folder)}”.`));
   }
   box.append(element("p", "", `What “${nameOf(folder)}” holds:`));
-  const controls = ruleControls(rule, box);
+  const isRoot = (info.folders || []).some((path) => samePath(path, folder));
+  const controls = ruleControls(rule, box, isRoot);
   const hint = controls.hint;
   hint.textContent = "No types are set in “Audio types read by tags” above: recordings will be skipped.";
   hint.hidden = !(controls.tags.checked && !info.tagTypes?.length);
@@ -612,7 +613,7 @@ function ruleEditor(folder) {
         // No rule: everything read the default way, which is no OCR at all (not the 0.1.16 betas' screenshots).
         await invoke("set_root_rule", { folder, kinds: [], shallow: false, audioTags: false, audioContent: false,
                                         skipTypes: [], looksPictures: true, ocrPictures: "off",
-                                        looksDocuments: true, ocrScans: false });
+                                        looksDocuments: true, ocrScans: false, fastStart: false });
         ruling = null;
         await refresh();
       } catch (error) {

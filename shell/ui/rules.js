@@ -28,7 +28,7 @@ function documentBits(rule) {
 
 /// Appends a rule's fields to `box` and returns what the page needs to save or react to them. The caller keeps the
 /// hint's text (it knows which audio types are missing); `values()` is exactly what both UIs save.
-function ruleControls(rule, box) {
+function ruleControls(rule, box, allowFastStart = true) {
   const make = (tag, className, text) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -90,6 +90,19 @@ function ruleControls(rule, box) {
   skip.value = (rule.skipTypes || []).join(", ");
   skipLabel.append(skip);
   box.append(skipLabel);
+  // A read-only collection (reference books, videos, an external archive): the startup sync leaves it alone. Its
+  // changes while the app runs are still watched, and Index Now checks it.
+  let fastStart = null;
+  if (allowFastStart) {
+    const label = make("label", "choice");
+    fastStart = document.createElement("input");
+    fastStart.type = "checkbox";
+    fastStart.checked = rule.fastStart === true;
+    fastStart.title = "Compares folder dates, so only folders that changed are read. A file edited in place without "
+      + "changing its folder's date waits for Index Now.";
+    label.append(fastStart, "Fast start: check only folders that changed");
+    box.append(label);
+  }
   // Last, so a folder's subfolder list sits right under it: on, the subfolders are read; off, nothing below it is.
   const shallow = make("label", "choice");
   const depth = document.createElement("input");
@@ -108,7 +121,9 @@ function ruleControls(rule, box) {
              audioTags: tags.checked, audioContent: content.checked, shallow: !depth.checked,
              skipTypes: skip.value.split(",").map((type) => type.trim()).filter(Boolean),
              looksPictures: images.checked, facesPictures: faces.checked, ocrPictures: ocr.checked ? "all" : "off",
-             looksDocuments: documents.checked, ocrScans: ocrDocuments.checked };
+             looksDocuments: documents.checked, ocrScans: ocrDocuments.checked,
+             fastStart: fastStart ? fastStart.checked : false };
   };
-  return { values, hint, images, faces, ocr, documents, ocrDocuments, videos, tags, content, skip, depth };
+  return { values, hint, images, faces, ocr, documents, ocrDocuments, videos, tags, content, skip, depth,
+           fastStart };
 }

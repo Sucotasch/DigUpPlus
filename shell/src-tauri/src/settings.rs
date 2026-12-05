@@ -124,13 +124,17 @@ pub struct RootRule {
     /// Find faces in the pictures. None for a rule saved before the bit: its look bit said it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub faces_pictures: Option<bool>,
+    /// A read-only collection: the startup sync compares folder dates and looks at the files of a folder only when
+    /// that folder changed. None means every file is checked at every launch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fast_start: Option<bool>,
 }
 
 impl Default for RootRule {
     fn default() -> Self {
         RootRule { kinds: Vec::new(), shallow: false, audio_tags: None, audio_content: None, skip_types: Vec::new(),
                    ocr_pictures: None, looks_pictures: None, looks_documents: None, ocr_scans: None,
-                   faces_pictures: None }
+                   faces_pictures: None, fast_start: None }
     }
 }
 

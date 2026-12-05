@@ -26,7 +26,6 @@ let usage = """
                                               a picture's look-alike fingerprint for those indexed before schema 7
                                               (Find similar's groups use them; one read each, no embedding; the
                                               threads default to the cores minus one)
-      digup export-tags [--dry-run]           a .xmp sidecar beside every tagged file (the media is not written)
       digup faces [status|group|groups|ungrouped|people|name <group> <name>|undo]
                                               people in photos: group the faces found, name a group
       digup status                            what's in the index
@@ -91,7 +90,7 @@ struct Arguments {
     static let valued: Set<String> = ["--index", "--limit", "--kind", "-n", "--offset", "--zgate", "--word-weight", "--new-limit",
                                       "--linger", "--rest-when-idle", "--shot-tokens", "--code-stretch", "--encoder-idle",
                                       "--to", "--memory-limit", "--time-limit", "--start-limit", "--silence-limit",
-                                      "--move-limit", "--tries", "--when-quiet", "--print-config",
+                                      "--move-limit", "--tries", "--when-quiet", "--print-config", "--stable-roots",
                                       "--from", "--threads", "--tag"]
     static let repeated: Set<String> = ["--exclude", "--exclude-ext", "--code-root", "--code-exclude", "--root-rule",
                                         "--tag-type", "--root"]
@@ -552,6 +551,8 @@ func indexService(_ args: Arguments) throws -> Int32 {
     codeOptions.code = true
     codeOptions.excludedFolders = (args.lists["--code-exclude"] ?? []).map { Arguments.folderURL($0).path }
     let codeRoots = (args.lists["--code-root"] ?? []).map(Arguments.folderURL)
+    let stableRoots = Set((args.values["--stable-roots"].flatMap { $0.data(using: .utf8) }
+        .flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []))
     // Index Now (the shell's `speed full`, or `--full-speed`): no giving way for the rest of this run — the next media
     // read takes every thread, and the rest of long files doesn't wait for an idle machine.
     let speed = ManualIndexing(startingFullSpeed: args.flags.contains("--full-speed"))
@@ -578,10 +579,12 @@ func indexService(_ args: Arguments) throws -> Int32 {
                                model: model,
                                modelReady: { embedderSource() == nil || LlamaModels.complete },
                                backfill: args.flags.contains("--backfill"),
+                               syncOnStart: !args.flags.contains("--skip-initial-sync"),
                                newFilesLimit: args.values["--new-limit"].flatMap(Int.init) ?? 50,
                                linger: args.values["--linger"].flatMap(Double.init) ?? 60,
                                restWhenIdle: args.values["--rest-when-idle"].flatMap(Double.init) ?? 0,
-                               speed: speed)
+                               speed: speed, stable: stableRoots,
+                               recheck: args.flags.contains("--recheck"))
     return service.serve()
 }
 
@@ -868,7 +871,6 @@ do {
     case "index": try index(args)
     case "search": try search(args)
     case "tags": try tags(args)
-    case "export-tags": try exportTags(args)
     case "faces": exit(try facesCommand(args))
     case "mcp": exit(try mcpService(args))
     case "repick": exit(try repick(args))

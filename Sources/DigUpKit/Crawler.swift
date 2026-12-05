@@ -6,8 +6,8 @@ public struct Candidate: Sendable {
     public let kind: FileKind
     public let size: Int64
     public let mtime: Double
-    public let inode: UInt64
-    public let device: UInt64
+    public var inode: UInt64
+    public var device: UInt64
     /// A recording its folder reads by tags alone (`RootRule.audioTags` and the type is in `IndexOptions.tagTypes`).
     /// Kept in the index (`files.tags_only`), so `Indexer.prepare` reads it the same way after a restart, and so a rule
     /// change re-reads exactly the recordings whose way of being read changed.
@@ -51,6 +51,10 @@ public struct CrawlReport: Sendable {
     /// What each chosen folder left out, by reason (the same counts as `skipped`, split by folder), so the apps can
     /// say why a folder shows fewer files than it holds.
     public var leftOut: [String: [String: Int]] = [:]
+    /// The dates of the folders a fast-start check looked at, to keep for the next start.
+    public var directoryMtimes: [String: Double] = [:]
+    /// Folders whose own mtime did not change: their files were not looked at and their rows must stay.
+    public var trustedFolders: Set<String> = []
 }
 
 /// Entries checked during a folder walk, including files that may later be skipped.
@@ -77,11 +81,14 @@ public enum Crawler {
 
     /// `chosenRoots` preserves selection boundaries and folder-level rules when `roots` are partial walk scopes.
     public static func crawl(_ roots: [URL], options: IndexOptions, chosenRoots: [URL]? = nil,
+                             fastRoots: Set<String> = [], directoryMtimes: [String: Double] = [:],
                              progress: ((CrawlProgress) -> Void)? = nil) -> CrawlReport {
         let fm = FileManager.default
         let home = FolderSelection.crawlPath(fm.homeDirectoryForCurrentUser.path)
         let keys = FileSystem.crawlKeys
         var report = CrawlReport()
+        let fast = Set(fastRoots.map(FolderSelection.crawlPath))
+        var trusted = Set<String>()
         var projectRoots = Set<String>()
         var repos = GitRepos()
         var found: [Candidate] = []
@@ -145,6 +152,11 @@ public enum Crawler {
         for input in roots {
             let path = FolderSelection.crawlPath(input.path)
             let root = URL(fileURLWithPath: path, isDirectory: true)
+            if fast.contains(where: { path == $0 || FolderSelection.isInside(path, $0) }),
+               let mtime = FileSystem.info(of: path)?.mtime {
+                report.directoryMtimes[path] = mtime
+                if directoryMtimes[path] == mtime { trusted.insert(path) }
+            }
             guard let context = chosen.filter({ path == $0 || FolderSelection.isInside(path, $0) })
                 .max(by: { $0.count < $1.count }) else { continue }
             // A selection inside an excluded folder is still searched whole. Only its own descendant skips apply.
@@ -194,6 +206,16 @@ public enum Crawler {
                 let isDirectory = values?.isDirectory == true
                 #endif
                 let isPackage = FileSystem.isPackage(url, values)
+                let entryPath = FolderSelection.crawlPath(url.path)
+                let fastHere = fast.contains { entryPath == $0 || FolderSelection.isInside(entryPath, $0) }
+                if fastHere, isDirectory, let mtime = FileSystem.info(of: entryPath)?.mtime {
+                    // The folder's own date is the whole check: unchanged means its files are not even classified.
+                    report.directoryMtimes[entryPath] = mtime
+                    if directoryMtimes[entryPath] == mtime { trusted.insert(entryPath) }
+                } else if fastHere, !isDirectory,
+                          trusted.contains((entryPath as NSString).deletingLastPathComponent) {
+                    return
+                }
                 // The chosen folder this entry is searched as (for the reasons Settings shows), and the folder whose
                 // rule applies (the nearest chosen folder or rule folder, which may be a subfolder with its own rule).
                 let container = isDirectory ? url.path : (url.path as NSString).deletingLastPathComponent
@@ -314,7 +336,14 @@ public enum Crawler {
                         default: break
                         }
                     }
-                    guard let info = FileSystem.info(of: url.path), info.isRegular else {
+                    #if os(Windows)
+                    // The directory listing already has size and date; a second open is only for identity, and only
+                    // for a file that is new or changed (Indexer asks for that).
+                    let info = walker.info(of: url.path) ?? FileSystem.info(of: url.path)
+                    #else
+                    let info = FileSystem.info(of: url.path)
+                    #endif
+                    guard let info, info.isRegular else {
                         leftOut("link or special file", under: reportOwner)
                         return
                     }
@@ -397,6 +426,7 @@ public enum Crawler {
             }
         }
         report.candidates = kept
+        report.trustedFolders = trusted
         progress?(CrawlProgress(checked: checked, root: nil))
         return report
     }
