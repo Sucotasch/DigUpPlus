@@ -1407,6 +1407,10 @@ function checkboxFor(hit) {
     event.stopPropagation();
     if (event.shiftKey || event.altKey) { pick(hit, event); return; }
     toggleSelected(hit.path);
+    // Ticking is a click on the result, not a way to keep typing: move the cursor and the keyboard to that row, so
+    // G and Delete act on what was just chosen instead of the search field.
+    select(hit.path);
+    box.closest("[data-path]")?.focus({ preventScroll: true });
   };
   return box;
 }
@@ -2574,14 +2578,19 @@ function hideModal() {
   $modal.replaceChildren();
   state.sheet = false;
   // Once the caller has put the report back: its button may have been replaced under the sheet. A gone control
-  // means the operation rebuilt the list — the keyboard stays with the results (Del works again), and only with
-  // nothing to point at does it go back to the field.
+  // means the operation rebuilt the list — the keyboard stays with the results (Del works again), at the selected
+  // row, its group's representative when that row is now folded, or the first visible result. It never goes back to
+  // the search field on its own: only a click or Tab may put the keyboard there.
   requestAnimationFrame(() => {
-    if (back?.isConnected) back.focus({ preventScroll: true });
-    else {
-      const row = state.selection && $content.querySelector(`[data-path="${CSS.escape(state.selection)}"]`);
-      (row ?? $query).focus({ preventScroll: true });
+    const visible = (el) => el instanceof HTMLElement && el.isConnected && el.getClientRects().length > 0;
+    if (visible(back)) { back.focus({ preventScroll: true }); return; }
+    let row = state.selection && $content.querySelector(`[data-path="${CSS.escape(state.selection)}"]`);
+    if (!visible(row)) {
+      const group = state.selection ? groupOf(state.selection) : null;
+      row = group ? $content.querySelector(`[data-path="${CSS.escape(group[0])}"]`) : null;
     }
+    if (visible(row)) row.focus({ preventScroll: true });
+    else $content.querySelector("[data-path]")?.focus({ preventScroll: true });
   });
 }
 
@@ -4019,6 +4028,11 @@ $("more").onclick = () => ($menu.hidden ? showMainMenu() : hideMenu());
 $more.onmousedown = (event) => event.preventDefault();
 $more.onclick = () => loadMore(false);
 $content.addEventListener("scroll", maybeLoadMore, { passive: true });
+// A click in the results takes the keyboard out of the search field. A badge, a checkbox or a fold must not leave it
+// typing the query: only a click back in the field or Tab puts the keyboard there.
+for (const area of [$content, $batch]) {
+  area.addEventListener("mousedown", () => { if (document.activeElement === $query) $query.blur(); }, true);
+}
 $kinds.onmousedown = (event) => event.preventDefault();
 // The chosen files' bar: its buttons take the clicks but not the keyboard (typing stays in the field).
 $batch.onmousedown = (event) => { if (event.target.closest("button")) event.preventDefault(); };
