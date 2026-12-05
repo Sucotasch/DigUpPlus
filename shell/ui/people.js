@@ -18,6 +18,9 @@ let people = [];
 let facesOn = null;
 /// Total Commander's program, from `settings_info`; null hides its two buttons.
 let tc = null;
+/// The source picture's displayed size, from the helper's render: a face crop has the face box and the file's size
+/// and date, not the whole picture's width and height.
+const photoInfo = new Map();
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -96,7 +99,8 @@ function faceCanvas(crop) {
   canvas.dataset.face = String(crop.id);
   drawFace(canvas, crop);
   canvas.ondblclick = () => openPath(crop.path);
-  peekOnHover(canvas, { path: crop.path, kind: "image" });
+  peekOnHover(canvas, { path: crop.path, kind: "image", size: crop.size, modified: crop.modified,
+                         info: photoInfo.get(crop.path) });
   return canvas;
 }
 
@@ -883,9 +887,13 @@ function photoTile(entry, person, onChanged = () => {}, removeOnConfirm = false)
   const image = el("img", { loading: "lazy", title: entry.path });
   image.ondblclick = () => openPath(entry.path);
   peekOnHover(image, { path: entry.path, kind: "image", size: entry.size, modified: entry.modified,
-    info: entry.width && entry.height ? { width: entry.width, height: entry.height } : undefined });
+    info: photoInfo.get(entry.path)
+      ?? (entry.width && entry.height ? { width: entry.width, height: entry.height } : undefined) });
   if (direct.test(entry.path)) image.src = fileURL(entry.path);
-  else ask({ op: "render", path: entry.path, kind: "image", pixels: 256 }).then((r) => { image.src = fileURL(r.image); }).catch(() => {});
+  else ask({ op: "render", path: entry.path, kind: "image", pixels: 256 }).then((r) => {
+    rememberPhotoInfo(entry.path, r);
+    image.src = fileURL(r.image);
+  }).catch(() => {});
   const suggested = entry.source === "auto";
   const badge = el("span", { class: `badge ${suggested ? "suggested" : "confirmed"}` },
                       suggested ? "Suggested" : "Confirmed");
@@ -2069,6 +2077,33 @@ reportSize();
 // The results window's hover peek, unchanged: the same 300 ms, the same bottom-right corner at the pointer, the same
 // caption strip and the same screen-pixel render. People has no PDF/doc or look-alike album behind a tile, so those are
 // the one item and no pages.
+function rememberPhotoInfo(path, reply) {
+  if (reply?.width > 0 && reply?.height > 0) photoInfo.set(path, { width: reply.width, height: reply.height });
+}
+
+function dateOf(seconds) {
+  return new Date(seconds * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+}
+
+/// Sizes the way file managers count them (1 KB = 1,000 bytes): "62 KB", "2.1 MB".
+function bytes(count) {
+  if (count < 1000) return `${count} bytes`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = count / 1000, unit = 0;
+  while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit += 1; }
+  return `${value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
+}
+
+/// The same facts line as the results window: type, date, the picture's shown size and its file size.
+function photoFacts(hit) {
+  const info = photoInfo.get(hit.path) ?? hit.info ?? {};
+  const parts = ["Image"];
+  if (hit.modified) parts.push(dateOf(hit.modified));
+  if (info.width && info.height) parts.push(`${info.width} × ${info.height}`);
+  if (hit.size > 0) parts.push(bytes(hit.size));
+  return parts.join(" · ");
+}
+
 Peek.init({
   albumFor: () => null,
   video: null,
@@ -2077,18 +2112,16 @@ Peek.init({
   clampPart: (value) => value,
   partLabel: () => "",
   renderOf: (hit) => (hit.kind === "image" ? ["image", 0] : null),
-  rendered: (path, kind, loc, pixels) => ask({ op: "render", path, kind, pixels }).then((reply) => reply.image),
+  rendered: (path, kind, loc, pixels) => ask({ op: "render", path, kind, pixels }).then((reply) => {
+    rememberPhotoInfo(path, reply);
+    return reply.image;
+  }),
   forgetRender: () => {},
-  caption: (hit) => {
-    const bits = [];
-    if (hit.info?.width && hit.info?.height) bits.push(`${hit.info.width} × ${hit.info.height}`);
-    if (hit.size) bits.push(`${Math.round(hit.size / 1024).toLocaleString()} KB`);
-    return {
-      name: fileBasename(hit.path),
-      facts: bits.join(" · "),
-      place: hit.path.replace(/[\\/][^\\/]*$/, ""),
-    };
-  },
+  caption: (hit) => ({
+    name: fileBasename(hit.path),
+    facts: photoFacts(hit),
+    place: hit.path.replace(/[\\/][^\\/]*$/, ""),
+  }),
   fillText: null,
   scrollRoot: $("main"),
 });
