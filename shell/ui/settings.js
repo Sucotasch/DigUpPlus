@@ -1200,9 +1200,21 @@ async function useExistingIndex() {
     renderStorage();
     try {
       const result = await invoke("index_folder_use", { folder: picked });
+      const bound = result.bound || [];
       const missing = result.missing || [];
       const extra = result.extra || [];
-      if (missing.length || extra.length) {
+      const boundFrom = new Set(bound.map((pair) => pair.from));
+      const boundTo = new Set(bound.map((pair) => pair.to));
+      const stillMissing = missing.filter((root) => !boundFrom.has(root));
+      const stillExtra = extra.filter((folder) => !boundTo.has(folder));
+      if (bound.length) {
+        indexMessage = `Using the index in ${shown(result.index)}. Bound `
+          + bound.map((pair) => `${shown(pair.from)} → ${shown(pair.to)}`).join("; ") + ".";
+        if (stillMissing.length || stillExtra.length) {
+          indexMessage += ` Not matched: ${[...stillMissing, ...stillExtra].map(shown).join(", ")}.`;
+          indexProblem = true;
+        }
+      } else if (missing.length || extra.length) {
         // A warning, not a refusal: a folder can be on a new drive letter, and Re-pick is the explicit way to bind it.
         indexMessage = `Using the index in ${shown(result.index)}. It was built from `
           + `${missing.length ? missing.map(shown).join(", ") : "other folders"}; that does not match the chosen folders. `

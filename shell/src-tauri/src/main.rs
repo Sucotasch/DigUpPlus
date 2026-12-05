@@ -1130,6 +1130,17 @@ fn run_index_command(shell: &Shell, command: &str, args: &[String]) -> Result<Va
     let mut command_line = vec![command.to_string()];
     command_line.extend(shell.index_arguments());
     command_line.extend(args.iter().cloned());
+    run_helper_command(shell, command_line)
+}
+
+/// The same for an index folder that is not the active one yet (Use Existing Index binding it to the chosen folders).
+fn run_index_command_at(shell: &Shell, index: &Path, command: &str, args: &[String]) -> Result<Value, String> {
+    let mut command_line = vec![command.to_string(), "--index".to_string(), index.display().to_string()];
+    command_line.extend(args.iter().cloned());
+    run_helper_command(shell, command_line)
+}
+
+fn run_helper_command(shell: &Shell, command_line: Vec<String>) -> Result<Value, String> {
     let mut command = std::process::Command::new(&shell.options.helper);
     command.arg("--protocol").arg(HELPER_PROTOCOL.to_string()).args(&command_line);
     command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
@@ -3320,6 +3331,45 @@ async fn index_folder_use(app: AppHandle, shell: State<'_, Arc<Shell>>, folder: 
     Ok(result)
 }
 
+/// Which manifest roots have a chosen folder that is the same collection moved: a `repick` preview by relative paths
+/// and size/date, accepted only when at least 90% of the rows match. One chosen folder binds to one root. Missing or
+/// unreadable roots stay missing; they do not block the other roots.
+fn bind_candidates(shell: &Shell, target: &Path, roots: &[String], chosen: &[String]) -> Vec<(String, String)> {
+    fn enough(rows: u64, matched: u64) -> bool {
+        rows > 0 && matched.saturating_mul(10) >= rows.saturating_mul(9)
+    }
+    let mut used = vec![false; chosen.len()];
+    for (index, folder) in chosen.iter().enumerate() {
+        if roots.iter().any(|root| models::same_path(Path::new(folder), Path::new(root))) {
+            used[index] = true;
+        }
+    }
+    let mut pairs: Vec<(u64, usize, usize)> = Vec::new();
+    for (rootIndex, root) in roots.iter().enumerate() {
+        if chosen.iter().any(|folder| models::same_path(Path::new(folder), Path::new(root))) { continue; }
+        for (folderIndex, folder) in chosen.iter().enumerate() {
+            if used[folderIndex] { continue; }
+            let args = ["--from".to_string(), root.clone(), "--to".to_string(), folder.clone()];
+            let Ok(reply) = run_index_command_at(shell, target, "repick", &args) else { continue };
+            let rows = reply["rows"].as_u64().unwrap_or(0);
+            let matched = reply["matched"].as_u64().unwrap_or(0);
+            if rows > 0 && enough(rows, matched) {
+                pairs.push((matched, rootIndex, folderIndex));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let mut rootUsed = vec![false; roots.len()];
+    let mut bound = Vec::new();
+    for (_, rootIndex, folderIndex) in pairs {
+        if rootUsed[rootIndex] || used[folderIndex] { continue; }
+        rootUsed[rootIndex] = true;
+        used[folderIndex] = true;
+        bound.push((roots[rootIndex].clone(), chosen[folderIndex].clone()));
+    }
+    bound
+}
+
 /// The index in `folder` becomes the one DigUp Plus uses: one transaction under `index_move`, the same lock a move
 /// holds for its whole copy. A move and this switch take turns, so neither stops the helpers or saves while the other
 /// is mid-way, and a helper start (which checks the flag) can't come back on the old folder in between. The choice is
@@ -3352,6 +3402,16 @@ fn use_index_folder(app: &AppHandle, shell: &Arc<Shell>, folder: &str) -> Result
     let (missing, extra): (Vec<String>, Vec<String>) = manifest.as_ref()
         .map(|value| index_folder::manifest_mismatch(value, &chosen))
         .unwrap_or_default();
+    let roots: Vec<String> = manifest.as_ref()
+        .and_then(|value| value.get("roots"))
+        .and_then(|value| value.as_array())
+        .map(|values| values.iter().filter_map(|value| value.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let same_index = shell.index_folder()
+        .is_some_and(|current| models::same_path(&current, &target));
+    let bindings = if existing && !same_index && !roots.is_empty() {
+        bind_candidates(shell, &target, &roots, &chosen)
+    } else { Vec::new() };
     // The check runs before anything stops: a foreign, truncated or newer index is refused while the old one is
     // still in use, and the error is the helper's own words rather than a search that fails later.
     if existing {
@@ -3368,6 +3428,21 @@ fn use_index_folder(app: &AppHandle, shell: &Arc<Shell>, folder: &str) -> Result
     // estimates and for the machine to be quiet). The helpers are stopped here; the next ones read the new path.
     shell.index.stop();
     let _suspended = shell.search.suspend();
+    let mut applied: Vec<(String, String)> = Vec::new();
+    for (from, to) in &bindings {
+        let args = ["--from".to_string(), from.clone(), "--to".to_string(), to.clone(), "--apply".to_string()];
+        match run_index_command_at(shell, &target, "repick", &args) {
+            Ok(_) => applied.push((from.clone(), to.clone())),
+            Err(error) => {
+                for (old, new) in applied.iter().rev() {
+                    let back = ["--from".to_string(), new.clone(), "--to".to_string(), old.clone(),
+                                "--apply".to_string()];
+                    let _ = run_index_command_at(shell, &target, "repick", &back);
+                }
+                return Err(format!("can't bind the index to {to}: {error}"));
+            }
+        }
+    }
     let saved = {
         let mut settings = shell.settings.lock().unwrap();
         let previous = settings.index_folder.clone();
@@ -3379,12 +3454,22 @@ fn use_index_folder(app: &AppHandle, shell: &Arc<Shell>, folder: &str) -> Result
         saved
     };
     if let Err(error) = saved {
+        for (old, new) in applied.iter().rev() {
+            let back = ["--from".to_string(), new.clone(), "--to".to_string(), old.clone(), "--apply".to_string()];
+            let _ = run_index_command_at(shell, &target, "repick", &back);
+        }
         return Err(format!("can't save the settings: {error}"));
+    }
+    if !applied.is_empty() {
+        if let Some(id) = manifest.as_ref().and_then(|value| value.get("collectionId")).and_then(|value| value.as_str()) {
+            let _ = index_folder::write_manifest(&target, &chosen, id);
+        }
     }
     shell.search.set_launch(shell.search_launch());
     let _ = app.asset_protocol_scope().allow_directory(target.join("previews"), false);
     Ok(json!({"index": target.display().to_string(), "existing": existing, "manifest": manifest,
-              "missing": missing, "extra": extra}))
+              "missing": missing, "extra": extra,
+              "bound": applied.iter().map(|(from, to)| json!({"from": from, "to": to})).collect::<Vec<_>>()}))
 }
 
 /// Picks the folder the model should live in (none when the picker is cancelled).

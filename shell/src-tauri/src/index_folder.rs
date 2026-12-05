@@ -32,6 +32,19 @@ pub fn manifest(folder: &Path) -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
+/// Writes the bundle's manifest with the roots it now covers. The collection id is kept from the old manifest, so a
+/// moved bundle stays the same collection.
+pub fn write_manifest(folder: &Path, roots: &[String], collectionId: &str) -> Result<(), String> {
+    let object = json!({
+        "version": 1,
+        "collectionId": collectionId,
+        "roots": roots,
+        "features": ["tags", "faces"],
+    });
+    let data = serde_json::to_vec_pretty(&object).map_err(|error| error.to_string())?;
+    std::fs::write(folder.join("manifest.json"), data).map_err(|error| error.to_string())
+}
+
 /// Which of the bundle's roots are not chosen, and which chosen folders the bundle does not name. A warning, not a
 /// refusal: a folder can be on another drive letter and Re-pick binds it.
 pub fn manifest_mismatch(manifest: &Value, chosen: &[String]) -> (Vec<String>, Vec<String>) {
