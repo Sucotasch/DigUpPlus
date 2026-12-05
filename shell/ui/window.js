@@ -59,6 +59,9 @@ const $announce = $("announce"), $more = $("more-results"), $moreCount = $("more
 /// The paths `paintSelection` last drew as chosen; null when the next paint must go over every cell (the grid was
 /// rebuilt, or more cells were added).
 let painted = null;
+/// The latest grouping request: a reply from an older one must not redraw the list after a newer page or a newer
+/// search has already asked (two replies in flight made the window jump twice).
+let groupToken = 0;
 
 const state = {
   query: "",
@@ -134,6 +137,14 @@ function isCode() {
   return state.filter === "code" || /^code:/i.test(state.query.trim());
 }
 
+/// The key that decides whether a rerun is the same query (keeps ticks and cursor) or a new one (clears them).
+function currentSearchKey() {
+  const typed = state.query.trim();
+  const code = isCode();
+  const text = /^code:/i.test(typed) ? typed.slice(5).trim() : typed;
+  return [code ? "code" : "", state.filter ?? "", state.like ?? "", text, ...state.tags].join("\u0000");
+}
+
 /// The query or the filter changed: after a short pause in typing, the search. A filter click isn't typing, so it
 /// searches at once (`immediate`) — the pause exists for the encoder's per-keystroke embed, which a click doesn't make.
 function run(immediate = false) {
@@ -149,9 +160,12 @@ function run(immediate = false) {
   const code = isCode();
   const text = /^code:/i.test(typed) ? typed.slice(5).trim() : typed;
   const tags = state.tags;
+  // A tag is an exact filter the person checked, not a guess to fold: its results stay in one list, all of them. The
+  // typed `tag:` form is the same constraint, though it has no chip of its own.
+  const flat = tags.length > 0 || /(^|\s)tag:\S+/i.test(text);
   // A rerun of what is already on screen (the index moved, the model became ready, a page found a newer generation)
   // must not throw away the person's ticks: only a different search or filter starts with nothing chosen.
-  const searchKey = [code ? "code" : "", state.filter ?? "", state.like ?? "", text, ...tags].join("\u0000");
+  const searchKey = currentSearchKey();
   const sameQuery = searchKey === state.searchKey;
   // A rerun keeps the list the person has, not just its first page: asking for the rows already loaded puts the
   // cursor and the ticks back where they were instead of hiding them below page one.
@@ -200,7 +214,7 @@ function run(immediate = false) {
       // The Images filter is shown in cosine layers. Its cutoffs are asked for in every search: the helper lowers them
       // under the query's own top picture when it must, and returns the pair it cut on, so the list, its folds and the
       // chips read one decision.
-      const layered = filtered && filter.key === "images";
+      const layered = filtered && filter.key === "images" && !flat;
       const base = imageTiers();
       // One request: the filter's page and, from the whole ranking, the numbers on every chip. The OCR filter's page
       // is words-only (the engine's rule for that section), but the query is still embedded, because the other chips'
@@ -231,9 +245,9 @@ function run(immediate = false) {
                              // A kind filter asks for every result of that kind, so its weaker tail starts open. The
                              // All view keeps the fold: there the weak results are noise around unrelated kinds.
                              // A rerun keeps whatever fold the person had open.
-                             showWeaker: sameQuery ? state.showWeaker : Boolean(filter) && !code,
-                             ranked: layers ? visible : shown.hits.slice(0, shown.strong),
-                             weaker: layers ? weak : shown.hits.slice(shown.strong),
+                             showWeaker: flat || (sameQuery ? state.showWeaker : Boolean(filter) && !code),
+                             ranked: flat ? shown.hits : layers ? visible : shown.hits.slice(0, shown.strong),
+                             weaker: flat ? [] : layers ? weak : shown.hits.slice(shown.strong),
                              tiered: layers, tierCutoffs: cutoffs,
                              hidden: sameQuery ? state.hidden : [],
                              hiddenTotal: layers ? tiers.hidden : 0,
@@ -242,7 +256,8 @@ function run(immediate = false) {
                              hiddenError: sameQuery ? state.hiddenError : null,
                              loadingHidden: sameQuery ? state.loadingHidden : false,
                              total: shown.total ?? shown.hits.length,
-                             strongTotal: layers ? tiers.visible : shown.strong_total ?? shown.strong,
+                             strongTotal: flat ? shown.total ?? shown.hits.length
+                               : layers ? tiers.visible : shown.strong_total ?? shown.strong,
                              nextOffset: shown.next_offset ?? shown.hits.length,
                              matchesGeneration: shown.generation ?? null, loadingMore: false, pageError: null });
       // The model or the vectors became ready while this request was in flight (the helper's event can reach the page
@@ -358,6 +373,8 @@ function loadMore(auto = false) {
   if (limit <= 0) return;
   const generation = state.generation;
   const text = state.text;
+  // A tag's list is flat: every page joins it, none is folded as a weaker guess.
+  const flat = state.tags.length > 0 || /(^|\s)tag:\S+/i.test(text || "");
   const code = isCode();
   const filter = pageFilter();
   const offset = state.nextOffset;
@@ -382,26 +399,30 @@ function loadMore(auto = false) {
         state.matchesGeneration = reply.generation;
       }
       if (reply.meaning != null && reply.meaning !== state.meaning) {
-        // A keyword page and a meaning page are different rankings. Keep the list the person has; a new search will
-        // read the mode in use now.
-        setNote("The search mode changed; the list was left as it is");
+        // A keyword page and a meaning page are different rankings. Keep the list the person has, and stop promising
+        // a next page this mode can't append; a new search reads the mode in use now.
+        state.nextOffset = state.total;
+        setNote("The search mode changed; search again to load the rest");
         return;
       }
       const seen = new Set([...state.ranked, ...state.weaker].map((hit) => hit.path));
       const hits = reply.hits || [];
-      const pageStrong = state.tiered
-        ? hits.filter((hit) => tierOf(hit, state.tierCutoffs) === "visible" && !seen.has(hit.path))
-        : hits.slice(0, reply.strong ?? 0).filter((hit) => !seen.has(hit.path));
-      const pageWeak = state.tiered
-        ? hits.filter((hit) => tierOf(hit, state.tierCutoffs) === "weak" && !seen.has(hit.path))
-        : hits.slice(reply.strong ?? 0).filter((hit) => !seen.has(hit.path));
+      const pageStrong = flat
+        ? hits.filter((hit) => !seen.has(hit.path))
+        : state.tiered
+          ? hits.filter((hit) => tierOf(hit, state.tierCutoffs) === "visible" && !seen.has(hit.path))
+          : hits.slice(0, reply.strong ?? 0).filter((hit) => !seen.has(hit.path));
+      const pageWeak = flat ? []
+        : state.tiered
+          ? hits.filter((hit) => tierOf(hit, state.tierCutoffs) === "weak" && !seen.has(hit.path))
+          : hits.slice(reply.strong ?? 0).filter((hit) => !seen.has(hit.path));
       state.ranked.push(...pageStrong);
       state.weaker.push(...pageWeak);
       state.total = reply.total ?? state.total;
-      if (!state.tiered) state.strongTotal = reply.strong_total ?? state.strongTotal;
+      if (!state.tiered) state.strongTotal = flat ? state.total : reply.strong_total ?? state.strongTotal;
       state.nextOffset = reply.next_offset ?? (offset + (reply.consumed ?? hits.length));
       state.matchesGeneration = reply.generation ?? state.matchesGeneration;
-      if (!inStrong && !state.showWeaker) state.showWeaker = true;
+      if (!flat && !inStrong && !state.showWeaker) state.showWeaker = true;
       // Every page is inserted into the list it belongs to, sorted or not, so a page never redraws everything loaded
       // before it. The first weaker page adds the fold itself if the list doesn't have one yet.
       const needsRebuild = !appendHits(pageStrong, pageWeak);
@@ -418,7 +439,7 @@ function loadMore(auto = false) {
       renderBatch();
       renderPagination();
       syncActiveDescendant();
-      refreshGroups();   // a new page can join a group or start one
+      refreshGroups([...pageStrong, ...pageWeak].map((hit) => hit.path));   // a new page can join a group or start one
       if (debugPending) report();
       // A page can be short after the helper filters moved files: keep filling the viewport while it is still near the
       // end. `nextOffset` moving is the guard against asking for the same page forever.
@@ -779,6 +800,7 @@ function rows() {
 /// Forgets the groups of the query that was going: a new search starts them fresh, and a list without groups shows
 /// as it always did.
 function clearGroups() {
+  groupToken += 1;
   state.groups = null;
   state.groupsByPath = null;
   state.groupingPending = 0;
@@ -791,7 +813,8 @@ function clearGroups() {
 /// The helper's look-alike groups for what the list shows, then a redraw. Pictures an index made before schema 7 has
 /// no fingerprint for get one a few at a time (the helper's short budget), so the window asks again while that makes
 /// progress instead of waiting for a whole-index pass.
-async function refreshGroups() {
+async function refreshGroups(newPaths = null) {
+  const token = ++groupToken;
   if (!groupingActive() || !state.hasResults) {
     if (state.groups) {
       clearGroups();
@@ -812,30 +835,66 @@ async function refreshGroups() {
     return;
   }
   const generation = state.generation;
+  const knownHeads = new Set((state.groups ?? []).map((group) => group[0]));
   let computed = 0;
   try {
     const reply = await ask({ op: "visual_groups", paths, difference: state.groupDifference });
-    if (generation !== state.generation) return;
-    state.groups = reply.groups || [];
+    if (generation !== state.generation || token !== groupToken) return;
+    // A page may add members to a group that was already here. A group that did not exist before may only use the
+    // page that just arrived: folding rows that were already on screen moved the list under the person and undid
+    // Collapse all; those rows stay single until a new search groups everything again.
+    const fresh = newPaths ? new Set(newPaths) : null;
+    state.groups = (reply.groups || []).filter((group) => !fresh || knownHeads.has(group[0])
+      || group.every((path) => fresh.has(path)));
     state.groupsByPath = new Map();
     for (const group of state.groups) for (const path of group) state.groupsByPath.set(path, group);
+    // A group discovered by a later page folds like any other unless Expand all is on. If the cursor was on a member
+    // the fold would hide, it steps to the representative (the same rule as folding by hand); opening the whole group
+    // here made the list grow under the person on every page and undid Collapse all.
+    for (const group of state.groups) {
+      if (knownHeads.has(group[0]) || groupOpen(group)) continue;
+      if (state.selection && group.includes(state.selection) && state.selection !== group[0]) state.selection = group[0];
+    }
     state.groupingPending = reply.pending ?? 0;
     computed = reply.computed ?? 0;
     state.groupTries += 1;
   } catch {
-    if (generation !== state.generation) return;
+    if (generation !== state.generation || token !== groupToken) return;
     clearGroups();
   }
   const scroll = $content.scrollTop;
+  const anchor = scrollAnchor();
   renderContent();
   $content.scrollTop = scroll;
+  restoreScrollAnchor(anchor);
   renderSide();
   renderBatch();
   renderGroups();
   renderStatus();
   if (computed > 0 && state.groupingPending > 0 && state.groupTries < 40) {
-    setTimeout(() => { if (generation === state.generation) refreshGroups(); }, 350);
+    setTimeout(() => { if (generation === state.generation) refreshGroups(newPaths); }, 350);
   }
+}
+
+/// The first result in the viewport and its offset from its top: a regroup that folds a row must put its group's
+/// representative back in the same place, instead of scrolling the list to a different part.
+function scrollAnchor() {
+  const box = $content.getBoundingClientRect();
+  const item = [...$content.querySelectorAll("[data-path]")]
+    .find((el) => el.getBoundingClientRect().bottom > box.top + 1);
+  return item ? { path: item.dataset.path, top: item.getBoundingClientRect().top - box.top } : null;
+}
+
+function restoreScrollAnchor(anchor) {
+  if (!anchor) return;
+  let el = $content.querySelector(`[data-path="${CSS.escape(anchor.path)}"]`);
+  if (!el) {
+    const group = state.groupsByPath?.get(anchor.path);
+    if (group) el = $content.querySelector(`[data-path="${CSS.escape(group[0])}"]`);
+  }
+  if (!el) return;
+  const box = $content.getBoundingClientRect();
+  $content.scrollTop += el.getBoundingClientRect().top - box.top - anchor.top;
 }
 
 /// Redraws what a change to the grouping touches, keeping the scroll place (opening a group must not jump the list).
@@ -865,16 +924,21 @@ function toggleGroup(group) {
   redrawGroups();
 }
 
-/// Expand all, or fold every group back (the line's button, and Shift+G).
+/// Expand all, or fold every group back (the line's button, and Shift+G). It follows what is on screen: any open
+/// group means the next press folds them all, so a group opened by hand cannot make Shift+G expand instead.
 function toggleAllGroups() {
-  const folding = state.expandAll;
-  state.expandAll = !state.expandAll;
+  const folding = anyGroupOpen();
+  state.expandAll = !folding;
   state.groupOpen.clear();
   if (folding && state.selection) {
     const group = groupOf(state.selection);
     if (group && group.includes(state.selection)) state.selection = group[0];
   }
   redrawGroups();
+}
+
+function anyGroupOpen() {
+  return (state.groups ?? []).some((group) => groupOpen(group));
 }
 
 /// The Group look-alikes switch: off shows the list flat, on asks the helper for the groups again.
@@ -935,7 +999,7 @@ function renderGroups() {
       : "No look-alikes grouped";
   $("groups-count").title = chosen ? "Alt+click a picture to clear its look-alike group's selection" : "";
   $("groups-expand").hidden = !groups.length || !on;
-  $("groups-expand").textContent = state.expandAll ? "Collapse all" : "Expand all";
+  $("groups-expand").textContent = anyGroupOpen() ? "Collapse all" : "Expand all";
   // The controls say what the window is doing; the number field keeps what is being typed into it.
   $("group-on").checked = on;
   $("group-only").checked = state.onlyGroups;
@@ -1408,14 +1472,18 @@ function folderLine(text, tag = "div") {
 
 /// Closing weaker or hidden takes only that layer's now-invisible files out of the selection. A look-alike copy
 /// folded in the main list is not in this layer and stays chosen.
+/// A layer the person folded: its files leave the choice, and a cursor inside it goes to the last visible file before
+/// the fold (the first one after it when nothing precedes it), never to the top of the list.
 function foldLayer(layer) {
-  const visible = new Set(rows().map((hit) => hit.path));
+  const order = rows();   // still with the layer: this is called before its flag is flipped
   const folded = new Set(layer.map((hit) => hit.path));
-  for (const path of [...state.selected]) if (folded.has(path) && !visible.has(path)) state.selected.delete(path);
-  if (state.anchor && folded.has(state.anchor) && !visible.has(state.anchor)) state.anchor = null;
-  if (state.selection && folded.has(state.selection) && !visible.has(state.selection)) {
-    state.selection = rows()[0]?.path ?? null;
-  }
+  const inside = order.filter((hit) => folded.has(hit.path));
+  const firstAt = inside.length ? order.indexOf(inside[0]) : -1;
+  const before = firstAt > 0 ? order.slice(0, firstAt).filter((hit) => !folded.has(hit.path)).at(-1) : null;
+  const after = order.find((hit) => !folded.has(hit.path)) ?? null;
+  for (const path of [...state.selected]) if (folded.has(path)) state.selected.delete(path);
+  if (state.anchor && folded.has(state.anchor)) state.anchor = null;
+  if (state.selection && folded.has(state.selection)) state.selection = (before ?? after)?.path ?? null;
 }
 
 function weakerToggle() {
@@ -1426,10 +1494,10 @@ function weakerToggle() {
   toggle.onmousedown = (event) => event.preventDefault();
   toggle.onclick = () => {
     const closing = state.showWeaker;
-    state.showWeaker = !state.showWeaker;
     // Folding is the person's click; exactly the files it hides leave the choice, so a batch operation cannot reach
     // one that is no longer on screen. Opening only adds rows.
     if (closing) foldLayer(state.weaker);
+    state.showWeaker = !state.showWeaker;
     const scroll = $content.scrollTop;
     renderContent();
     $content.scrollTop = scroll;
@@ -1449,10 +1517,10 @@ function hiddenToggle() {
   toggle.onmousedown = (event) => event.preventDefault();
   toggle.onclick = () => {
     const closing = state.showHidden;
-    state.showHidden = !state.showHidden;
     // Folding is the person's click; exactly the files it hides leave the choice, so a batch operation cannot reach
     // one that is no longer on screen. Opening only adds rows.
     if (closing) foldLayer(state.hidden);
+    state.showHidden = !state.showHidden;
     const scroll = $content.scrollTop;
     renderContent();
     $content.scrollTop = scroll;
@@ -1485,14 +1553,15 @@ function loadHidden() {
     .then((reply) => {
       if (generation !== state.generation) return;
       const seen = new Set(state.hidden.map((hit) => hit.path));
-      state.hidden.push(...(reply.hits || []).filter((hit) => !seen.has(hit.path)));
+      const page = (reply.hits || []).filter((hit) => !seen.has(hit.path));
+      state.hidden.push(...page);
       state.hiddenOffset = reply.next_offset ?? (offset + (reply.consumed ?? (reply.hits || []).length));
       state.loadingHidden = false;
       renderContent();
       renderSide();
       renderStatus();
       renderBatch();
-      refreshGroups();   // the tail can hold look-alikes of its own
+      refreshGroups(page.map((hit) => hit.path));   // the tail can hold look-alikes of its own
     })
     .catch((error) => {
       if (generation !== state.generation) return;
@@ -1690,15 +1759,29 @@ function operable() {
 }
 
 /// Every file result in the lists on show, folded group copies included: what Select All takes, so a group's hidden
-/// copies count instead of silently leaving five files out of the 102 the person sees.
+/// copies count instead of silently leaving five files out of the 102 the person sees. "Groups only" is the same list
+/// the person sees: a single file it leaves out is not taken either.
 function everyOperable() {
   const lists = [state.ranked, ...(state.showWeaker ? [state.weaker] : []), ...(state.showHidden ? [state.hidden] : [])];
+  const byPath = new Map(allHits().map((hit) => [hit.path, hit]));
   const seen = new Set();
-  return lists.flat().filter((hit) => {
-    if (!isWindows || !MEDIA.has(hit.kind) || seen.has(hit.path)) return false;
-    seen.add(hit.path);
-    return true;
-  });
+  const out = [];
+  const take = (path) => {
+    const group = groupingActive() ? groupOf(path) : null;
+    for (const member of group ?? [path]) {
+      const hit = byPath.get(member);
+      if (!hit || seen.has(member) || !isWindows || !MEDIA.has(hit.kind)) continue;
+      seen.add(member);
+      out.push(hit);
+    }
+  };
+  for (const list of lists) {
+    for (const entry of groupEntries(list)) {
+      if (entry.group) for (const hit of entry.group) take(hit.path);
+      else take(entry.hit.path);
+    }
+  }
+  return out;
 }
 
 /// The chosen results, in the order they're shown (a path chosen and since gone is left out). Folded copies count:
@@ -2362,6 +2445,29 @@ function hideReport() {
   $report.replaceChildren();
 }
 
+/// A conversion changes only a file's name: the row, its group, the ticks and the cursor move to the new name in place.
+/// No search rerun: the ranking is the same, and the loaded pages, the scroll and the person's place must stay.
+function replaceResultPath(oldPath, newPath, info = {}) {
+  if (!oldPath || !newPath || oldPath === newPath) return;
+  const hit = [...state.ranked, ...state.weaker, ...state.hidden].find((item) => item.path === oldPath);
+  if (hit) {
+    hit.path = newPath;
+    if (info.width && info.height) hit.info = { ...hit.info, width: info.width, height: info.height };
+    if (info.size) hit.size = info.size;
+  }
+  if (state.groups) {
+    state.groups = state.groups.map((group) => group.map((path) => path === oldPath ? newPath : path));
+    state.groupsByPath = new Map();
+    for (const group of state.groups) for (const path of group) state.groupsByPath.set(path, group);
+  }
+  if (state.selected.delete(oldPath)) state.selected.add(newPath);
+  if (state.selection === oldPath) state.selection = newPath;
+  if (state.anchor === oldPath) state.anchor = newPath;
+  const scroll = $content.scrollTop;
+  render();
+  $content.scrollTop = scroll;
+}
+
 /// Takes the files that moved or were deleted out of the results: their rows, the chips' numbers, the selection. The
 /// place on screen stays where it was.
 function forget(paths, stay = []) {
@@ -2650,6 +2756,10 @@ let playing = null;   // the audio of the selected result, while it plays
 
 function renderSide() {
   stopPlaying();
+  // The tag field is rebuilt with the pane; a half-typed tag and its caret stay where they were.
+  const active = document.activeElement;
+  const typing = active?.classList?.contains("tag-input")
+    ? { value: active.value, start: active.selectionStart, end: active.selectionEnd } : null;
   const shown = state.hasResults && !state.codePhase && (state.query.trim() || state.tags.length);
   const hit = shown ? selectedHit() : null;
   $side.hidden = !state.showsPreview || !hit;
@@ -2664,6 +2774,14 @@ function renderSide() {
   const chosen = shown && isWindows ? selectedHits() : [];
   if (chosen.length > 1) $side.append(selectionSummary(chosen));
   $side.append(why(hit), actions(hit));
+  if (typing) {
+    const input = $side.querySelector(".tag-input");
+    if (input) {
+      input.value = typing.value;
+      input.focus();
+      input.setSelectionRange(typing.start, typing.end);
+    }
+  }
   fitPreview();
 }
 
@@ -2988,8 +3106,9 @@ async function undoPicture() {
     setNote(`Edit undone: ${nameOf(reply.path)}`);
     rememberSize(reply.path, reply.width, reply.height);
     if (bigOverride) {
-      closeBig();           // a converted file has a new name, so what was on screen is gone
-      afterConversion();    // and the list still shows the name that no longer exists
+      const converted = bigOverride.path;
+      closeBig();           // the sheet was on the converted name, which this undo takes away
+      replaceResultPath(converted, reply.path, reply);
       return;
     }
     refreshPicture(reply.path);   // and the big preview re-reads the file it is showing
@@ -3134,10 +3253,8 @@ function toggleBig() {
 
 let bigOverride = null;      // a converted file's own result, before the index has seen the new name
 
-/// After a conversion the row is new; the search that showed the old name is still up, so refresh it in a moment.
-function afterConversion() {
-  setTimeout(() => { if (state.hasResults && !state.busy) setQuery(state.text); }, 2500);
-}
+/// A conversion's row is updated in place (`replaceResultPath`); there is no search to rerun and nothing to wait for.
+function afterConversion() {}
 
 function closeBig() {
   $big.hidden = true;
@@ -4428,7 +4545,12 @@ const previewHost = {
   fail: failed,
   refresh: refreshPicture,
   afterConversion,
-  converted: (newHit) => { bigOverride = newHit; renderBig(); },
+  converted: (newHit) => {
+    const old = bigOverride?.path ?? bigHit?.path;
+    replaceResultPath(old, newHit.path, newHit);
+    bigOverride = newHit;
+    renderBig();
+  },
   undo: undoPicture,
   close: closeBig,
   nameOf,
@@ -4639,6 +4761,13 @@ function tagTargets(path) {
   return chosen.length ? chosen.map((hit) => hit.path) : [path];
 }
 
+/// Whether this tag is what the list is filtered by, from a chip or from a typed `tag:Name` (the engine accepts both).
+function tagFilterActive(name) {
+  if (state.tags.some((tag) => sameTagName(tag, name))) return true;
+  const wanted = `tag:${name}`.toLowerCase();
+  return (state.text || "").toLowerCase().split(/\s+/).some((word) => word === wanted);
+}
+
 async function addTagTo(path, name) {
   const paths = tagTargets(path);
   try {
@@ -4651,8 +4780,9 @@ async function addTagTo(path, name) {
     if (/^people\//i.test(name.trim())) {
       setNote(`Tag added${many}. This is a tag only: the person's Photos come from faces, so it adds no face.`);
     } else if (many) setNote(`Tag added${many}`);
-    if (state.tags.some((tag) => sameTagName(tag, name))) run(true);
-    else renderSide();
+    // Adding a tag never changes which results the current query has: the row stays, and a rerun would only refetch the
+    // whole loaded list.
+    renderSide();
   } catch (error) {
     failed(error);
   }
@@ -4666,7 +4796,9 @@ async function removeTagFrom(path, name) {
     state.tagCounts = null;
     loadTagCounts(true);
     if (paths.length > 1) setNote(`Tag removed from ${paths.length.toLocaleString()} files`);
-    if (state.tags.some((tag) => sameTagName(tag, name))) run(true);
+    // Only removing one of the tags the list is filtered by takes a row out; that is a local removal, as after a file
+    // operation. Any other tag change leaves the ranking exactly as it was.
+    if (tagFilterActive(name)) forget(paths);
     else renderSide();
   } catch (error) {
     failed(error);
@@ -4704,7 +4836,11 @@ async function tagSelected(mode = "add") {
       if (mode !== "remove" && /^people\//i.test(name)) {
         setNote("Tag added. This is a tag only: the person's Photos come from faces, so it adds no faces.");
       }
-      if (state.tags.length) run(true); else renderSide();
+      if (mode === "remove" && tagFilterActive(name)) {
+        forget(chosen.map((hit) => hit.path));
+      } else {
+        renderSide();
+      }
     } catch (error) {
       failed(error);
     }
@@ -4806,12 +4942,15 @@ async function tagManager() {
               sameTagName(name, tag.name) ? to : name));
             state.recentTags = state.recentTags.map((name) => sameTagName(name, tag.name) ? to : name);
             saveTagPreferences();
+            // A rename changes no file's membership: the list stays exactly as it is, and the active filter's new
+            // name is the same query. Only the key has to follow, so a later rerun still keeps the cursor.
+            state.searchKey = currentSearchKey();
             state.tagCounts = null;
             loadTagCounts(true);
             tags = (await ask({ op: "tag_counts" })).tags || [];
             fill();
             renderBar();
-            if (state.tags.length) run(true);
+            renderSide();
           } catch (error) { failed(error); }
         };
         save.onclick = commit;
@@ -4830,7 +4969,6 @@ async function tagManager() {
           await invoke("file_operation", { request: { kind: "tags", action: "delete", name: tag.name } });
           const wasActive = state.tags.some((active) => sameTagName(active, tag.name));
           state.tags = state.tags.filter((active) => !sameTagName(active, tag.name));
-          if (wasActive) run(true);
           state.favoriteTags = new Set([...state.favoriteTags].filter((name) => !sameTagName(name, tag.name)));
           state.recentTags = state.recentTags.filter((name) => !sameTagName(name, tag.name));
           saveTagPreferences();
@@ -4839,6 +4977,9 @@ async function tagManager() {
           tags = (await ask({ op: "tag_counts" })).tags || [];
           fill();
           renderBar();
+          // Deleting the tag the list is filtered by is a new filter, so it needs a search (its first page, not the
+          // whole loaded list). Any other tag's deletion changes nothing in the ranking.
+          if (wasActive) run(true); else renderSide();
         } catch (error) { failed(error); }
       };
       row.append(star, text, count, rename, remove);
@@ -4853,12 +4994,23 @@ async function tagManager() {
     try {
       const reply = await invoke("file_operation", { request: { kind: "tags", action: "undo" } });
       if (!reply.undone) return;
+      // A rename is undone as the same membership under the old name: move an active filter with it instead of
+      // searching again (which would ask for every loaded row). A deleted tag was already taken out of the filter.
+      const parts = String(reply.undone).split("→").map((part) => part.trim());
+      if (parts.length === 2 && parts[0] && parts[1]) {
+        const [from, to] = parts;
+        state.tags = state.tags.map((active) => sameTagName(active, to) ? from : active);
+        state.favoriteTags = new Set([...state.favoriteTags].map((name) => sameTagName(name, to) ? from : name));
+        state.recentTags = state.recentTags.map((name) => sameTagName(name, to) ? from : name);
+        saveTagPreferences();
+        state.searchKey = currentSearchKey();
+      }
       state.tagCounts = null;
       loadTagCounts(true);
       tags = (await ask({ op: "tag_counts" })).tags || [];
       fill();
       renderBar();
-      if (state.tags.length) run(true);
+      renderSide();
     } catch (error) { failed(error); }
   };
   const close = element("button", "primary", "Close");
