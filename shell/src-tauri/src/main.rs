@@ -3345,6 +3345,13 @@ fn use_index_folder(app: &AppHandle, shell: &Arc<Shell>, folder: &str) -> Result
                 .into());
         }
     }
+    // The bundle's own roots: read before anything switches. It is a warning, not a refusal: a folder can be on a new
+    // drive letter, and Re-pick is the explicit way to bind it.
+    let manifest = index_folder::manifest(&target);
+    let chosen = shell.folders();
+    let (missing, extra): (Vec<String>, Vec<String>) = manifest.as_ref()
+        .map(|value| index_folder::manifest_mismatch(value, &chosen))
+        .unwrap_or_default();
     // The check runs before anything stops: a foreign, truncated or newer index is refused while the old one is
     // still in use, and the error is the helper's own words rather than a search that fails later.
     if existing {
@@ -3376,7 +3383,8 @@ fn use_index_folder(app: &AppHandle, shell: &Arc<Shell>, folder: &str) -> Result
     }
     shell.search.set_launch(shell.search_launch());
     let _ = app.asset_protocol_scope().allow_directory(target.join("previews"), false);
-    Ok(json!({"index": target.display().to_string(), "existing": existing}))
+    Ok(json!({"index": target.display().to_string(), "existing": existing, "manifest": manifest,
+              "missing": missing, "extra": extra}))
 }
 
 /// Picks the folder the model should live in (none when the picker is cancelled).

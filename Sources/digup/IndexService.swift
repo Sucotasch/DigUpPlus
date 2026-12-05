@@ -312,6 +312,26 @@ final class IndexService: @unchecked Sendable {
         return available
     }
 
+    /// The bundle's manifest: the chosen roots and a stable collection id. The shell reads it when the person points
+    /// at this index; it never rewrites the roots from the current settings, so a bundle that travels keeps its own.
+    private func writeManifest() {
+        let file = folder.appendingPathComponent("manifest.json")
+        var collectionId: String?
+        if let data = try? Data(contentsOf: file),
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            collectionId = object["collectionId"] as? String
+        }
+        let object: [String: Any] = [
+            "version": 1,
+            "collectionId": collectionId ?? UUID().uuidString,
+            "roots": main.roots.map(\.path),
+            "features": ["tags", "faces"],
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+        else { return }
+        try? data.write(to: file, options: .atomic)
+    }
+
     private func sync(_ part: Part, changedPaths: [String]? = nil, into newFiles: inout Set<Int64>) {
         let started = Date()
         defer {
@@ -347,6 +367,7 @@ final class IndexService: @unchecked Sendable {
                 faces.follow(moved: summary.movedPaths.map { ($0.from, $0.to, nil, nil) },
                              removed: summary.removedPaths.filter { !FileManager.default.fileExists(atPath: $0) })
             }
+            if !part.code { writeManifest() }
             if summary.queued.count <= newFilesLimit { newFiles.formUnion(summary.queued) }
             // What this sync queued is what the person is waiting for (a folder just added, the first launch): those
             // files read at full speed even while they are at the computer. It outlives the small `newFiles` batch.

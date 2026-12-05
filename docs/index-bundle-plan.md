@@ -1,7 +1,8 @@
 # Index bundle, thumbnails and frozen results
 
-Status: preliminary plan agreed 2026-12-06. Phase 1 is being implemented; later phases follow after
-their tests. This file is the source of truth for the change and for what is deliberately left out.
+Status: preliminary plan agreed 2026-12-06. Phase 1 and the first part of Phase 2 (manifest and comparison) are
+implemented; the relative-path/bind part of Phase 2 and the later phases follow after their tests. This file is the
+source of truth for the change and for what is deliberately left out.
 
 ## Goal
 
@@ -76,10 +77,12 @@ and reconnected with a different drive letter.
 - Exit tests: Move Index keeps People data; Re-pick keeps faces/labels/rejections/scan rows; a wrong
   target still refuses; Rust `index_folder` tests cover the faces file.
 
-### Phase 2 - manifest, roots and relative paths
+### Phase 2 - manifest, roots and relative paths (manifest part done)
 
 - Bundle manifest: `collectionId`, roots (`rootId`, relative path, rules), feature flags, model
-  fingerprint, schema.
+  fingerprint, schema. The helper now writes `manifest.json` with the bundle's own roots and a stable
+  `collectionId`; `Move Index` carries it; `Use Index` compares it with the chosen folders and warns
+  without replacing the settings. Relative paths and automatic bind remain.
 - Index schema: roots table and root-relative file paths (or root id + relative), migration from
   absolute paths.
 - Bind on manual index/folder choice: compare by `collectionId`, else relative paths + size/mtime;

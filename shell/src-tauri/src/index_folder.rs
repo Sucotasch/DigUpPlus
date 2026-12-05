@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 /// Everything that belongs to the index. `-wal`, `-shm` and `-journal` are SQLite's; `stopped-file.json` is the
 /// watchdog's; `costs.json` is what indexing measured for the estimates. Faces and People live in `faces.sqlite`:
 /// moving the index without it would lose them.
-const DATA_FILES: [&str; 14] = [
+const DATA_FILES: [&str; 15] = [
     "index.sqlite", "index.sqlite-wal", "index.sqlite-shm", "index.sqlite-journal",
     "code.sqlite", "code.sqlite-wal", "code.sqlite-shm", "code.sqlite-journal",
     "faces.sqlite", "faces.sqlite-wal", "faces.sqlite-shm", "faces.sqlite-journal",
-    "costs.json", "stopped-file.json",
+    "manifest.json", "costs.json", "stopped-file.json",
 ];
 
 const MOVE_SUFFIX: &str = ".digup-moving";
@@ -24,6 +24,27 @@ const SPACE_MARGIN: u64 = 100 << 20;
 /// The index files that are in `folder` now.
 pub fn data_files(folder: &Path) -> Vec<PathBuf> {
     DATA_FILES.iter().map(|name| folder.join(name)).filter(|path| path.is_file()).collect()
+}
+
+/// The bundle's manifest, when it has one: the chosen roots and the collection id written by an index run.
+pub fn manifest(folder: &Path) -> Option<Value> {
+    let text = std::fs::read_to_string(folder.join("manifest.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Which of the bundle's roots are not chosen, and which chosen folders the bundle does not name. A warning, not a
+/// refusal: a folder can be on another drive letter and Re-pick binds it.
+pub fn manifest_mismatch(manifest: &Value, chosen: &[String]) -> (Vec<String>, Vec<String>) {
+    let roots: Vec<String> = manifest.get("roots").and_then(Value::as_array)
+        .map(|values| values.iter().filter_map(|value| value.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let missing = roots.iter()
+        .filter(|root| !chosen.iter().any(|folder| models::same_path(Path::new(folder), Path::new(root))))
+        .cloned().collect();
+    let extra = chosen.iter()
+        .filter(|folder| !roots.iter().any(|root| models::same_path(Path::new(folder), Path::new(root))))
+        .cloned().collect();
+    (missing, extra)
 }
 
 /// How much the index takes on disk now.
@@ -248,6 +269,20 @@ mod tests {
     }
 
     #[test]
+    fn a_manifest_names_roots_and_a_moved_one_is_a_mismatch() {
+        let manifest = serde_json::json!({"roots": ["C:\\Photos", "D:\\Videos"]});
+        let (missing, extra) = manifest_mismatch(&manifest, &["C:\\Photos".into(), "E:\\Videos".into()]);
+        assert_eq!(missing, vec!["D:\\Videos"]);
+        assert_eq!(extra, vec!["E:\\Videos"]);
+        let (missing, extra) = manifest_mismatch(&manifest, &["C:\\Photos".into(), "D:\\Videos".into()]);
+        assert!(missing.is_empty() && extra.is_empty());
+        // The manifest writes URL paths with `/`; Windows still compares them with the settings' `\`.
+        let slash = serde_json::json!({"roots": ["C:/Photos"]});
+        let (missing, extra) = manifest_mismatch(&slash, &["C:\\Photos".into()]);
+        assert!(missing.is_empty() && extra.is_empty());
+    }
+
+    #[test]
     fn only_the_index_files_are_moved_and_the_old_folder_keeps_strangers() {
         let old = folder("move-old");
         let new = old.parent().unwrap().join(format!("{}-new", old.file_name().unwrap().to_string_lossy()));
@@ -257,6 +292,7 @@ mod tests {
         std::fs::write(old.join("code.sqlite"), b"code").unwrap();
         std::fs::write(old.join("faces.sqlite"), b"faces").unwrap();
         std::fs::write(old.join("faces.sqlite-wal"), b"fwal").unwrap();
+        std::fs::write(old.join("manifest.json"), b"manifest").unwrap();
         std::fs::write(old.join("costs.json"), b"{}").unwrap();
         std::fs::write(old.join("worker.log"), b"log").unwrap();
         std::fs::write(old.join("notes.txt"), b"keep").unwrap();
@@ -265,12 +301,13 @@ mod tests {
 
         let plan = plan(&old, &new);
         assert_eq!(plan["kind"], "move");
-        assert_eq!(copy_to(&old, &new, None).unwrap(), 23);
+        assert_eq!(copy_to(&old, &new, None).unwrap(), 31);
         assert!(new.join("index.sqlite").is_file());
         assert!(new.join("index.sqlite-wal").is_file());
         assert!(new.join("code.sqlite").is_file());
         assert!(new.join("faces.sqlite").is_file(), "People data moves with the index");
         assert!(new.join("faces.sqlite-wal").is_file());
+        assert!(new.join("manifest.json").is_file(), "the bundle keeps its roots");
         assert!(new.join("costs.json").is_file());
         assert!(!new.join("worker.log").exists());
         assert!(!new.join("notes.txt").exists());
@@ -278,6 +315,7 @@ mod tests {
         assert!(cleanup(&old).is_empty());
         assert!(!old.join("index.sqlite").exists());
         assert!(!old.join("faces.sqlite").exists(), "the old copy of People data goes too");
+        assert!(!old.join("manifest.json").exists(), "the old manifest goes too");
         assert!(old.join("worker.log").exists(), "logs are not the index");
         assert!(old.join("notes.txt").exists(), "a stranger is never touched");
         assert!(!old.join("previews").exists(), "previews are remade in the new folder");
