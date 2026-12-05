@@ -115,6 +115,8 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
     /// Renders for previews: two at a time, beside the request loop, each made once per file version.
     private let previews: URL
     private var rendered: [String: String] = [:]
+    /// The source picture's own size for a rendered key: a page or a frame has none.
+    private var renderedSize: [String: (width: Int, height: Int)] = [:]
     /// The keys in the order they were last asked for: the folder is capped, oldest first (see `previewLimit`).
     private var renderedOrder: [String] = []
     private let renderLock = NSLock()
@@ -248,15 +250,28 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                         }
                         reply = try lock.withLock { try faceOp(op, request, store: faceStore!) }
                         if op == "faces_status", let scanned = (reply["scanned"] as? NSNumber)?.intValue {
-                            let images = (try? store.files(under: roots))?.filter {
-                                $0.kind == .image && $0.state == "done"
-                            }.count ?? 0
+                            // Only pictures a face pass will read: a folder with Faces off is not a permanent backlog.
+                            let images = (try? store.facePictureCount(under: roots)) ?? 0
                             reply["total"] = images
                             reply["pending"] = max(0, images - scanned)
                         }
                         // A confirmed person is a `People/…` tag; the change is mirrored after the face store accepted it.
                         switch op {
-                        case "faces_name", "faces_confirm", "faces_not_person", "faces_dissolve":
+                        case "faces_confirm":
+                            let person = (request["person"] as? NSNumber)?.int64Value
+                            if let person {
+                                // Confirming a face puts the person's tag back even if it was removed from this photo
+                                // by hand (the per-file mute), as the People window promises.
+                                if let face = (request["face"] as? NSNumber)?.int64Value,
+                                   let faceStore, let info = try? faceStore.people().first(where: { $0.id == person }),
+                                   let tag = FaceTags.name(of: info),
+                                   let record = try? faceStore.faceRecords(ids: [face]).first,
+                                   let file = try? store.file(at: record.path) {
+                                    try? store.clearFileTagMute(tag, file: file.id)
+                                }
+                                syncPersonTag(person)
+                            }
+                        case "faces_name", "faces_not_person", "faces_dissolve":
                             let person = (reply["person"] as? NSNumber)?.int64Value
                                 ?? (request["person"] as? NSNumber)?.int64Value
                             if let person { syncPersonTag(person) }
@@ -308,17 +323,34 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
         var ids: [Int64] = []
         for person in people {
             guard let current = FaceTags.name(of: person), IndexStore.tagName(current)?.key == oldKey else { continue }
-            try? faceStore.setTagName(person: person.id, new)
+            try? faceStore.setTagName(person: person.id, new, journal: false)
             ids.append(person.id)
         }
         return ids
     }
 
-    /// The people's own tag names before a manager edit, as JSON: the undo puts both databases back together.
-    private func personTagSnapshot() -> String {
-        guard let faceStore, let people = try? faceStore.people() else { return "[]" }
-        let rows: [[String: Any]] = people.map { ["id": $0.id, "tag": $0.tagName ?? NSNull()] }
-        return String(decoding: (try? JSONSerialization.data(withJSONObject: rows)) ?? Data("[]".utf8), as: UTF8.self)
+    /// The people whose tag is this one, before a manager edit changes it.
+    private func personIDsTagged(_ name: String) -> [Int64] {
+        guard let faceStore, let people = try? faceStore.people(), let key = IndexStore.tagName(name)?.key else {
+            return []
+        }
+        return people.filter {
+            FaceTags.name(of: $0).flatMap { IndexStore.tagName($0)?.key } == key
+        }.map(\.id)
+    }
+
+    /// A person's own tag name (nil: their default `People/<name>`), by person id, as a JSON-ready dictionary.
+    private func personTags(_ ids: [Int64]) -> [String: Any] {
+        guard let faceStore, let people = try? faceStore.people() else { return [:] }
+        let wanted = Set(ids)
+        var out: [String: Any] = [:]
+        for person in people where wanted.contains(person.id) { out[String(person.id)] = person.tagName ?? NSNull() }
+        return out
+    }
+
+    private func personUndoJSON(ids: [Int64], before: [String: Any], after: [String: Any]) -> String {
+        let object: [String: Any] = ["ids": ids, "before": before, "after": after]
+        return String(decoding: (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8), as: UTF8.self)
     }
 
     /// The person a tag name belongs to, when it is one: a per-file removal of that tag is a correction to the person.
@@ -505,14 +537,25 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                     guard let undone = try store.undoTagEdit() else {
                         return ["ok": true, "kind": "tags", "undone": NSNull()]
                     }
-                    try store.restoreTags(undone.tags)
+                    let people = (try? JSONSerialization.jsonObject(with: Data(undone.persons.utf8))) as? [String: Any]
+                    let ids = (people?["ids"] as? [NSNumber])?.map(\.int64Value) ?? []
+                    let before = people?["before"] as? [String: Any] ?? [:]
+                    let after = people?["after"] as? [String: Any] ?? [:]
                     if let faceStore = openedFaceStore() {
-                        let rows = (try? JSONSerialization.jsonObject(with: Data(undone.persons.utf8))) as? [[String: Any]] ?? []
-                        for row in rows {
-                            guard let id = (row["id"] as? NSNumber)?.int64Value else { continue }
-                            try faceStore.setTagName(person: id, row["tag"] as? String)
+                        let current = personTags(ids)
+                        guard (current as NSDictionary).isEqual(after as NSDictionary) else {
+                            throw CLIError("a person's tag changed after that edit, so nothing was undone")
                         }
+                        // Compared before the tag rows change: a conflict must leave everything as it was.
+                        try store.restoreTags(undone.tags)
+                        for (id, tag) in before {
+                            guard let person = Int64(id) else { continue }
+                            try faceStore.setTagName(person: person, tag as? String, journal: false)
+                        }
+                    } else {
+                        try store.restoreTags(undone.tags)
                     }
+                    try store.dropTagEdit(id: undone.id)
                     return ["ok": true, "kind": "tags", "undone": undone.detail]
                 }
                 if action == "mute_suggestion" {
@@ -529,11 +572,15 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                     guard let from = request["from"] as? String, let to = request["to"] as? String else {
                         throw CLIError("a rename needs from and to")
                     }
-                    let snapshot = try store.snapshotTags()
-                    let people = personTagSnapshot()
+                    let keys = [from, to]
+                    let beforeTags = try store.snapshotTags(names: keys)
+                    let ids = personIDsTagged(from)
+                    let beforePeople = personTags(ids)
                     let persons = retagPersons(from: from, to: to)
                     try store.renameTag(from, to: to)
-                    try store.logTagEdit(operation: "rename", detail: "\(from) → \(to)", tags: snapshot, persons: people)
+                    try store.logTagEdit(operation: "rename", detail: "\(from) → \(to)",
+                                         before: beforeTags, after: try store.snapshotTags(names: keys),
+                                         persons: personUndoJSON(ids: ids, before: beforePeople, after: personTags(ids)))
                     for person in persons { syncPersonTag(person) }
                     return ["ok": true, "kind": "tags", "results": [["from": from, "to": to, "ok": true]]]
                 }
@@ -541,11 +588,14 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                     guard let name = request["name"] as? String else { throw CLIError("a delete needs a name") }
                     // Deleting a person's tag turns their tag off; the faces and the name stay. Deleting an imported
                     // tag mutes it, so the next scan does not bring it back.
-                    let snapshot = try store.snapshotTags()
-                    let people = personTagSnapshot()
+                    let beforeTags = try store.snapshotTags(names: [name])
+                    let ids = personIDsTagged(name)
+                    let beforePeople = personTags(ids)
                     let persons = retagPersons(from: name, to: "")
                     try store.deleteTag(name)
-                    try store.logTagEdit(operation: "delete", detail: name, tags: snapshot, persons: people)
+                    try store.logTagEdit(operation: "delete", detail: name,
+                                         before: beforeTags, after: try store.snapshotTags(names: [name]),
+                                         persons: personUndoJSON(ids: ids, before: beforePeople, after: personTags(ids)))
                     for person in persons { syncPersonTag(person) }
                     return ["ok": true, "kind": "tags", "results": [["name": name, "ok": true]]]
                 }
@@ -598,8 +648,18 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             for item in request["items"] as? [[String: Any]] ?? [] {
                 let from = item["from"] as? String ?? ""
                 do {
-                    // The row the search showed; a file changed or deleted since then has none.
+                    // The row the search showed; a file changed or deleted since then has none. Its face rows can
+                    // still be there (an older sync left them): they follow the file just the same.
                     guard let row = try store.file(at: from) else {
+                        if kind == "delete" {
+                            faceRemoved.append(from)
+                        } else if let to = item["to"] as? String, !to.isEmpty,
+                                  isCrawled(to, folders: &walkedFolders) {
+                            faceMoved.append((from: from, to: to, size: (item["size"] as? NSNumber)?.int64Value,
+                                              mtime: (item["mtime"] as? NSNumber).map { Int64($0.doubleValue) }))
+                        } else {
+                            faceRemoved.append(from)
+                        }
                         results.append(["from": from, "ok": true, "index": "missing"])
                         continue
                     }
@@ -904,27 +964,39 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                 }
             }
             var reply: [String: Any] = ["image": done]
+            if let size = renderLock.withLock({ renderedSize[key] }), size.width > 0, size.height > 0 {
+                reply["width"] = size.width
+                reply["height"] = size.height
+            }
             if request["data"] as? Bool == true, let bytes = try? Data(contentsOf: URL(fileURLWithPath: done)) {
                 reply["data"] = bytes.base64EncodedString()
             }
             return reply
         }
-        let image = try PreviewImages.make(PreviewImages.Kind(rawValue: kind) ?? .image, of: path, at: loc,
-                                           pixels: pixels, in: previews)
+        let made = try PreviewImages.make(PreviewImages.Kind(rawValue: kind) ?? .image, of: path, at: loc,
+                                          pixels: pixels, in: previews)
+        let image = made.path
         // `data` hands the same JPEG back inline (base64): the web view can't fetch the asset URL (another origin)
         // nor export a canvas it drew it into, and a copy to the clipboard needs the bytes themselves.
         let inline = request["data"] as? Bool == true
         var reply: [String: Any] = ["image": image]
+        if made.width > 0, made.height > 0 {
+            reply["width"] = made.width
+            reply["height"] = made.height
+        }
         if inline, let bytes = try? Data(contentsOf: URL(fileURLWithPath: image)) {
             reply["data"] = bytes.base64EncodedString()
         }
         renderLock.withLock {
             rendered[key] = image
+            if made.width > 0, made.height > 0 { renderedSize[key] = (made.width, made.height) }
+            else { renderedSize.removeValue(forKey: key) }
             renderedOrder.removeAll { $0 == key }
             renderedOrder.append(key)
             while renderedOrder.count > Self.previewLimit, let oldest = renderedOrder.first {
                 renderedOrder.removeFirst()
                 if let path = rendered.removeValue(forKey: oldest) {
+                    renderedSize.removeValue(forKey: oldest)
                     try? FileManager.default.removeItem(atPath: path)
                 }
             }

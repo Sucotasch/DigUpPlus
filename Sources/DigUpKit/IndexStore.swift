@@ -35,7 +35,7 @@ public struct FileRecord: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 17
+    static let schemaVersion: Int64 = 18
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -159,6 +159,7 @@ public final class IndexStore {
             if (1...14).contains(version) { try migrateTagLog() }
             if (1...15).contains(version) { try migrateFacesPictures() }
             if (1...16).contains(version) { try migrateTagAliasSource() }
+            if (1...17).contains(version) { try migrateDirMtimes() }
         }
         try checkPhashRecipe()
     }
@@ -243,6 +244,12 @@ public final class IndexStore {
                 file INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
                 term TEXT NOT NULL,
                 PRIMARY KEY(file, term)
+            );
+            -- A read-only collection's fast start: each folder's own modification date, so an unchanged folder's files
+            -- are not looked at. Not a file cache: only directories, and only for fast-start roots.
+            CREATE TABLE dir_mtimes(
+                path TEXT PRIMARY KEY,
+                mtime REAL NOT NULL
             );
             CREATE VIRTUAL TABLE fts USING fts5(\(Self.ftsColumns));
             INSERT INTO meta(key, value) VALUES('phash_recipe', '\(Phash256.recipe)');
@@ -479,8 +486,14 @@ public final class IndexStore {
             let oldKey = Self.tagName(alias.old)?.key ?? alias.old
             let newKey = Self.tagName(alias.new)?.key ?? alias.new
             guard oldKey != alias.old || newKey != alias.new else { continue }
-            try db.run("INSERT OR IGNORE INTO tag_aliases(old_key, new_key) VALUES(?, ?)", [.text(oldKey), .text(newKey)])
-            try db.run("DELETE FROM tag_aliases WHERE old_key = ?", [.text(alias.old)])
+            if oldKey == alias.old {
+                // Only the target changed: deleting the row here would take the rename with it.
+                try db.run("UPDATE tag_aliases SET new_key = ? WHERE old_key = ?", [.text(newKey), .text(alias.old)])
+            } else {
+                try db.run("INSERT OR IGNORE INTO tag_aliases(old_key, new_key) VALUES(?, ?)",
+                           [.text(oldKey), .text(newKey)])
+                try db.run("DELETE FROM tag_aliases WHERE old_key = ?", [.text(alias.old)])
+            }
         }
         var mutes: [(key: String, file: Int64)] = []
         try db.query("SELECT key, file FROM tag_mutes WHERE key LIKE '%|%'") { mutes.append(($0.text(0) ?? "", $0.int(1))) }
@@ -537,6 +550,18 @@ public final class IndexStore {
         try db.execute("PRAGMA user_version = 17")
     }
 
+    /// Schema 17 → 18: fast start's directory dates. Empty until a fast-start folder is synced; a missing row means
+    /// "no snapshot yet", so the first pass reads the folder normally.
+    private func migrateDirMtimes() throws {
+        try db.execute("""
+            CREATE TABLE IF NOT EXISTS dir_mtimes(
+                path TEXT PRIMARY KEY,
+                mtime REAL NOT NULL
+            );
+            PRAGMA user_version = 18;
+            """)
+    }
+
     /// The fingerprint recipe changed: every stored hash was made the old way, and two recipes together would group
     /// nothing. They go, to be computed again; the pictures and their vectors are untouched.
     private func checkPhashRecipe() throws {
@@ -576,6 +601,81 @@ public final class IndexStore {
                    tagsOnly: row.int(9) != 0, ocrPictures: PictureText(rawValue: row.text(10) ?? "") ?? .screenshots,
                    looksPictures: row.int(12) != 0, asDocument: row.int(13) != 0, ocrScans: row.int(11) != 0,
                    facesPictures: row.int(14) != 0)
+    }
+
+    /// The pictures a face pass would read under these roots: images, done, and allowed by their folder's Faces bit.
+    /// A count for the People window, not the rows themselves (a big library would build thousands of records on every
+    /// progress event).
+    public func facePictureCount(under roots: [String]) throws -> Int {
+        var clauses: [String] = []
+        var values: [SQLValue] = []
+        for root in roots where !roots.contains(where: { FolderSelection.isInside(root, $0) }) {
+            for range in Self.pathRanges(under: root) {
+                clauses.append("(path >= ? AND path < ?)")
+                values.append(.text(range.from))
+                values.append(.text(range.to))
+            }
+        }
+        guard !clauses.isEmpty else { return 0 }
+        var count = 0
+        try db.query("SELECT COUNT(*) FROM files WHERE kind = 'image' AND state = 'done' AND faces_pictures = 1"
+                     + " AND (\(clauses.joined(separator: " OR ")))", values) { count = Int($0.int(0)) }
+        return count
+    }
+
+    /// Whether any row is under this folder: a read-only collection with nothing indexed yet is read once, then left
+    /// alone by the fast-start launch.
+    public func hasFiles(under root: String) throws -> Bool {
+        for range in Self.pathRanges(under: root) {
+            var found = false
+            try db.query("SELECT 1 FROM files WHERE path >= ? AND path < ? LIMIT 1",
+                         [.text(range.from), .text(range.to)]) { _ in found = true }
+            if found { return true }
+        }
+        return false
+    }
+
+    /// The directory dates a fast-start check compares: only the folders under these roots.
+    public func directoryMtimes(under roots: [String]) throws -> [String: Double] {
+        var out: [String: Double] = [:]
+        for root in roots where !roots.contains(where: { FolderSelection.isInside(root, $0) }) {
+            for range in Self.pathRanges(under: root) {
+                try db.query("SELECT path, mtime FROM dir_mtimes WHERE path >= ? AND path < ?",
+                             [.text(range.from), .text(range.to)]) { out[$0.text(0) ?? ""] = $0.double(1) }
+            }
+        }
+        return out
+    }
+
+    /// Records the dates of the folders a sync just walked. Untouched folders keep their older row: the next start
+    /// must still check them.
+    public func setDirectoryMtimes(_ values: [String: Double]) throws {
+        guard !values.isEmpty else { return }
+        try db.transaction {
+            for (path, mtime) in values {
+                try db.run("""
+                    INSERT INTO dir_mtimes(path, mtime) VALUES(?, ?)
+                    ON CONFLICT(path) DO UPDATE SET mtime = excluded.mtime
+                    """, [.text(path), .double(mtime)])
+            }
+        }
+    }
+
+    /// A full sync replaces the snapshot under its roots: a folder that is gone must not keep a date that would make
+    /// the next start trust a missing tree.
+    public func replaceDirectoryMtimes(under roots: [String], with values: [String: Double]) throws {
+        try db.transaction {
+            for root in roots where !roots.contains(where: { FolderSelection.isInside(root, $0) }) {
+                for range in Self.pathRanges(under: root) {
+                    try db.run("DELETE FROM dir_mtimes WHERE path >= ? AND path < ?",
+                               [.text(range.from), .text(range.to)])
+                }
+            }
+            for (path, mtime) in values {
+                try db.run("INSERT OR REPLACE INTO dir_mtimes(path, mtime) VALUES(?, ?)",
+                           [.text(path), .double(mtime)])
+            }
+        }
     }
 
     /// Every file under one of `roots`.
@@ -758,15 +858,6 @@ public final class IndexStore {
         return try effectiveTagKey(key)
     }
 
-    /// Every file carrying at least one tag, in path order: the sidecar export.
-    public func taggedFiles() throws -> [String] {
-        var out: [String] = []
-        try db.query("""
-            SELECT DISTINCT f.path FROM files f JOIN file_tags ft ON ft.file = f.id ORDER BY f.path
-            """) { out.append($0.text(0) ?? "") }
-        return out
-    }
-
     /// The files carrying a tag, newest first: the tag-only list and the engine's tag filter both start here.
     public func taggedIDs(_ name: String) throws -> [Int64] {
         guard let key = try resolvedTagKey(name) else { return [] }
@@ -855,9 +946,12 @@ public final class IndexStore {
             guard let key = Self.tagName(tag)?.key else { return }
             for alias in aliases {
                 guard let aliasKey = Self.tagName(alias)?.key, aliasKey != key else { continue }
+                // Only this person's own row may change: a hand rename (`source = ''`) and another person's alias
+                // keep their target, so naming someone never rewrites a rename the person made themselves.
                 try db.run("""
                     INSERT INTO tag_aliases(old_key, new_key, source) VALUES(?, ?, ?)
                     ON CONFLICT(old_key) DO UPDATE SET new_key = excluded.new_key, source = excluded.source
+                    WHERE tag_aliases.source = excluded.source
                     """, [.text(aliasKey), .text(key), .text(source)])
             }
         }
@@ -928,72 +1022,108 @@ public final class IndexStore {
         }
     }
 
-    /// The tag tables as one JSON snapshot: the manager's Undo restores it, so a rename/delete cannot lose the
-    /// sources, aliases or mutes it touched.
-    public func snapshotTags() throws -> String {
-        var tags: [[String: Any]] = [], fileTags: [[String: Any]] = [], aliases: [[String: Any]] = [], mutes: [[String: Any]] = []
-        try db.query("SELECT id, name, key FROM tags ORDER BY id") {
-            tags.append(["id": $0.int(0), "name": $0.text(1) ?? "", "key": $0.text(2) ?? ""])
-        }
-        try db.query("SELECT file, tag, source FROM file_tags") {
-            fileTags.append(["file": $0.int(0), "tag": $0.int(1), "source": $0.text(2) ?? "user"])
-        }
-        try db.query("SELECT old_key, new_key, source FROM tag_aliases") {
-            aliases.append(["old": $0.text(0) ?? "", "new": $0.text(1) ?? "", "source": $0.text(2) ?? ""])
-        }
-        try db.query("SELECT key, file FROM tag_mutes") {
-            mutes.append(["key": $0.text(0) ?? "", "file": $0.int(1)])
-        }
-        let object: [String: Any] = ["tags": tags, "file_tags": fileTags, "aliases": aliases, "mutes": mutes]
-        return String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+    /// The rows of the tags a manager edit touches - the tag itself, its files, aliases and mutes - as one JSON
+    /// snapshot, keyed by the tag's key rather than its id (a deleted id can be handed to another tag). Undo restores
+    /// only these rows, so tags added since the edit, and their files, stay.
+    public func snapshotTags(names: [String]) throws -> String {
+        let keys = Array(Set(names.compactMap { Self.tagName($0)?.key })).sorted()
+        return try tagSnapshot(keys: keys)
     }
 
-    /// Records the state before a manager edit; the last 20 are kept.
-    public func logTagEdit(operation: String, detail: String, tags: String, persons: String) throws {
+    private func tagSnapshot(keys: [String]) throws -> String {
+        guard !keys.isEmpty else {
+            return String(decoding: try JSONSerialization.data(withJSONObject: ["keys": [String]()],
+                                                                options: [.sortedKeys]), as: UTF8.self)
+        }
+        let marks = Array(repeating: "?", count: keys.count).joined(separator: ",")
+        let arguments = keys.map { SQLValue.text($0) }
+        var tags: [[String: Any]] = [], fileTags: [[String: Any]] = [], aliases: [[String: Any]] = [], mutes: [[String: Any]] = []
+        try db.query("SELECT name, key FROM tags WHERE key IN (\(marks)) ORDER BY key", arguments) {
+            tags.append(["name": $0.text(0) ?? "", "key": $0.text(1) ?? ""])
+        }
+        try db.query("SELECT ft.file, t.key, ft.source FROM file_tags ft JOIN tags t ON t.id = ft.tag"
+                     + " WHERE t.key IN (\(marks)) ORDER BY t.key, ft.file, ft.source", arguments) {
+            fileTags.append(["file": $0.int(0), "key": $0.text(1) ?? "", "source": $0.text(2) ?? "user"])
+        }
+        try db.query("SELECT old_key, new_key, source FROM tag_aliases"
+                     + " WHERE old_key IN (\(marks)) OR new_key IN (\(marks)) ORDER BY old_key, new_key, source",
+                     arguments + arguments) {
+            aliases.append(["old": $0.text(0) ?? "", "new": $0.text(1) ?? "", "source": $0.text(2) ?? ""])
+        }
+        try db.query("SELECT key, file FROM tag_mutes WHERE key IN (\(marks)) ORDER BY key, file", arguments) {
+            mutes.append(["key": $0.text(0) ?? "", "file": $0.int(1)])
+        }
+        let object: [String: Any] = ["keys": keys, "tags": tags, "file_tags": fileTags, "aliases": aliases, "mutes": mutes]
+        return String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
+    }
+
+    /// Records the touched tags before and after a manager edit; the last 20 are kept.
+    public func logTagEdit(operation: String, detail: String, before: String, after: String,
+                           persons: String) throws {
+        let beforeObject: Any = (try? JSONSerialization.jsonObject(with: Data(before.utf8))) ?? [String: Any]()
+        let afterObject: Any = (try? JSONSerialization.jsonObject(with: Data(after.utf8))) ?? [String: Any]()
+        let object: [String: Any] = ["before": beforeObject, "after": afterObject]
+        let tags = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
         try db.run("INSERT INTO tag_log(operation, detail, tags, persons, date) VALUES(?, ?, ?, ?, ?)",
                    [.text(operation), .text(detail), .text(tags), .text(persons), .int(Int64(Date().timeIntervalSince1970))])
         try db.run("DELETE FROM tag_log WHERE id NOT IN (SELECT id FROM tag_log ORDER BY id DESC LIMIT 20)")
     }
 
-    /// The newest manager edit and its snapshots, removed from the log; nil when there is nothing to undo.
-    public func undoTagEdit() throws -> (detail: String, tags: String, persons: String)? {
+    /// The newest manager edit and its snapshots; it stays in the log until the undo has actually been applied, so a
+    /// conflict can be retried after looking at it instead of losing the only way back.
+    public func undoTagEdit() throws -> (id: Int64, detail: String, tags: String, persons: String)? {
         var id: Int64 = 0, detail = "", tags = "", persons = ""
         try db.query("SELECT id, detail, tags, persons FROM tag_log ORDER BY id DESC LIMIT 1") {
             (id, detail, tags, persons) = ($0.int(0), $0.text(1) ?? "", $0.text(2) ?? "", $0.text(3) ?? "")
         }
         guard id > 0 else { return nil }
-        try db.run("DELETE FROM tag_log WHERE id = ?", [.int(id)])
-        return (detail, tags, persons)
+        return (id, detail, tags, persons)
     }
 
-    /// Puts the tag tables back from `snapshotTags`. A file deleted since the snapshot is skipped (its rows would
-    /// fail the foreign key); everything else returns exactly as it was.
+    public func dropTagEdit(id: Int64) throws {
+        try db.run("DELETE FROM tag_log WHERE id = ?", [.int(id)])
+    }
+
+    /// Puts the edited tags back from the logged before/after snapshots, but only when they are still exactly as the
+    /// edit left them: a tag renamed, re-created or given another file since then is a conflict to show, never a merge
+    /// that could throw the newer tags away. A file deleted since the snapshot is skipped.
     public func restoreTags(_ json: String) throws {
-        guard let object = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else {
+        guard let logged = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+              let object = logged["before"] as? [String: Any],
+              let after = logged["after"] as? [String: Any],
+              let keys = object["keys"] as? [String] else {
             throw Database.Failure(message: "the tag undo snapshot is not readable")
+        }
+        guard !keys.isEmpty else { return }
+        let expected = String(decoding: try JSONSerialization.data(withJSONObject: after, options: [.sortedKeys]),
+                              as: UTF8.self)
+        guard try tagSnapshot(keys: keys) == expected else {
+            throw Database.Failure(message: "this tag changed after that edit, so nothing was undone")
         }
         let tags = object["tags"] as? [[String: Any]] ?? []
         let fileTags = object["file_tags"] as? [[String: Any]] ?? []
         let aliases = object["aliases"] as? [[String: Any]] ?? []
         let mutes = object["mutes"] as? [[String: Any]] ?? []
+        let marks = Array(repeating: "?", count: keys.count).joined(separator: ",")
+        let arguments = keys.map { SQLValue.text($0) }
         try db.transaction {
-            try db.run("DELETE FROM file_tags")
-            try db.run("DELETE FROM tags")
-            try db.run("DELETE FROM tag_aliases")
-            try db.run("DELETE FROM tag_mutes")
+            try db.run("DELETE FROM file_tags WHERE tag IN (SELECT id FROM tags WHERE key IN (\(marks)))", arguments)
+            try db.run("DELETE FROM tags WHERE key IN (\(marks))", arguments)
+            try db.run("DELETE FROM tag_aliases WHERE old_key IN (\(marks)) OR new_key IN (\(marks))",
+                       arguments + arguments)
+            try db.run("DELETE FROM tag_mutes WHERE key IN (\(marks))", arguments)
             for tag in tags {
-                try db.run("INSERT INTO tags(id, name, key) VALUES(?, ?, ?)",
-                           [.int((tag["id"] as? NSNumber)?.int64Value ?? 0),
-                            .text(tag["name"] as? String ?? ""), .text(tag["key"] as? String ?? "")])
+                try db.run("INSERT OR IGNORE INTO tags(name, key) VALUES(?, ?)",
+                           [.text(tag["name"] as? String ?? ""), .text(tag["key"] as? String ?? "")])
             }
             for row in fileTags {
                 let file = (row["file"] as? NSNumber)?.int64Value ?? 0
+                guard let tag = try tagIDIfExists(key: row["key"] as? String ?? "") else { continue }
                 var exists = false
                 try db.query("SELECT 1 FROM files WHERE id = ?", [.int(file)]) { _ in exists = true }
                 guard exists else { continue }
                 try db.run("INSERT OR IGNORE INTO file_tags(file, tag, source) VALUES(?, ?, ?)",
-                           [.int(file), .int((row["tag"] as? NSNumber)?.int64Value ?? 0),
-                            .text(row["source"] as? String ?? "user")])
+                           [.int(file), .int(tag), .text(row["source"] as? String ?? "user")])
             }
             for alias in aliases {
                 try db.run("INSERT OR IGNORE INTO tag_aliases(old_key, new_key, source) VALUES(?, ?, ?)",

@@ -1,4 +1,4 @@
-import Foundation
+﻿import Foundation
 import Testing
 @testable import DigUpKit
 
@@ -72,11 +72,15 @@ import Testing
         #expect(try reopened.taggedIDs("Jane") == [photo])
     }
 
-    @Test func theTaggedFilesAreTheSidecarExportSet() throws {
+    @Test func aMigrationKeepsAnAliasWhoseTargetNeededNormalising() throws {
         let store = try IndexStore(directory: folder)
-        let photo = try file(store, "beach.jpg")
-        try store.addTags(["Beach"], toFile: photo)
-        #expect(try store.taggedFiles() == ["/tagquery/beach.jpg"])
+        try store.db.run("INSERT INTO tag_aliases(old_key, new_key) VALUES(?, ?)",
+                         [.text("mary"), .text("People|Jane")])
+        try store.db.execute("PRAGMA user_version = 13")
+        let reopened = try IndexStore(directory: folder)
+        var target: String?
+        try reopened.db.query("SELECT new_key FROM tag_aliases WHERE old_key = 'mary'") { target = $0.text(0) }
+        #expect(target == "people/jane")
     }
 
     @Test func tagSynonymsResolveAShortNameAndSurviveTheSnapshots() throws {
@@ -85,10 +89,14 @@ import Testing
         try store.addTags(["People/Mary Ann"], toFile: photo)
         try store.setFaceSynonyms(person: 7, aliases: ["Mary"], tag: "People/Mary Ann")
         #expect(Set(try store.taggedIDs("Mary")) == [photo])
-        let snapshot = try store.snapshotTags()
+        let before = try store.snapshotTags(names: ["People/Mary Ann"])
         try store.setFaceSynonyms(person: 7, aliases: [], tag: "People/Mary Ann")
         #expect(try store.taggedIDs("Mary").isEmpty)
-        try store.restoreTags(snapshot)
+        let after = try store.snapshotTags(names: ["People/Mary Ann"])
+        try store.logTagEdit(operation: "test", detail: "", before: before, after: after, persons: "{}")
+        let undone = try store.undoTagEdit()
+        #expect(undone != nil)
+        try store.restoreTags(undone!.tags)
         #expect(Set(try store.taggedIDs("Mary")) == [photo])
         // A person's rows go with the person; a hand rename's alias is left alone.
         try store.db.run("INSERT INTO tag_aliases(old_key, new_key, source) VALUES('old', 'sea', '')", [])
@@ -97,6 +105,17 @@ import Testing
         var aliases: [String] = []
         try store.db.query("SELECT old_key FROM tag_aliases ORDER BY old_key") { aliases.append($0.text(0) ?? "") }
         #expect(aliases == ["old"])
+    }
+
+    @Test func aPersonAliasDoesNotRewriteAHandRename() throws {
+        let store = try IndexStore(directory: folder)
+        let photo = try file(store, "hand-rename.jpg")
+        try store.addTags(["People/Mary Ann"], toFile: photo)
+        try store.db.run("INSERT INTO tag_aliases(old_key, new_key, source) VALUES('mary', 'sea', '')", [])
+        try store.setFaceSynonyms(person: 7, aliases: ["Mary"], tag: "People/Mary Ann")
+        var target: String?
+        try store.db.query("SELECT new_key FROM tag_aliases WHERE old_key = 'mary'") { target = $0.text(0) }
+        #expect(target == "sea")
     }
 
     @Test func promptSuggestionsStayDismissedUntilTheTagIsAdded() throws {
@@ -113,20 +132,60 @@ import Testing
         let photo = try file(store, "snapshot.jpg")
         try store.addTags(["Beach"], toFile: photo)
         try store.mutePromptTerm(file: photo, term: "Sunset")
-        let snapshot = try store.snapshotTags()
+        let before = try store.snapshotTags(names: ["Beach", "Sea"])
         try store.renameTag("Beach", to: "Sea")
+        let after = try store.snapshotTags(names: ["Beach", "Sea"])
         #expect(try store.tags(ofFile: photo).map(\.name) == ["Sea"])
-        try store.restoreTags(snapshot)
+        try store.logTagEdit(operation: "rename", detail: "Beach to Sea", before: before, after: after, persons: "{}")
+        let undone = try store.undoTagEdit()
+        #expect(undone != nil)
+        try store.restoreTags(undone!.tags)
         #expect(try store.tags(ofFile: photo).map(\.name) == ["Beach"])
         #expect(try store.promptMutedTerms(file: photo) == ["sunset"])
     }
 
-    @Test func theLastManagerEditIsLoggedAndPopped() throws {
+    @Test func aTagAddedAfterTheSnapshotSurvivesTheUndo() throws {
         let store = try IndexStore(directory: folder)
-        let snapshot = try store.snapshotTags()
-        try store.logTagEdit(operation: "rename", detail: "Beach → Sea", tags: snapshot, persons: "[]")
+        let first = try file(store, "first.jpg")
+        let second = try file(store, "second.jpg")
+        try store.addTags(["Beach"], toFile: first)
+        let before = try store.snapshotTags(names: ["Beach", "Sea"])
+        try store.renameTag("Beach", to: "Sea")
+        try store.addTags(["Holiday"], toFile: second)
+        let after = try store.snapshotTags(names: ["Beach", "Sea"])
+        try store.logTagEdit(operation: "rename", detail: "Beach to Sea", before: before, after: after, persons: "{}")
         let undone = try store.undoTagEdit()
-        #expect(undone?.detail == "Beach → Sea")
+        #expect(undone != nil)
+        try store.restoreTags(undone!.tags)
+        #expect(try store.tags(ofFile: first).map(\.name) == ["Beach"])
+        #expect(try store.tags(ofFile: second).map(\.name) == ["Holiday"])
+    }
+
+    @Test func aTagChangedAfterTheEditIsAConflictNotAnUndo() throws {
+        let store = try IndexStore(directory: folder)
+        let photo = try file(store, "conflict.jpg")
+        let other = try file(store, "other.jpg")
+        try store.addTags(["Beach"], toFile: photo)
+        let before = try store.snapshotTags(names: ["Beach", "Sea"])
+        try store.renameTag("Beach", to: "Sea")
+        let after = try store.snapshotTags(names: ["Beach", "Sea"])
+        try store.addTags(["Sea"], toFile: other)
+        try store.logTagEdit(operation: "rename", detail: "Beach to Sea", before: before, after: after, persons: "{}")
+        let undone = try store.undoTagEdit()
+        #expect(undone != nil)
+        #expect(throws: (any Error).self) { try store.restoreTags(undone!.tags) }
+        #expect(try store.tags(ofFile: photo).map(\.name) == ["Sea"])
+    }
+
+    @Test func theLastManagerEditIsLoggedAndDropped() throws {
+        let store = try IndexStore(directory: folder)
+        let snapshot = try store.snapshotTags(names: ["Beach"])
+        try store.logTagEdit(operation: "rename", detail: "Beach to Sea", before: snapshot, after: snapshot,
+                            persons: "{}")
+        let undone = try store.undoTagEdit()
+        #expect(undone?.detail == "Beach to Sea")
+        #expect(try store.undoTagEdit() != nil)
+        try store.dropTagEdit(id: undone!.id)
         #expect(try store.undoTagEdit() == nil)
     }
 
