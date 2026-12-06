@@ -772,13 +772,12 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
         case "visual_groups":
             // The window's Find similar: which of the pictures it shows look alike (Phash256). Paths come in ranking
             // order, so each group starts with the best-ranked one. A few missing fingerprints are taken here within a
-            // short budget and kept for next time; the window asks again while `pending` is above zero, so the first
-            // query after an upgrade fills in as it goes instead of waiting for a whole-index pass.
+            // short budget and kept for next time; the window offers an explicit "Group the rest" action while
+            // `pending` is above zero, so an old index fills in when asked rather than regrouping under the person.
             let paths = request["paths"] as? [String] ?? []
             let difference = request["difference"] as? Double ?? 6
             var hashes = try store.phashes(for: paths)
-            // Missing fingerprints: a fixed number a call, on a few threads (about a second), kept for next time. The
-            // window asks again while this makes progress, so the first query after an upgrade fills in as it goes.
+            // Missing fingerprints: a fixed number a call, on a few threads (about a second), kept for next time.
             var wanted: [(id: Int64, path: String)] = []
             for path in paths where hashes[path] == nil {
                 guard let file = try store.file(at: path), file.kind == .image || file.kind == .screenshot
@@ -793,8 +792,9 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                 hashes[path] = fingerprint
             }
             let computed = computedHashes.count
-            // `pending`: pictures that have no fingerprint yet and this call made progress on (a picture no reader can
-            // open would otherwise look pending for ever); the window asks again while there are some.
+            // `pending`: pictures that still have no fingerprint and that this call made progress on (a picture no
+            // reader can open would otherwise look pending for ever); the window's "Group the rest" stays while there
+            // are some.
             let pending = computed > 0 ? paths.filter { hashes[$0] == nil }.count : 0
             return ["groups": LookalikeGroups.group(paths: paths, hashes: hashes, difference: difference),
                     "computed": computed, "pending": pending]

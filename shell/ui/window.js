@@ -107,7 +107,6 @@ const state = {
   onlyGroups: false,     // Find similar: leave the pictures that look like nothing else out of the list
   groupDifference: 6,
   groupingPending: 0,
-  groupTries: 0,
   tiered: false,        // the list is the Images filter's cosine layers (visible / weaker / hidden)
   tierCutoffs: null,    // {visible, weak} the layers are cut on (the defaults, or lowered for a low-scale query)
   hidden: [],           // images under the weak cutoff: shown only when their fold is opened
@@ -181,7 +180,6 @@ function run(immediate = false) {
     clearGroups();
     state.groupOpen.clear();
     state.expandAll = false;
-    state.groupTries = 0;
   }
   state.codePhase = null;
   if ((!typed && !tags.length) || (code && (!state.info.hasCode || !text))) {
@@ -439,7 +437,6 @@ function loadMore(auto = false) {
       renderBatch();
       renderPagination();
       syncActiveDescendant();
-      refreshGroups([...pageStrong, ...pageWeak].map((hit) => hit.path));   // a new page can join a group or start one
       requestAnimationFrame(queueVisibleGridThumbs);
       if (debugPending) report();
       // A page can be short after the helper filters moved files: keep filling the viewport while it is still near the
@@ -805,16 +802,15 @@ function clearGroups() {
   state.groups = null;
   state.groupsByPath = null;
   state.groupingPending = 0;
-  state.groupTries = 0;
   state.groupOpen.clear();
   state.expandAll = false;
 }
 
-/// Folding and grouping never change what is chosen or where the cursor is; only the person's own actions do.
-/// The helper's look-alike groups for what the list shows, then a redraw. Pictures an index made before schema 7 has
-/// no fingerprint for get one a few at a time (the helper's short budget), so the window asks again while that makes
-/// progress instead of waiting for a whole-index pass.
-async function refreshGroups(newPaths = null) {
+/// The helper's look-alike groups for what the list shows, then a redraw only if the folds changed. Grouping belongs to
+/// the search that started it: a later page, or fingerprints still being read in the background, never regroupes the
+/// list under the person (that is what made it jump while they were scrolling). The line's button finishes an old
+/// index's fingerprints when asked.
+async function refreshGroups() {
   const token = ++groupToken;
   if (!groupingActive() || !state.hasResults) {
     if (state.groups) {
@@ -836,33 +832,25 @@ async function refreshGroups(newPaths = null) {
     return;
   }
   const generation = state.generation;
-  const knownHeads = new Set((state.groups ?? []).map((group) => group[0]));
-  let computed = 0;
+  const before = state.groups;
   try {
     const reply = await ask({ op: "visual_groups", paths, difference: state.groupDifference });
     if (generation !== state.generation || token !== groupToken) return;
-    // A page may add members to a group that was already here. A group that did not exist before may only use the
-    // page that just arrived: folding rows that were already on screen moved the list under the person and undid
-    // Collapse all; those rows stay single until a new search groups everything again.
-    const fresh = newPaths ? new Set(newPaths) : null;
-    state.groups = (reply.groups || []).filter((group) => !fresh || knownHeads.has(group[0])
-      || group.every((path) => fresh.has(path)));
+    state.groups = reply.groups || [];
     state.groupsByPath = new Map();
     for (const group of state.groups) for (const path of group) state.groupsByPath.set(path, group);
-    // A group discovered by a later page folds like any other unless Expand all is on. If the cursor was on a member
-    // the fold would hide, it steps to the representative (the same rule as folding by hand); opening the whole group
-    // here made the list grow under the person on every page and undid Collapse all.
+    // A fold must not hide the cursor: it steps to the group's representative, the same rule as folding by hand.
     for (const group of state.groups) {
-      if (knownHeads.has(group[0]) || groupOpen(group)) continue;
+      if (groupOpen(group)) continue;
       if (state.selection && group.includes(state.selection) && state.selection !== group[0]) state.selection = group[0];
     }
     state.groupingPending = reply.pending ?? 0;
-    computed = reply.computed ?? 0;
-    state.groupTries += 1;
   } catch {
     if (generation !== state.generation || token !== groupToken) return;
     clearGroups();
   }
+  // Same folds: only the line's count moved, so the cells are not rebuilt.
+  if (sameGroups(before, state.groups)) { renderGroups(); return; }
   const scroll = $content.scrollTop;
   const anchor = scrollAnchor();
   renderContent();
@@ -872,9 +860,14 @@ async function refreshGroups(newPaths = null) {
   renderBatch();
   renderGroups();
   renderStatus();
-  if (computed > 0 && state.groupingPending > 0 && state.groupTries < 40) {
-    setTimeout(() => { if (generation === state.generation) refreshGroups(newPaths); }, 350);
-  }
+}
+
+/// Whether two group lists show the same folds: the same groups, in the same order, with the same members.
+function sameGroups(a, b) {
+  if (!a?.length && !b?.length) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  return a.every((group, at) => group.length === b[at].length
+    && group.every((path, index) => path === b[at][index]));
 }
 
 /// The first result in the viewport and its offset from its top: a regroup that folds a row must put its group's
@@ -995,10 +988,15 @@ function renderGroups() {
         + (folded ? ` · ${folded.toLocaleString()} folded` : " · all shown")
         + (state.onlyGroups ? " · groups only" : "")
         + (chosen ? ` · ${chosen.toLocaleString()} chosen` : "")
-        + (pending ? ` · ${pending.toLocaleString()} getting a fingerprint` : "")
-      : pending ? `${pending.toLocaleString()} pictures are getting a fingerprint`
+        + (pending ? ` · ${pending.toLocaleString()} without a fingerprint` : "")
+      : pending ? `${pending.toLocaleString()} pictures have no fingerprint yet`
       : "No look-alikes grouped";
   $("groups-count").title = chosen ? "Alt+click a picture to clear its look-alike group's selection" : "";
+  // An index made before schema 7 has no fingerprints for some pictures: the button reads them and groups them now,
+  // once, instead of folding rows under the person while they browse.
+  $("groups-more").hidden = !on || !pending;
+  $("groups-more").textContent = "Group the rest";
+  $("groups-more").title = `${pending.toLocaleString()} ${pending === 1 ? "picture has" : "pictures have"} no fingerprint yet`;
   $("groups-expand").hidden = !groups.length || !on;
   $("groups-expand").textContent = anyGroupOpen() ? "Collapse all" : "Expand all";
   // The controls say what the window is doing; the number field keeps what is being typed into it.
@@ -1656,7 +1654,6 @@ function loadHidden() {
       renderSide();
       renderStatus();
       renderBatch();
-      refreshGroups(page.map((hit) => hit.path));   // the tail can hold look-alikes of its own
     })
     .catch((error) => {
       if (generation !== state.generation) return;
@@ -4142,6 +4139,7 @@ $("batch-tc").onclick = () => toTotalCommander(false);
 $("batch-tc-all").onclick = () => toTotalCommander(true);
 
 // Find similar's look-alike line: everything it does sits on it, in plain sight.
+$("groups-more").onclick = () => refreshGroups();
 $("groups-expand").onclick = toggleAllGroups;
 $("group-on").onchange = () => {
   // The line's switch belongs to the mode: Find similar's own, or the "every search" one from Settings.

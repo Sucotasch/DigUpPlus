@@ -1,8 +1,9 @@
 # Index bundle, thumbnails and frozen results
 
-Status: preliminary plan agreed 2026-12-06. Phase 1, the manifest and high-confidence bind of Phase 2, and Phase 3
-thumbnails (images and video/PDF segments) are implemented; relative-path/root-table storage and the later phases
-follow after their tests. This file is the source of truth for the change and for what is deliberately left out.
+Status: preliminary plan agreed 2026-12-06. Phase 1, the manifest and high-confidence bind of Phase 2, Phase 3
+thumbnails (images and video/PDF segments), and Phase 4's frozen list and explicit grouping are implemented;
+relative-path/root-table storage, whole-collection grouping tests and the later phases follow after their tests. This
+file is the source of truth for the change and for what is deliberately left out.
 
 ## Goal
 
@@ -108,11 +109,21 @@ and reconnected with a different drive letter.
   grid has no original reads after its segment is stored. Measured on the real index: 4,208 images,
   4,512 extracted frames, 12,506 page images.
 
-### Phase 4 - frozen results and groups
+### Phase 4 - frozen results and groups (freeze done)
 
-- Snapshot of ranking, groups and thumbnails; no regroup on `loadMore`; no full `renderContent`.
-- Group ids stable; whole available group; explicit expand; stale badge.
-- Global grouping first on the current collection, then large tests; no limits/presets yet.
+- The displayed list is a snapshot: a later page (`Show more`, scroll, the hidden tail) is appended, never
+  regrouped and never redrawn from the top. Confirmed live on the 4,107-image index: loading a page kept
+  the first cell's DOM node, the first 120 paths, the groups and `groupToken` exactly as they were.
+- Grouping belongs to the search that started it. A reply which finds the same folds only updates the line,
+  so `refreshGroups` no longer rebuilds the cells on every answer. There is no background retry loop: an
+  old index's missing fingerprints show as "N without a fingerprint" and a "Group the rest" button
+  finishes them when the person asks, instead of folding rows under them every 350 ms (up to 40 times).
+- Group ids are the ranking-order head path; the group is one result, collapsed by default, expanded only
+  by G/the badge/Expand all. A filter/sort/group change, a new or repeated search, and Refresh start a new
+  snapshot; an edit/delete/move touches only its rows.
+- Still open: global grouping over the whole collection (today the helper groups the loaded page, so a group's
+  later-page members stay single until a new search), the 34.5% distribution measurement, and a stale badge
+  for "the index changed since this search" (the list already appends instead of rerunning).
 - Exit tests: scrolling does not expand/regroup/jump; group expansion is local; counts and pagination
   do not duplicate; 34.5% group distribution measured.
 
