@@ -1638,7 +1638,13 @@ function loadHidden() {
   const offset = state.hiddenOffset;
   state.loadingHidden = true;
   state.hiddenError = null;
+  // Opening the fold and then filling it must not jump the list: the spinner and the appended page redraw the content
+  // twice, so both keep the first visible cell where it was.
+  const anchor = scrollAnchor();
+  const scroll = $content.scrollTop;
   renderContent();
+  $content.scrollTop = scroll;
+  restoreScrollAnchor(anchor);
   ask({ op: "search", q: state.text, code: false, meaning: state.meaning,
         limit, offset,
         ...(state.tags.length ? { tags: state.tags } : {}),
@@ -1652,7 +1658,11 @@ function loadHidden() {
       state.hidden.push(...page);
       state.hiddenOffset = reply.next_offset ?? (offset + (reply.consumed ?? (reply.hits || []).length));
       state.loadingHidden = false;
+      const at = scrollAnchor();
+      const top = $content.scrollTop;
       renderContent();
+      $content.scrollTop = top;
+      restoreScrollAnchor(at);
       renderSide();
       renderStatus();
       renderBatch();
@@ -1661,7 +1671,11 @@ function loadHidden() {
       if (generation !== state.generation) return;
       state.loadingHidden = false;
       state.hiddenError = String(error);
+      const at = scrollAnchor();
+      const top = $content.scrollTop;
       renderContent();
+      $content.scrollTop = top;
+      restoreScrollAnchor(at);
     });
 }
 
