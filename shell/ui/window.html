@@ -18,6 +18,10 @@
           <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/><path d="M7 7 L13 13 M13 7 L7 13"/></svg>
         </button>
       </label>
+      <button class="tool" id="refresh" aria-label="Refresh results" title="Refresh results" disabled>
+        <svg viewBox="0 0 24 24"><path d="M20 11.5a8 8 0 1 1-2.4-5.7"/><path d="M20 4.5 V10 H14.5"/></svg>
+        <span class="dot" id="refresh-dot" aria-hidden="true" hidden></span>
+      </button>
       <button class="tool" id="toggle-view" aria-pressed="false" title="Show as Table" aria-label="Show as Table">
         <svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M3.5 10 H20.5 M9.5 10 V19 M15.5 10 V19"/></svg>
       </button>
@@ -89,8 +93,6 @@
     <span class="ring" id="ring" hidden></span>
     <span class="status-line" id="status-line" title="Indexing status"></span>
     <span class="spacer"></span>
-    <button class="groups-action" id="stale" type="button" hidden
-            title="The index changed since this search; refresh starts a new result set">Index changed — Refresh</button>
     <button class="more-results" id="more-results" hidden></button>
     <span class="more-count" id="more-count" role="status" aria-live="polite" hidden></span>
     <span class="count" id="count"></span>

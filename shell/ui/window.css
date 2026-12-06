@@ -138,6 +138,11 @@ svg { display: block; }
 .tool svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 #more svg { fill: currentColor; stroke: none; }
 .tool[aria-pressed="true"] { color: var(--accent); }
+.tool:disabled { opacity: 0.4; cursor: default; }
+.tool:disabled:hover { background: none; }
+/* Refresh: always in the bar, and a dot when the index moved under the list (the click is the only way to rerun). */
+#refresh { position: relative; }
+#refresh .dot { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 
 .kinds { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
 
@@ -211,8 +216,8 @@ svg { display: block; }
   font: 12px/1.45 ui-monospace, "Cascadia Mono", Consolas, monospace; color: var(--text);
   user-select: text; -webkit-user-select: text; cursor: text; }
 
-/* The Images filter's folds: the hidden tail under the weaker matches is drawn fainter. */
-.hidden-results { opacity: 0.6; }
+/* The Images filter's folds: the hidden tail under the weaker matches was drawn fainter, but a layer the person
+   opened is one they asked to see; the fold and its label say what it is, not the opacity. */
 .tier-note { margin: 0 18px 8px; color: var(--tertiary); font-size: 12px; }
 .weaker-toggle.hidden-more { margin-top: 4px; }
 

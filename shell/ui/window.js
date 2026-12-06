@@ -122,7 +122,7 @@ const state = {
   sort: null,           // the table's column and direction: { key, desc }; null keeps the best match first
   navigated: false,     // the selection was moved by the arrow keys or a click since the last edit: ← → move it then
   generation: 0,
-  stale: false,         // the index changed since this search: a badge, not a redraw
+  stale: false,         // the index changed since this search: a dot on Refresh, not a redraw
   timer: null,
   startupSince: 0,     // when the spinner for the first results went up (the note shows the seconds)
   error: null,
@@ -3962,7 +3962,16 @@ function actions(hit) {
 
 function renderStatus() {
   const app = state.app;
-  $("stale").hidden = !state.stale || !state.hasResults || !(state.query.trim() || state.tags.length);
+  // Refresh is a permanent button and a click is the only way to rerun (no shortcut, so it cannot fire by accident).
+  // The dot says the index moved under this list; the footer keeps the plain status line.
+  const rerunnable = Boolean(state.query.trim() || state.tags.length);
+  const stale = state.stale && state.hasResults && rerunnable;
+  const refresh = $("refresh");
+  refresh.disabled = !rerunnable;
+  $("refresh-dot").hidden = !stale;
+  const label = stale ? "Index changed — refresh results" : "Refresh results";
+  refresh.title = label;
+  refresh.setAttribute("aria-label", label);
   // How old the index is, beside what it holds: "306 files indexed · synced 2 min ago". While indexing it's saying that
   // already. Redrawn every half minute, since the age grows without an event.
   const age = app.activity === "idle" ? indexAge(app.asOf) : "";
@@ -4112,8 +4121,8 @@ $query.addEventListener("focus", () => {
 $query.addEventListener("mousedown", () => { state.navigated = false; });
 $("clear").onmousedown = (event) => event.preventDefault();
 $("clear").onclick = () => setQuery("");
-$("stale").onmousedown = (event) => event.preventDefault();
-$("stale").onclick = () => run(true);
+$("refresh").onmousedown = (event) => event.preventDefault();
+$("refresh").onclick = () => run(true);
 $("toggle-view").onmousedown = (event) => event.preventDefault();
 $("toggle-view").onclick = () => {
   state.view = state.view === "grid" ? "table" : "grid";
@@ -4457,7 +4466,7 @@ tauri.event.listen("state", ({ payload }) => {
   }
   renderStatus();
   // The index can change without the file count changing (Index Now, an edit): the search generation is what the
-  // stale badge watches, so ask every time (loadIndexed throttles itself to two seconds).
+  // Refresh's dot watches that state, so ask every time (loadIndexed throttles itself to two seconds).
   loadIndexed();
 });
 
