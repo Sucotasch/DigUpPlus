@@ -36,6 +36,20 @@ import ImageIO
         }
     }
 
+    /// A picture decoded whole (PNG and the other stb formats) is bounded by its pixels: 80 MP of RGB is ~240 MB.
+    /// Exactly the limit is allowed; a 200 MP file is refused with its size in the note.
+    @Test func aPictureTooLargeToDecodeIsRefusedWithItsSize() throws {
+        try ImageExtractor.checkDecodeSize(400, 240)
+        try ImageExtractor.checkDecodeSize(10_000, 8_000)
+        do {
+            try ImageExtractor.checkDecodeSize(20_000, 10_000)
+            Issue.record("a 200 megapixel picture was accepted")
+        } catch {
+            #expect(String(describing: error).contains("20000×10000"))
+            #expect(String(describing: error).contains("80 megapixels"))
+        }
+    }
+
     @Test func aRenderReportsTheSizeThePictureIsShownAt() throws {
         let made = try PreviewImages.make(.image, of: Self.pictures.appendingPathComponent("pattern-o6.jpg").path,
                                           at: nil, pixels: 64, in: folder)

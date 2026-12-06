@@ -58,6 +58,7 @@ extension ImageExtractor {
         if decodedImage == nil {
             if stbi_info(url.path, &storedWidth, &storedHeight, &channels) != 0 {
                 (width, height) = (Int(storedWidth), Int(storedHeight))
+                try checkDecodeSize(width, height)
                 guard max(width, height) >= minSide else { throw ExtractError.tooSmall(width, height) }
                 guard let decoded = RGBImage.load(url.path) else {
                     throw ExtractError.unreadable("can't decode image")
@@ -110,6 +111,8 @@ extension ImageExtractor {
             throw ExtractError.unreadable("can't decode image")
         }
         guard let image = RGBImage.load(data) else { throw ExtractError.unreadable("can't decode image") }
+        // ffmpeg already decoded it, so this bounds what the helper keeps and re-encodes, not the pipe itself.
+        try checkDecodeSize(image.width, image.height)
         return image
     }
 
@@ -130,6 +133,9 @@ extension ImageExtractor {
             return wic.image.oriented(orientation).graySquare(side: side)
         }
         #endif
+        var checkWidth: Int32 = 0, checkHeight: Int32 = 0, checkChannels: Int32 = 0
+        if stbi_info(path, &checkWidth, &checkHeight, &checkChannels) != 0,
+           Int(checkWidth) * Int(checkHeight) > maxDecodedPixels { return nil }
         guard let image = RGBImage.load(path)?.oriented(orientation) else { return nil }
         return image.graySquare(side: side)
     }

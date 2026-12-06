@@ -3,9 +3,10 @@
 Status: agreed 2026-12-06. Phase 1 (bundle integrity), the manifest and high-confidence bind of Phase 2, Phase 3
 (stored 512 px copies: the real 4,208-image index has 4,203; `digup thumbs` fills an old one; five corrupt JPEGs
 remain), Phase 4 (frozen list, global groups, the 27% series preset and the stale badge) and connected-only ranking
-(the search service sets `IndexStore.scope`) are done. Remaining: relative-path/root-table storage, skipped
-subfolders in the connected counts, large previews/RAM limits, the 300k question (measured on the real index and a
-Youtube import instead), segment backfill and cleanup. This file is the source of truth.
+(the search service sets `IndexStore.scope`) are done. Phase 5's dead-preview retry and decode caps are in; segment
+thumbnails stay on demand (decided 2026-12-06). Remaining: relative-path/root-table storage, skipped subfolders in
+the connected counts, RAM-only large previews, the 300k question (measured on the real index and a Youtube import
+instead) and cleanup. This file is the source of truth.
 
 ## Goal
 
@@ -184,11 +185,15 @@ and reconnected with a different drive letter.
 ### Phase 5 - large previews, video/PDF, scale
 
 - Large previews (hover, side pane above 512 px, full screen) stay on demand. Today they use the session
-  `previews` folder and its 512-file LRU; move them to a small RAM-only budget with no temp/persistent
-  cache, and make every caller retry a dead preview URL (the grid and side pane do; the big view does not).
-- Video/PDF segment thumbnails: 93 stored of the extracted frames/pages; a backfill for the rest (keyed by
-  `(file, loc)`) and a decision on the ~340-680 MB they would add.
-- 50+ MB PNG: max decode size/pixel cap; document the limit.
+  `previews` folder and its 512-file LRU. The big view now retries a dead preview URL through `loadRenderedImage`,
+  as the grid and side pane do. Still open: a RAM-only budget with no temp/persistent cache (decision 5).
+- A picture is decoded whole only up to **80 MP** (`ImageExtractor.maxDecodedPixels`, ~240 MB of RGB); past it the
+  file is `failed` with its size in the note instead of taking the helper's memory. The web view decodes a picture
+  itself only up to **40 MP** (`showsAsIs`, ~120 MB in the page); a bigger one, and any 300 MP PNG already
+  indexed, comes from the helper as a 1024–2048 px preview. Pinned by `ImageTests`.
+- Video/PDF segment thumbnails: 93 stored of the extracted frames/pages, made when a result is first shown and kept
+  (keyed by `(file, loc)`), so a repeated view reads the index. **Decided 2026-12-06: no backfill** — the other
+  ~17k would add ~340–680 MB for a first paint each, and the on-demand copy already makes every later view cheap.
 - Scale: a synthetic 300k is not available; the real index plus an imported `D:\Arx\Software Downloads\Youtube`
   (≈6.8k more pictures) is the largest real collection here. Measured after the import: 12,884 files / 11,005
   pictures; `visual_groups all` over 11k took 5.4 s while it also checked `fileExists` for every picture (removed:
@@ -218,7 +223,7 @@ and reconnected with a different drive letter.
 ## Open decisions
 
 1. 512 vs 640 px grid thumbnails (DPR 3 wants 720).
-2. Video/PDF segment backfill: fill all extracted frames/pages (~340-680 MB) or keep on-demand.
+2. ~~Video/PDF segment backfill~~ — decided 2026-12-06: on demand, no backfill (see Phase 5).
 3. Global groups: the whole connected collection's groups, cached by difference and index generation, with the
    head per snapshot. At 300k the O(n²) comparison needs index-time groups or a banded/LSH pass.
 4. Relative paths/root table vs proving the ≥90% auto-bind is enough.

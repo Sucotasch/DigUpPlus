@@ -41,6 +41,19 @@ enum ImageExtractor {
         var displayedWidth: Int { [5, 6, 7, 8].contains(orientation) ? height : width }
         var displayedHeight: Int { [5, 6, 7, 8].contains(orientation) ? width : height }
     }
+
+    /// The most pixels a picture may have to be decoded in full. PNG and the other formats stb reads go in whole
+    /// (JPEG decodes scaled on Windows and in ImageIO), and a 300 MP picture is ~900 MB of RGB: it would take the
+    /// helper's memory and time for a picture no screen shows. 80 MP is 240 MB, past any camera or scanner here.
+    static let maxDecodedPixels = 80_000_000
+
+    /// Refuses a picture that would be decoded whole: it stays `failed` with this note instead of thrashing the
+    /// machine (a huge PNG is the case this bounds).
+    static func checkDecodeSize(_ width: Int, _ height: Int) throws {
+        guard width > 0, height > 0, width * height > maxDecodedPixels else { return }
+        throw ExtractError.unreadable("this picture is \(width)×\(height), too large to decode "
+            + "(the limit is \(maxDecodedPixels / 1_000_000) megapixels)")
+    }
 }
 
 /// Text recognition in screenshots, for keyword search only: Apple Vision on macOS, nothing elsewhere yet.

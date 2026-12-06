@@ -3508,13 +3508,14 @@ function bigView(hit) {
   }
   const image = element("img");
   image.alt = "";
-  const extension = hit.path.split(".").pop().toLowerCase();
-  if (what[0] === "image" && SHOWN_AS_IS.has(extension)) {
+  if (what[0] === "image" && showsAsIs(hit)) {
     image.src = fileURL(hit.path);
   } else {
     const pixels = Math.round(Math.max(innerWidth, innerHeight) * (window.devicePixelRatio || 1));
-    rendered(hit.path, what[0], what[0] === "pdf" ? bigAt : what[1], pixels)
-      .then((file) => { image.src = fileURL(file); }).catch(() => {});
+    // The session's preview folder is capped (512 files): the URL behind an open view can die with an LRU eviction,
+    // and `loadRenderedImage` asks once more instead of leaving the browser's broken icon.
+    loadRenderedImage(image, hit.path, what[0], what[0] === "pdf" ? bigAt : what[1], pixels, null,
+      (shown) => shown.replaceWith(bigIcon("image", true)));
   }
   image.ondblclick = () => { closeBig(); open(hit); };
   view.append(image);
@@ -4691,7 +4692,7 @@ const previewHost = {
   open: (hit) => { closeBig(); open(hit); },
   renderOf,
   rendered,
-  shownAsIs: (hit) => SHOWN_AS_IS.has(hit.path.split(".").pop().toLowerCase()),
+  shownAsIs: (hit) => showsAsIs(hit),
 };
 
 Peek.init({

@@ -29,6 +29,14 @@ const MOD = isMac ? "⌘" : "Ctrl+";
 const FILE_MANAGER = isMac ? "Finder" : isWindows ? "Explorer" : "Files";
 // Pictures every web view shows as they are; anything else (HEIC, TIFF, RAW…) comes as JPEG from the helper.
 const SHOWN_AS_IS = new Set(["jpg", "jpeg", "png", "gif", "webp", "bmp"]);
+/// The most pixels the web view decodes itself: a 40 MP picture is ~120 MB in the page, and past that a huge PNG
+/// (the case this bounds) can take the window with it. A bigger one comes from the helper as a ~1024–2048 px JPEG.
+const HUGE_PICTURE_PIXELS = 40_000_000;
+function showsAsIs(hit) {
+  if (!SHOWN_AS_IS.has(hit.path.split(".").pop().toLowerCase())) return false;
+  const width = Number(hit.info?.width), height = Number(hit.info?.height);
+  return !(width > 0 && height > 0 && width * height > HUGE_PICTURE_PIXELS);
+}
 const GROUP_OF = { screenshot: "Screenshots", image: "Images", pdf: "Documents", doc: "Documents", video: "Video",
                    audio: "Audio", code: "Code" };
 const KIND_TITLE = { screenshot: "Screenshot", image: "Image", pdf: "PDF", doc: "Document", audio: "Audio",

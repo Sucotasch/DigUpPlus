@@ -301,7 +301,7 @@ function picture(hit) {
   switch (hit.kind) {
     case "image":
     case "screenshot":
-      if (SHOWN_AS_IS.has(extensionOf(hit.path))) image.src = fileURL(hit.path);
+      if (showsAsIs(hit)) image.src = fileURL(hit.path);
       else rendered(hit.path, "image", null, 1024).then((path) => { image.src = fileURL(path); }).catch(() => {});
       return frame;
     case "pdf":
