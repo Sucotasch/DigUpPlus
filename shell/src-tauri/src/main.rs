@@ -1807,17 +1807,13 @@ fn set_totalcmd_new_tab(shell: State<'_, Arc<Shell>>, on: bool) -> Result<(), St
     settings.save(&shell.settings_path).map_err(|error| format!("can't save the settings: {error}"))
 }
 
-/// Settings → Search → the look-alike groups the window draws, as the pages show it.
+/// Settings → Search → the look-alike groups the window draws, as the pages show it. An old 30–35% value has already
+/// been rewritten to 27% by `Settings::load`, so this is always what is stored.
 fn lookalike_json(settings: &Settings) -> Value {
-    // 33% (the old preset), 34.5% (the plan's first value) and the 30% boundary the person tested made huge false
-    // groups on the real 11k index — 168 and 562 pictures of mixed drawings, portraits and full-length photos. 27%
-    // is the series/edit threshold there (largest group 5); a stored 30–35 is the old/test value, not a choice.
-    let stored = settings.lookalike_difference.unwrap_or(6.0);
-    let difference = if (30.0..=35.0).contains(&stored) { 27.0 } else { stored };
     json!({
         "groups": settings.lookalike_groups.unwrap_or(true),
         "everywhere": settings.lookalike_everywhere.unwrap_or(false),
-        "difference": difference.clamp(0.0, 50.0),
+        "difference": settings.lookalike_difference.unwrap_or(6.0).clamp(0.0, 50.0),
     })
 }
 

@@ -185,7 +185,7 @@ impl Settings {
     /// kept as `settings.json.bad`: the choices in it are the person's, and the next save would overwrite them for
     /// good. A file that can't be read at all (permissions) stays where it is; the log line is the only trace.
     pub fn load(path: &Path) -> Settings {
-        match std::fs::read(path) {
+        let mut settings = match std::fs::read(path) {
             Ok(data) => match serde_json::from_slice(&data) {
                 Ok(settings) => settings,
                 Err(error) => {
@@ -205,7 +205,19 @@ impl Settings {
                 }
                 Settings::default()
             }
+        };
+        // One-time correction, written back to the file: the old 33% preset and the plan's 34.5% (and the 30% boundary
+        // the person tested) made false groups on the real collection; 27% is the series/edit threshold. The field must
+        // show what is stored, so this changes the setting itself rather than substituting a value on every read.
+        if let Some(value) = settings.lookalike_difference {
+            if (30.0..=35.0).contains(&value) {
+                settings.lookalike_difference = Some(27.0);
+                if let Err(error) = settings.save(path) {
+                    eprintln!("digup-shell: couldn't save the corrected look-alike difference: {error}");
+                }
+            }
         }
+        settings
     }
 
     /// Written whole to a temporary file first, so a crash never leaves half of it.
@@ -303,6 +315,24 @@ mod tests {
         assert_eq!(Settings::search_settings(0.0, "strict"), (0.5, "strict".to_string()));
         assert_eq!(Settings::search_settings(99.0, "nope"), (5.0, "standard".to_string()));
         assert_eq!(Settings::search_settings(f64::NAN, "loose"), (2.0, "loose".to_string()));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn an_old_lookalike_difference_is_rewritten_once_and_stays_27() {
+        let folder = std::env::temp_dir().join(format!("DigUp-settings-lookalike-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("settings.json");
+        let old = Settings { lookalike_difference: Some(34.5), ..Settings::default() };
+        old.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).lookalike_difference, Some(27.0));
+        // The file itself changed: the next read is 27, not a value substituted on every read.
+        let stored: Settings = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored.lookalike_difference, Some(27.0));
+        // A value the person chose outside the old 30–35 band stays as it is.
+        let own = Settings { lookalike_difference: Some(24.0), ..Settings::default() };
+        own.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).lookalike_difference, Some(24.0));
         let _ = std::fs::remove_dir_all(&folder);
     }
 
