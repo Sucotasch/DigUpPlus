@@ -118,6 +118,8 @@ const state = {
   loadingHidden: false,
   hiddenError: null,
   showsPreview: true,
+  sideMode: "preview",  // the right column: the selected file's preview, or the browser of every tag
+  browserToken: 0,      // the tag browser's counts request, so a late answer for a closed pane is dropped
   view: "grid",         // how the results are shown: a grid of pictures, or a table (code stays a list)
   sort: null,           // the table's column and direction: { key, desc }; null keeps the best match first
   navigated: false,     // the selection was moved by the arrow keys or a click since the last edit: ← → move it then
@@ -609,17 +611,12 @@ function setFilter(key) {
   run(true);
 }
 
-/// A tag chip in the side pane: an exact filter over the whole index, with no query of its own. The field is cleared
-/// because a tag is not a meaning search, and the user can type words after it to narrow further. The kind filter
-/// stays: clicking a tag on an image must not throw the person out of Images.
-function setTag(name) {
-  state.tags = [name];
-  state.query = "";
-  state.like = null;
-  $query.value = "";
-  $("clear").hidden = true;
-  rememberTag(name);
-  run(true);
+/// A tag chip (the file's own, a favourite, a prompt suggestion) or a row in the tag browser: add it to the filter,
+/// or take it out when it is already there. The field keeps its words — a tag narrows the search, it does not replace
+/// it — and the kind filter stays (a tag clicked on an image must not throw the person out of Images).
+function toggleTagFilter(name) {
+  if (state.tags.some((tag) => sameTagName(tag, name))) removeTagFilter(name);
+  else addTagFilter(name);
 }
 
 /// A tag chosen with `#` joins the filter instead of replacing it; several are ANDed.
@@ -2871,6 +2868,13 @@ function centered(...children) {
 let playing = null;   // the audio of the selected result, while it plays
 
 function renderSide() {
+  // The tag browser owns the right column until it is closed (Esc or Back): a selection change or a page append must
+  // not replace it with the preview under the person's hands.
+  if (state.sideMode === "tags") {
+    $side.hidden = !state.showsPreview;
+    $splitter.hidden = $side.hidden;
+    return;
+  }
   stopPlaying();
   // The tag field is rebuilt with the pane; a half-typed tag and its caret stay where they were.
   const active = document.activeElement;
@@ -4046,6 +4050,7 @@ function showMainMenu() {
     ["Index Now", () => invoke("index_now").catch(failed), null, state.app.canIndexNow === true],
     [paused ? "Resume Indexing" : "Pause Indexing", () => invoke("pause_indexing", { paused: !paused }).catch(failed),
      null, folders],
+    ["Tags…", () => tagBrowser()],
     null,
     ["Settings…", () => invoke("open_settings").catch(failed), `${MOD},`],
     ["Download New Version…", () => invoke("open_releases").catch(failed)],
@@ -4133,6 +4138,7 @@ $("toggle-view").onclick = () => {
 $("toggle-preview").onmousedown = (event) => event.preventDefault();
 $("toggle-preview").onclick = () => {
   state.showsPreview = !state.showsPreview;
+  if (!state.showsPreview && state.sideMode === "tags") state.sideMode = "preview";
   updatePreviewButton();
   renderSide();
 };
@@ -4449,6 +4455,13 @@ document.addEventListener("keydown", (event) => {
       return;
     }
     case "Escape":
+      // The tag browser is a pane, not the window: Esc goes back to the preview first, and only the next Escape puts
+      // the window away.
+      if (state.sideMode === "tags" && !$side.hidden) {
+        event.preventDefault();
+        closeTagBrowser();
+        return;
+      }
       // Escape puts the window away and touches nothing else: clearing the selection or the query is an explicit
       // action (Deselect All, the field's cross), never a side effect of putting the window down.
       event.preventDefault();
@@ -4742,8 +4755,8 @@ function tagsBlock(hit) {
   const head = element("div", "tags-head");
   head.append(element("span", "tags-title", "Tags"));
   const manage = element("button", "link", "Manage");
-  manage.title = "Rename or delete tags";
-  manage.onclick = () => tagManager();
+  manage.title = "Every tag: filter by it, rename or delete";
+  manage.onclick = () => tagBrowser();
   head.append(manage);
   const list = element("div", "tag-list", "Loading…");
   const row = element("div", "tag-add-row");
@@ -4784,7 +4797,7 @@ function tagsBlock(hit) {
         + (fromPerson ? " face" : ""), tag.name);
       chip.title = tag.source === "embedded" ? "From the file's metadata"
         : fromPerson ? "From a person" : "Your tag";
-      chip.onclick = () => setTag(tag.name);
+      chip.onclick = () => toggleTagFilter(tag.name);
       const favorite = isFavoriteTag(tag.name);
       const star = element("button", "tag-star" + (favorite ? " on" : ""), favorite ? "\u2605" : "\u2606");
       star.title = favorite ? "Remove from favorites" : "Add to favorites";
@@ -4812,8 +4825,8 @@ function tagsBlock(hit) {
       line.append(element("span", "tag-shortcut-title", title));
       for (const name of names) {
         const chip = element("button", "tag-chip shortcut", name);
-        chip.title = "Show files with this tag";
-        chip.onclick = () => setTag(name);
+        chip.title = "Add this tag to the filter; a second click takes it out";
+        chip.onclick = () => toggleTagFilter(name);
         const plus = element("button", "tag-add-one", "+");
         plus.title = `Add ${name} to ${addTargets()}`;
         plus.setAttribute("aria-label", plus.title);
@@ -4830,8 +4843,8 @@ function tagsBlock(hit) {
       line.append(element("span", "tag-suggested-title", "From the prompt"));
       for (const name of suggested) {
         const chip = element("button", "tag-chip suggested", name);
-        chip.title = "Show files with this tag";
-        chip.onclick = () => setTag(name);
+        chip.title = "Add this tag to the filter; a second click takes it out";
+        chip.onclick = () => toggleTagFilter(name);
         const add = element("button", "tag-add-one", "+");
         add.title = `Add ${name} to ${addTargets()}`;
         add.setAttribute("aria-label", add.title);
@@ -4995,11 +5008,38 @@ async function tagSelected(mode = "add") {
   input.focus();
 }
 
-async function tagManager() {
+/// Every tag in the connected collection, in the right column instead of a sheet over the results: search, tree,
+/// counts and sources, and a row that both filters and holds the edit actions. A click adds the tag to the filter (a
+/// second click takes it out); Rename and Delete live in the row's ⋯ menu.
+async function tagBrowser() {
+  if (state.sideMode === "tags" && $side.querySelector(".tag-browser")) {
+    if (!state.showsPreview) { state.showsPreview = true; updatePreviewButton(); }
+    $side.hidden = false;
+    $splitter.hidden = false;
+    $side.querySelector(".tag-input")?.focus();
+    return;
+  }
+  state.sideMode = "tags";
+  if (!state.showsPreview) { state.showsPreview = true; updatePreviewButton(); }
+  stopPlaying();
+  const token = ++state.browserToken;
   let tags = [];
-  try { tags = (await ask({ op: "tag_counts" })).tags || []; } catch (error) { failed(error); return; }
-  const box = element("div", "modal-box tag-manager");
-  box.append(element("h2", "", "Tags"));
+  try {
+    tags = (await ask({ op: "tag_counts" })).tags || [];
+  } catch (error) {
+    state.sideMode = "preview";   // the preview keeps its pane if the counts can't come in
+    failed(error);
+    return;
+  }
+  if (token !== state.browserToken || state.sideMode !== "tags") return;
+  const box = element("div", "tag-browser");
+  const head = element("div", "tag-browser-head");
+  head.append(element("h2", "", "Tags"));
+  const back = element("button", "link", "Back to preview");
+  back.title = "Close the tag browser (Esc)";
+  back.onclick = () => closeTagBrowser();
+  head.append(back);
+  box.append(head);
   const search = element("input", "tag-input");
   search.placeholder = "Filter tags";
   search.setAttribute("aria-label", "Filter tags");
@@ -5062,7 +5102,8 @@ async function tagManager() {
         else if (!source.startsWith("face:")) sourceParts.push(`${count} yours`);
       }
       const sourceText = sourceParts.join(" · ");
-      const name = element("span", "tag-manager-name", tag.name);
+      const name = element("button", "tag-manager-name", tag.name);
+      name.type = "button";
       const text = element("div", "tag-manager-text");
       text.append(name, element("div", "tag-manager-sources", sourceText));
       const count = element("span", "tag-manager-count", String(tag.count));
@@ -5125,7 +5166,33 @@ async function tagManager() {
           if (wasActive) run(true); else renderSide();
         } catch (error) { failed(error); }
       };
-      row.append(star, text, count, rename, remove);
+      const more = element("button", "tag-more", "\u22EF");
+      more.title = "Rename or delete";
+      more.setAttribute("aria-label", `Rename or delete ${tag.name}`);
+      more.onmousedown = (event) => event.preventDefault();
+      more.onclick = (event) => {
+        event.stopPropagation();
+        const rect = more.getBoundingClientRect();
+        showMenu(Math.min(innerWidth - 170, rect.right - 170), rect.bottom + 2,
+                 [["Rename\u2026", () => rename.click()], ["Delete\u2026", () => remove.click()]]);
+      };
+      // The row (and its name button) is the filter: a click adds the tag, a second click takes it out. The star
+      // and ⋯ are buttons of their own and keep their actions.
+      const active = () => state.tags.some((name) => sameTagName(name, tag.name));
+      const paint = () => {
+        const on = active();
+        row.classList.toggle("active", on);
+        name.setAttribute("aria-pressed", String(on));
+      };
+      paint();
+      name.title = "Add this tag to the filter; a second click takes it out";
+      name.onclick = (event) => { event.stopPropagation(); toggleTagFilter(tag.name); paint(); };
+      row.onclick = (event) => {
+        if (event.target.closest("button, input")) return;
+        toggleTagFilter(tag.name);
+        paint();
+      };
+      row.append(star, text, count, more);
       list.append(row);
     }
   };
@@ -5156,11 +5223,21 @@ async function tagManager() {
       renderSide();
     } catch (error) { failed(error); }
   };
-  const close = element("button", "primary", "Close");
-  close.onclick = hideModal;
+  const close = element("button", "primary", "Back to preview");
+  close.onclick = () => closeTagBrowser();
   actions.append(undo, close);
   box.append(list, actions);
-  showModal(box);
+  $side.replaceChildren(box);
+  $side.hidden = false;
+  $splitter.hidden = false;
+  search.focus();
+}
+
+/// Back from the tag browser to the selected file's preview; Esc does the same.
+function closeTagBrowser() {
+  if (state.sideMode !== "tags") return;
+  state.sideMode = "preview";
+  renderSide();
 }
 
 /// The tags a person uses most: favorites are chosen explicitly, recent ones move to the front when used. They are a

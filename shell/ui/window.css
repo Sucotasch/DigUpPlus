@@ -206,6 +206,23 @@ svg { display: block; }
 /* Everything under the picture keeps its size; the picture takes the height that's left. */
 .side > :not(.preview-picture) { flex: none; }
 
+/* The tag browser in the right column (Manage, More → Tags…): the list scrolls under a fixed search, and the row
+   itself is the filter. The selector beats `.side > :not(...)` above so the pane takes the height instead. */
+.side > .tag-browser { flex: 1 1 auto; min-height: 0; }
+.tag-browser { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.tag-browser-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.tag-browser-head h2 { font-size: 13px; margin: 0; }
+.tag-browser .tag-manager-list { max-height: none; flex: 1 1 auto; overflow: auto; }
+.tag-browser .tag-manager-row { border-radius: 6px; padding: 3px 5px; cursor: pointer; }
+.tag-browser .tag-manager-row:hover { background: var(--fill); }
+.tag-browser .tag-manager-row.active { background: var(--fill-strong); }
+.tag-browser .tag-manager-row.tag-manager-heading { cursor: default; background: none; }
+.tag-browser button.tag-manager-name { width: 100%; border: 0; background: none; color: inherit; font: inherit;
+                                        text-align: left; padding: 0; cursor: pointer; }
+.tag-more { border: 0; background: none; color: var(--secondary); font-size: 15px; line-height: 1; padding: 2px 4px;
+            border-radius: 5px; }
+.tag-more:hover { background: var(--fill); }
+
 /* The words OCR read on a picture (or a scanned page), under the facts: a line naming them, and the text itself —
    selectable, with Copy all beside the label. Nothing at all for a file without a reading. */
 .ocr-slot:empty { display: none; }
