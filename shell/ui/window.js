@@ -1462,6 +1462,7 @@ const thumbnails = new IntersectionObserver((entries) => {
     const [kind, loc, pixels] = JSON.parse(image.dataset.render);
     const path = image.closest("[data-path]").dataset.path;
     if (kind === "image") { queueThumb(path, image); return; }
+    if (kind === "video" || kind === "pdf") { queueSegmentThumb(path, kind, loc, image); return; }
     loadRenderedImage(image, path, kind, loc, pixels,
       (file) => { if (image.isConnected) image.closest("[data-path]").dataset.thumb = file; },
       (shown) => shown.replaceWith(bigIcon(kind === "image" ? "image" : kind, true)));
@@ -1503,6 +1504,42 @@ async function flushThumbs() {
   if (thumbBatches.size) thumbTimer = setTimeout(flushThumbs, 40);
 }
 
+const segmentBatches = new Map();   // "path|loc" -> { path, kind, loc, images }
+let segmentTimer = 0;
+
+function queueSegmentThumb(path, kind, loc, image) {
+  const key = `${path}|${loc}`;
+  if (!segmentBatches.has(key)) segmentBatches.set(key, { path, kind, loc, images: new Set() });
+  segmentBatches.get(key).images.add(image);
+  if (!segmentTimer) segmentTimer = setTimeout(flushSegmentThumbs, 40);
+}
+
+async function flushSegmentThumbs() {
+  segmentTimer = 0;
+  const keys = [...segmentBatches.keys()].slice(0, 60);
+  if (!keys.length) return;
+  const waiting = new Map(keys.map((key) => [key, segmentBatches.get(key)]));
+  for (const key of keys) segmentBatches.delete(key);
+  const segments = [...waiting.values()].map((entry) => ({ path: entry.path, loc: entry.loc }));
+  try {
+    const reply = await ask({ op: "segment_thumbs", segments });
+    const got = new Map((reply.segments || []).map((item) => [`${item.path}|${item.loc}`, item]));
+    for (const [key, entry] of waiting) {
+      const thumb = got.get(key);
+      for (const image of entry.images) {
+        if (!image.isConnected) continue;
+        if (thumb?.data) image.src = `data:image/jpeg;base64,${thumb.data}`;
+        else image.replaceWith(bigIcon(entry.kind, true));
+      }
+    }
+  } catch {
+    for (const entry of waiting.values()) {
+      for (const image of entry.images) if (image.isConnected) image.replaceWith(bigIcon(entry.kind, true));
+    }
+  }
+  if (segmentBatches.size) segmentTimer = setTimeout(flushSegmentThumbs, 40);
+}
+
 /// The observer can miss cells while a full render is replacing the grid (and the old pending images are gone);
 /// queue whatever is actually near the viewport after a render. The Set makes a second observer hit harmless.
 function queueVisibleGridThumbs() {
@@ -1512,7 +1549,10 @@ function queueVisibleGridThumbs() {
     const rect = image.getBoundingClientRect();
     if (rect.bottom < box.top - 300 || rect.top > box.bottom + 300) continue;
     const path = image.closest("[data-path]")?.dataset.path;
-    if (path) queueThumb(path, image);
+    if (!path) continue;
+    const [kind, loc] = JSON.parse(image.dataset.render);
+    if (kind === "image") queueThumb(path, image);
+    else if (kind === "video" || kind === "pdf") queueSegmentThumb(path, kind, loc, image);
   }
 }
 

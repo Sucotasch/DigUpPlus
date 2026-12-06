@@ -1,8 +1,8 @@
 # Index bundle, thumbnails and frozen results
 
-Status: preliminary plan agreed 2026-12-06. Phase 1, the manifest and high-confidence bind of Phase 2, and the
-image part of Phase 3 are implemented; video/PDF segment thumbnails, relative-path/root-table storage and the later
-phases follow after their tests. This file is the source of truth for the change and for what is deliberately left out.
+Status: preliminary plan agreed 2026-12-06. Phase 1, the manifest and high-confidence bind of Phase 2, and Phase 3
+thumbnails (images and video/PDF segments) are implemented; relative-path/root-table storage and the later phases
+follow after their tests. This file is the source of truth for the change and for what is deliberately left out.
 
 ## Goal
 
@@ -93,17 +93,20 @@ and reconnected with a different drive letter.
 - Exit tests: move collection+bundle to another disk/letter with no rescan; move only the folder and
   bind; missing video root leaves the collection recognized; read-only media has a defined path.
 
-### Phase 3 - thumbnails (image part done)
+### Phase 3 - thumbnails (done for images; video/PDF segments now stored too)
 
-- `thumbs.sqlite`/sharded store in the bundle; 512 px WebP for every image/screenshot; 512 px for
-  extracted `frame`/`page_image` segments. Images now use a `thumbnails` table in `index.sqlite`
-  (schema 19): the indexer writes a 512 px JPEG from the prepared picture; an older index fills it on
-  the first `thumbs` request and keeps it. Video/PDF segment thumbnails are still on demand.
-- Batch API per page; UI asks once for 120-300 thumbnails; data URLs. The grid now batches up to 60
-  paths, with a visible-view fallback after a render.
+- `thumbnails` in `index.sqlite` (schema 19) for images/screenshots: the indexer writes a 512 px
+  JPEG from the prepared picture; an older index fills it on the first `thumbs` request and keeps it.
+- `segment_thumbnails` (schema 20) for the extracted video frames and PDF page images, keyed by
+  `(file, loc)`; the indexer writes them from the already extracted frame/page, an older index fills
+  them on the first `segment_thumbs` request. Video/PDF hits at a page/frame now use this grid
+  thumbnail, not a fresh render.
+- Batch API per page: `thumbs` for images, `segment_thumbs` for video/PDF; the window requests up to 60
+  at a time as data URLs. The grid no longer asks for one helper render per cell.
 - Backfill existing bundle on demand; no previews deletion on search-service start.
 - Exit tests: scrolling reads only thumbnails; HDD bytes/page measured; quality not worse; video/PDF
-  grid has no original reads (not yet).
+  grid has no original reads after its segment is stored. Measured on the real index: 4,208 images,
+  4,512 extracted frames, 12,506 page images.
 
 ### Phase 4 - frozen results and groups
 

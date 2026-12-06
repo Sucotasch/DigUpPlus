@@ -765,6 +765,10 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             // The grid's small copies, one batch per page: the index already has them for images indexed after
             // schema 19; an older index makes them here once and keeps them.
             return try thumbnails(paths: request["paths"] as? [String] ?? [])
+        case "segment_thumbs":
+            // The same for a video frame or PDF page: keyed by the hit's `loc`, so the grid never renders the source
+            // again once the frame/page has been seen.
+            return try segmentThumbnails(segments: request["segments"] as? [[String: Any]] ?? [])
         case "visual_groups":
             // The window's Find similar: which of the pictures it shows look alike (Phash256). Paths come in ranking
             // order, so each group starts with the best-ranked one. A few missing fingerprints are taken here within a
@@ -977,6 +981,35 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                                "data": thumb.bytes.base64EncodedString()]
         }
         return ["thumbs": out]
+    }
+
+    /// Video frames and PDF pages: stored by `(file, loc)`; a missing one is rendered at 512 px once and kept.
+    private func segmentThumbnails(segments: [[String: Any]]) throws -> [String: Any] {
+        var out: [[String: Any]] = []
+        for item in segments.prefix(60) {
+            guard let path = item["path"] as? String,
+                  let loc = (item["loc"] as? NSNumber)?.doubleValue,
+                  let file = try store.file(at: path),
+                  file.kind == .video || file.kind == .pdf else { continue }
+            var thumb = try store.segmentThumbnail(file: file.id, loc: loc)
+            if thumb?.recipe != IndexStore.thumbnailRecipe {
+                let kind: PreviewImages.Kind = file.kind == .video ? .video : .pdf
+                if let made = try? PreviewImages.make(kind, of: path, at: loc, pixels: 512, in: previews) {
+                    if let bytes = try? Data(contentsOf: URL(fileURLWithPath: made.path)) {
+                        thumb = IndexStore.Thumbnail(width: made.width, height: made.height,
+                                                     recipe: IndexStore.thumbnailRecipe, bytes: bytes)
+                        try? store.setSegmentThumbnail(file: file.id, loc: loc, width: made.width,
+                                                       height: made.height, recipe: IndexStore.thumbnailRecipe,
+                                                       bytes: bytes)
+                    }
+                    try? FileManager.default.removeItem(atPath: made.path)
+                }
+            }
+            guard let thumb else { continue }
+            out.append(["path": path, "loc": loc, "width": thumb.width, "height": thumb.height,
+                        "data": thumb.bytes.base64EncodedString()])
+        }
+        return ["segments": out]
     }
 
     private func render(_ request: [String: Any]) throws -> [String: Any] {

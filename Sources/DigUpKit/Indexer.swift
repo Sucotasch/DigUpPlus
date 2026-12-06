@@ -910,6 +910,17 @@ public final class Indexer {
         }
     }
 
+    /// One 512 px grid thumbnail from a prepared picture/frame/page, kept with the index. Nil only when the small copy
+    /// cannot be made: the grid then falls back to the on-demand render.
+    private func makeThumbnail(_ path: String) -> IndexStore.Thumbnail? {
+        guard let made = try? PreviewImages.make(.image, of: path, at: nil, pixels: 512, in: scratch)
+        else { return nil }
+        defer { try? FileManager.default.removeItem(atPath: made.path) }
+        guard let bytes = try? Data(contentsOf: URL(fileURLWithPath: made.path)) else { return nil }
+        return IndexStore.Thumbnail(width: made.width, height: made.height,
+                                    recipe: IndexStore.thumbnailRecipe, bytes: bytes)
+    }
+
     private func images(_ batch: [FileRecord], screenshot: Bool, ready: [ReadyImage],
                         results: inout [(String, String?)]) throws {
         guard !ready.isEmpty else { return }
@@ -918,14 +929,9 @@ public final class Indexer {
                                              budget: screenshot ? options.screenshotBudget : options.photoBudget)
         // The grid's own small copy, made from the prepared picture before the scratch folder goes. This is the read
         // that makes scrolling cheap later; a failure only leaves the on-demand path.
-        var thumbs: [Int: (width: Int, height: Int, bytes: Data)] = [:]
+        var thumbs: [Int: IndexStore.Thumbnail] = [:]
         for (position, item) in ready.enumerated() where vectors[position].vector != nil {
-            guard let made = try? PreviewImages.make(.image, of: item.image.path, at: nil, pixels: 512, in: scratch)
-            else { continue }
-            if let bytes = try? Data(contentsOf: URL(fileURLWithPath: made.path)) {
-                thumbs[item.slot] = (made.width, made.height, bytes)
-            }
-            try? FileManager.default.removeItem(atPath: made.path)
+            if let thumb = makeThumbnail(item.image.path) { thumbs[item.slot] = thumb }
         }
         try store.db.transaction {
             for (position, item) in ready.enumerated() {
@@ -950,7 +956,7 @@ public final class Indexer {
                 try store.finish(file.id, state: "done", info: info)
                 if let thumb = thumbs[item.slot] {
                     try store.setThumbnail(file: file.id, width: thumb.width, height: thumb.height,
-                                           recipe: IndexStore.thumbnailRecipe, bytes: thumb.bytes)
+                                           recipe: thumb.recipe, bytes: thumb.bytes)
                 }
                 results[item.slot] = ("done", item.ocr.isEmpty ? nil : "ocr \(item.ocr.count) chars")
             }
@@ -996,6 +1002,7 @@ public final class Indexer {
                 Prompts.document(title: title, text: String($0.garbled!.prefix(4000)))
             })
         }
+        let pageThumbs = imagePages.map { page in page.imagePath.flatMap(makeThumbnail) }
         try store.db.transaction {
             if storesDocument {
                 // Meaning only: the garbled words are never shown or matched against what you type.
@@ -1014,6 +1021,12 @@ public final class Indexer {
                     try store.addSegment(file: file.id, kind: .pageImage, modality: .image, loc: Double(page.number),
                                          excerpt: pageText.isEmpty ? nil : excerpt(pageText), text: pageText,
                                          vector: embedding.vector)
+                }
+            }
+            for (index, page) in imagePages.enumerated() {
+                if let thumb = pageThumbs[index] {
+                    try store.setSegmentThumbnail(file: file.id, loc: Double(page.number), width: thumb.width,
+                                                  height: thumb.height, recipe: thumb.recipe, bytes: thumb.bytes)
                 }
             }
             for page in ocrPages {
@@ -1160,10 +1173,15 @@ public final class Indexer {
         let worker = try fullWorker()
         let frameVectors = try worker.embedImages(frames.map(\.path), budget: options.frameBudget)
         let soundVectors = try worker.embedAudio(sound.map(\.path))
+        let frameThumbs = frames.map { makeThumbnail($0.path) }
         try store.db.transaction {
-            for (frame, embedding) in zip(frames, frameVectors) {
+            for (index, (frame, embedding)) in zip(frames, frameVectors).enumerated() {
                 try store.addSegment(file: file.id, kind: .frame, modality: .image, loc: frame.start,
                                      locEnd: frame.end, vector: embedding.vector)
+                if let thumb = frameThumbs[index] {
+                    try store.setSegmentThumbnail(file: file.id, loc: frame.start, width: thumb.width,
+                                                  height: thumb.height, recipe: thumb.recipe, bytes: thumb.bytes)
+                }
             }
             for (piece, embedding) in zip(sound, soundVectors) {
                 try store.addSegment(file: file.id, kind: .audio, modality: .audio, loc: piece.start,

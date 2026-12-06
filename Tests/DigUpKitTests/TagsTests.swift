@@ -23,7 +23,7 @@ import Testing
         let store = try IndexStore(directory: folder)
         var version: Int64 = 0
         try store.db.query("PRAGMA user_version") { version = $0.int(0) }
-        #expect(version == 19)
+        #expect(version == 20)
         let first = try file(store, "a.jpg", inode: 1)
         let second = try file(store, "b.jpg", inode: 2)
         try store.addTags(["Game", "game", "White Space"], toFile: first)
@@ -133,10 +133,14 @@ import Testing
         try store.setThumbnail(file: id, width: 512, height: 400, recipe: IndexStore.thumbnailRecipe, bytes: bytes)
         #expect(try store.thumbnail(file: id)?.width == 512)
         #expect(try store.thumbnails(files: [id])[id]?.bytes == bytes)
+        try store.setSegmentThumbnail(file: id, loc: 3, width: 512, height: 288,
+                                      recipe: IndexStore.thumbnailRecipe, bytes: bytes)
+        #expect(try store.segmentThumbnail(file: id, loc: 3)?.height == 288)
 
         // A changed picture's old thumbnail is stale until the next indexing pass writes a new one.
         try store.touch("/tags/thumb.jpg", size: 11, mtime: 2, inode: 1, device: 1, width: 10, height: 10)
         #expect(try store.thumbnail(file: id) == nil)
+        #expect(try store.segmentThumbnail(file: id, loc: 3) == nil)
 
         try store.setThumbnail(file: id, width: 512, height: 400, recipe: IndexStore.thumbnailRecipe, bytes: bytes)
         try store.delete(id)

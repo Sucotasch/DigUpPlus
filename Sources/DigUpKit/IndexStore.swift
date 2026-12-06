@@ -35,7 +35,7 @@ public struct FileRecord: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 19
+    static let schemaVersion: Int64 = 20
     /// The grid thumbnail recipe; a change makes every stored thumbnail stale and a new one is made on demand.
     public static let thumbnailRecipe = "jpeg-512/1"
 
@@ -176,6 +176,7 @@ public final class IndexStore {
             if (1...16).contains(version) { try migrateTagAliasSource() }
             if (1...17).contains(version) { try migrateDirMtimes() }
             if (1...18).contains(version) { try migrateThumbnails() }
+            if (1...19).contains(version) { try migrateSegmentThumbnails() }
         }
         try checkPhashRecipe()
     }
@@ -275,6 +276,16 @@ public final class IndexStore {
                 height INTEGER NOT NULL,
                 recipe TEXT NOT NULL,
                 bytes BLOB NOT NULL
+            );
+            -- A video frame's or PDF page's small picture, for the grid hit that points at that moment/page.
+            CREATE TABLE segment_thumbnails(
+                file INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+                loc REAL NOT NULL,
+                width INTEGER NOT NULL,
+                height INTEGER NOT NULL,
+                recipe TEXT NOT NULL,
+                bytes BLOB NOT NULL,
+                PRIMARY KEY(file, loc)
             );
             CREATE VIRTUAL TABLE fts USING fts5(\(Self.ftsColumns));
             INSERT INTO meta(key, value) VALUES('phash_recipe', '\(Phash256.recipe)');
@@ -602,6 +613,22 @@ public final class IndexStore {
             """)
     }
 
+    /// Schema 19 → 20: the grid thumbnails of video frames and PDF pages, keyed by the hit's `loc`.
+    private func migrateSegmentThumbnails() throws {
+        try db.execute("""
+            CREATE TABLE IF NOT EXISTS segment_thumbnails(
+                file INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+                loc REAL NOT NULL,
+                width INTEGER NOT NULL,
+                height INTEGER NOT NULL,
+                recipe TEXT NOT NULL,
+                bytes BLOB NOT NULL,
+                PRIMARY KEY(file, loc)
+            );
+            PRAGMA user_version = 20;
+            """)
+    }
+
     /// The fingerprint recipe changed: every stored hash was made the old way, and two recipes together would group
     /// nothing. They go, to be computed again; the pictures and their vectors are untouched.
     private func checkPhashRecipe() throws {
@@ -785,6 +812,30 @@ public final class IndexStore {
 
     public func deleteThumbnail(file id: Int64) throws {
         try db.run("DELETE FROM thumbnails WHERE file = ?", [.int(id)])
+    }
+
+    /// The stored grid thumbnail of one video frame or PDF page of this file.
+    public func segmentThumbnail(file id: Int64, loc: Double) throws -> Thumbnail? {
+        var found: Thumbnail?
+        try db.query("SELECT width, height, recipe, bytes FROM segment_thumbnails WHERE file = ? AND loc = ?",
+                     [.int(id), .double(loc)]) {
+            found = Thumbnail(width: Int($0.int(0)), height: Int($0.int(1)), recipe: $0.text(2) ?? "",
+                              bytes: $0.blob(3) ?? Data())
+        }
+        return found
+    }
+
+    public func setSegmentThumbnail(file id: Int64, loc: Double, width: Int, height: Int, recipe: String,
+                                    bytes: Data) throws {
+        try db.run("""
+            INSERT INTO segment_thumbnails(file, loc, width, height, recipe, bytes) VALUES(?, ?, ?, ?, ?, ?)
+            ON CONFLICT(file, loc) DO UPDATE SET width = excluded.width, height = excluded.height,
+                recipe = excluded.recipe, bytes = excluded.bytes
+            """, [.int(id), .double(loc), .int(Int64(width)), .int(Int64(height)), .text(recipe), .blob(bytes)])
+    }
+
+    public func deleteSegmentThumbnails(file id: Int64) throws {
+        try db.run("DELETE FROM segment_thumbnails WHERE file = ?", [.int(id)])
     }
 
     // MARK: Tags
@@ -1458,6 +1509,7 @@ public final class IndexStore {
                   .text("\(width)"), .text("\(height)"), .int(id)])
         // The picture's pixels changed: its grid thumbnail is stale until the next indexing pass makes a new one.
         try db.run("DELETE FROM thumbnails WHERE file = ?", [.int(id)])
+        try db.run("DELETE FROM segment_thumbnails WHERE file = ?", [.int(id)])
         return true
     }
 
@@ -1470,6 +1522,7 @@ public final class IndexStore {
         try db.transaction {
             try db.run("DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE file = ?)", [.int(id)])
             try db.run("DELETE FROM thumbnails WHERE file = ?", [.int(id)])
+            try db.run("DELETE FROM segment_thumbnails WHERE file = ?", [.int(id)])
             try db.run("DELETE FROM files WHERE id = ?", [.int(id)])
         }
     }
