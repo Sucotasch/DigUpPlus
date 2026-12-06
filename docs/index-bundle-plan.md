@@ -113,8 +113,13 @@ and reconnected with a different drive letter.
   **33 ms** (4 ms on the second ask) against 81 ms for a picture that had to be read and stored once; the
   stored row count grew by one. The 598 stored pictures no longer touch the collection disk at all. The
   `thumbs` batch/lane stays in the helper for a future streaming API but the window does not call it.
-- Backfill is on first view (one original read, then the index serves it); the 512 px copies live in
-  `index.sqlite`, so `Move Index`/Re-pick carry them.
+- Backfill is on first view (one original read, then the index serves it); an existing index whose pictures were
+  never viewed can be filled in one pass with `digup thumbs --index <folder> [--limit N] [--threads N]`, which
+  renders the missing 512 px copies and stores them (it reads the originals once and prints a JSON line per
+  chunk). The real 4,207-image index had only 598 stored copies after the earlier batch test; the command
+  fills the remaining ~3,610 so no browsing pass reads the collection disk. The app still fills a missing one
+  on view, so a not-yet-backfilled index works, only its first view of each picture reads the original.
+- The 512 px copies live in `index.sqlite`, so `Move Index`/Re-pick carry them.
 - Exit tests: scrolling reads only thumbnails; HDD bytes/page measured; quality not worse; video/PDF
   grid has no original reads after its segment is stored. Measured on the real index: 4,208 images,
   4,512 extracted frames, 12,506 page images.

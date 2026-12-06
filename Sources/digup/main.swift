@@ -876,6 +876,7 @@ do {
     case "repick": exit(try repick(args))
     case "forget": exit(try forget(args))
     case "phash": exit(try phash(args))
+    case "thumbs": exit(try thumbs(args))
     case "status": try status(args)
     case "speed": try speed(args)
     case "eval": try evaluate(args)

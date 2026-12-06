@@ -1316,6 +1316,19 @@ public final class IndexStore {
         return files
     }
 
+    /// Pictures still without a stored grid thumbnail of the current recipe, newest first, for `digup thumbs`.
+    public func filesMissingThumbnail(limit: Int) throws -> [(id: Int64, path: String)] {
+        var files: [(id: Int64, path: String)] = []
+        try db.query("""
+            SELECT id, path FROM files WHERE looks = 1 AND kind IN ('image', 'screenshot')
+            AND NOT EXISTS (SELECT 1 FROM thumbnails t WHERE t.file = files.id AND t.recipe = ?)
+            ORDER BY mtime DESC LIMIT ?
+            """, [.text(IndexStore.thumbnailRecipe), .int(Int64(limit))]) { row in
+            files.append((row.int(0), row.text(1) ?? ""))
+        }
+        return files
+    }
+
     /// Adds a file (pending) and returns its id.
     @discardableResult
     public func insert(_ file: Candidate) throws -> Int64 {
