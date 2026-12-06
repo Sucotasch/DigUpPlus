@@ -50,7 +50,7 @@ and reconnected with a different drive letter.
   differences, a restyle/edit of one picture, or the same picture with crops, resizes or added text; around
   **30%** unrelated pictures with a similar silhouette start joining. On the real 11k index **33%** made a
   168-picture group and **34.5%** a 562-picture one (drawings and portraits mixed with full-length photos),
-  so the preset is **27%** (largest group 5 there) and a stored 33–35 reads as 27. The helper groups the whole
+  so the preset is **27%** (largest group 5 there) and a stored 30–35 reads as 27. The helper groups the whole
   connected collection; if one member is in the result, the whole group is part of it, the group is one result
   collapsed to its best-ranked member, and expanding is an explicit, local action. No `matches`/`copies` split
   in the UI. No group-size limit is needed at 27%.
