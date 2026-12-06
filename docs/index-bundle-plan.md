@@ -159,11 +159,13 @@ and reconnected with a different drive letter.
 - **Connected-only ranking (2026-12-06):** the search service sets `IndexStore.scope` to the chosen folders that
   are there and readable, before the `Searcher` loads its files, and again from the `folders` op (with a reload).
   A disconnected root is not ranked and its rows are not in `total`/`kind_totals`; the hit filter remains only for
-  the per-folder `skipped` subfolders and a file that left. Measured on the real index: with all five roots a
-  `goth` query is `total 12 / audio 10`; without the Music root `total 2 / audio 0` (the old post-filter would still
-  show the Music counts and only drop its hits). Still open: a `skipped` subfolder inside a connected root is in
-  the scope's counts (the hit filter drops it but the chip number keeps it), and the code index's scope follows the
-  same pattern.
+  the per-folder `skipped` subfolders and a file that left. The global groups use the connected roots only: an
+  existence check over 11k pictures took 5.4 s on the HDD, so a file deleted since indexing shows its kind's icon
+  if its group is opened, and the result page's own filter still drops it. Measured on the real index: with all five
+  roots a `goth` query is `total 12 / audio 10`; without the Music root `total 2 / audio 0` (the old post-filter
+  would still show the Music counts and only drop its hits). Still open: a `skipped` subfolder inside a connected
+  root is in the scope's counts (the hit filter drops it but the chip number keeps it), and the code index's scope
+  follows the same pattern.
 - Still open: a stale badge for "the index changed since this search" (the list already appends instead of
   rerunning).
 - Exit tests: scrolling does not expand/regroup/jump; group expansion is local; counts and pagination
@@ -178,9 +180,12 @@ and reconnected with a different drive letter.
   `(file, loc)`) and a decision on the ~340-680 MB they would add.
 - 50+ MB PNG: max decode size/pixel cap; document the limit.
 - Scale: a synthetic 300k is not available; the real index plus an imported `D:\Arx\Software Downloads\Youtube`
-  (≈6.8k more pictures) is the largest real collection here. Measure the index/search/page/group times and the HDD
-  there. The group comparison is O(n²) (0.11 s at 4.2k); if the growth needs it, use index-time groups or a
-  banded/LSH pass; virtualize the grid only if the measured page/scroll cost says so.
+  (≈6.8k more pictures) is the largest real collection here. Measured after the import: 12,884 files / 11,005
+  pictures; `visual_groups all` over 11k took 5.4 s while it also checked `fileExists` for every picture (removed:
+  the roots say what is connected; a deleted one shows an icon), with the O(n²) comparison itself ~0.1 s at 4.6k
+  hashed pictures. A still-indexing import leaves thousands without a fingerprint, so the "Group the rest" line is
+  expected until the index writes them. Measure the search/page/scroll and HDD there; if the growth needs it, use
+  index-time groups or a banded/LSH pass; virtualize the grid only if the measured page/scroll cost says so.
 - Exit tests: RAM budget, decode limits, HDD counters, page latency; video/PDF grid has no original reads
   after its segment is stored.
 

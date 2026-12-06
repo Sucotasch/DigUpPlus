@@ -846,10 +846,11 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             }
             let paths: [String]
             if wholeCollection {
-                // Only the connected pictures: a missing root is not part of the active collection.
+                // Only the connected folders: a missing root is not part of the active collection. Existence is not
+                // checked here (11k `fileExists` calls on the HDD took seconds); a file deleted since indexing shows
+                // its kind's icon if its group is opened, and the result page's own filter still drops it.
                 paths = try store.pictureFiles().map(\.path).filter {
                     FolderSelection.isSearched($0, folders: roots, skipped: skipped)
-                        && FileManager.default.fileExists(atPath: $0)
                 }
             } else {
                 paths = request["paths"] as? [String] ?? []
