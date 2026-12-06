@@ -782,7 +782,8 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             return reply
         case "summaries":
             let code = request["code"] as? Bool ?? false
-            return ["roots": (code ? codeRoots : roots).map { summary(of: $0, in: code ? codeStore : store) }]
+            return ["roots": (code ? codeRoots : roots).map { summary(of: $0, in: code ? codeStore : store) },
+                    "generation": generation]
         case "tags":
             guard let path = request["path"] as? String, !path.isEmpty else { throw CLIError("which file?") }
             let tags = try store.tags(ofFileAt: path)
@@ -911,6 +912,7 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                 }
                 reply.merge(["files": files, "searchable": searchable, "pending": pending, "unfinished": counts.unfinished]) { $1 }
             }
+            reply["generation"] = generation
             return reply
         default:
             throw CLIError("unknown op \(op)")

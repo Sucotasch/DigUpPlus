@@ -2,10 +2,10 @@
 
 Status: agreed 2026-12-06. Phase 1 (bundle integrity), the manifest and high-confidence bind of Phase 2, Phase 3
 (stored 512 px copies: the real 4,208-image index has 4,203; `digup thumbs` fills an old one; five corrupt JPEGs
-remain), Phase 4's frozen list and global groups, and connected-only ranking (the search service now sets
-`IndexStore.scope`) are done. Remaining: relative-path/root-table storage, the stale badge, skipped subfolders in the
-connected counts, large previews/RAM limits, the 300k question (measured on the real index and a Youtube import
-instead), segment backfill and cleanup. This file is the source of truth.
+remain), Phase 4 (frozen list, global groups, the 27% series preset and the stale badge) and connected-only ranking
+(the search service sets `IndexStore.scope`) are done. Remaining: relative-path/root-table storage, skipped
+subfolders in the connected counts, large previews/RAM limits, the 300k question (measured on the real index and a
+Youtube import instead), segment backfill and cleanup. This file is the source of truth.
 
 ## Goal
 
@@ -173,8 +173,11 @@ and reconnected with a different drive letter.
   would still show the Music counts and only drop its hits). Still open: a `skipped` subfolder inside a connected
   root is in the scope's counts (the hit filter drops it but the chip number keeps it), and the code index's scope
   follows the same pattern.
-- Still open: a stale badge for "the index changed since this search" (the list already appends instead of
-  rerunning).
+- **Stale badge (2026-12-06):** `summaries` and `status` carry the search index generation; `loadIndexed` compares
+  it with the list's and shows "Index changed — Refresh" in the footer instead of redrawing; a page that spans
+  generations sets it too. Refresh (or Enter) starts a new snapshot and clears it. Live on the real index: two
+  pictures added during a "shoes" search put the badge up within 2 s; Refresh went 3,525 → 3,527 results and hid it.
+- Still open: the 300k group cost (index-time groups or a banded/LSH pass).
 - Exit tests: scrolling does not expand/regroup/jump; group expansion is local; counts and pagination
   do not duplicate; the 6/27/30/33/34.5 group distribution measured on the real 11k (27% is the preset).
 
