@@ -173,6 +173,7 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             let url = URL(fileURLWithPath: path)
             return Arguments.isFolder(url) && Arguments.isReadable(url)
         }
+        store.scopeSkipped = skipped
         searcher = try Searcher(store: store, loadVectors: false)
         log = index.appendingPathComponent("worker-query.log")
         previews = index.appendingPathComponent("previews")
@@ -184,7 +185,12 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
     /// The chosen folders that are there and readable now: a disconnected root is not part of the active collection,
     /// and its rows must not be ranked, counted or grouped.
     private func connectedRoots() -> [String] {
-        roots.filter { path in
+        connected(roots)
+    }
+
+    /// Which of these folders are there and readable right now (a missing one is not connected, not an empty one).
+    private func connected(_ paths: [String]) -> [String] {
+        paths.filter { path in
             let url = URL(fileURLWithPath: path)
             return Arguments.isFolder(url) && Arguments.isReadable(url)
         }
@@ -195,6 +201,10 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
     private func openCode() throws {
         guard !codeRoots.isEmpty else { return }
         let store = try IndexStore(directory: directory, file: IndexStore.codeFile)
+        // The code folders follow the same rule as the collection: a folder that isn't there now and an excluded
+        // subfolder are not ranked or counted, even when the index still holds their rows.
+        store.scope = connected(codeRoots)
+        store.scopeSkipped = codeSkipped
         let searcher = try Searcher(store: store, loadVectors: false)
         codeStore = store
         codeSearcher = searcher
@@ -818,6 +828,9 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             if let value = request["code_skipped"] as? [String] { codeSkipped = value.map { Arguments.folderURL($0).path } }
             groupCache = nil   // which pictures are connected, and therefore in the groups, may have changed
             let scope = connectedRoots()
+            // A skipped subfolder inside a connected root (or one let back in): counting and the hit filter follow at
+            // once, with no reload — only the path list is cached, not the skip decision.
+            store.scopeSkipped = skipped
             if store.scope != scope {
                 // A root was added/removed or came back: the searcher's file paths and the SQL scope follow.
                 store.scope = scope

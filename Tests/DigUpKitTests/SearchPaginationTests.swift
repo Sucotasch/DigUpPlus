@@ -24,6 +24,26 @@ import Testing
         #expect(try searcher.text(ofFile: "/paging/other.fb2", part: 2) == nil)
     }
 
+    /// A skipped subfolder inside a connected folder is not ranked and not counted: the row a crawl before the skip
+    /// left there would otherwise pad the chips with a file no filter can show.
+    @Test func aSkippedSubfolderIsNotRankedOrCounted() throws {
+        let store = try IndexStore(directory: folder)
+        let paths = ["/paging/keep/a.txt", "/paging/skip/b.txt"]
+        for (number, path) in paths.enumerated() {
+            let id = try store.insert(Candidate(path: path, kind: .doc, size: 1, mtime: 1,
+                                                inode: UInt64(number + 1), device: 1))
+            try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1, text: "skipword item \(number)")
+        }
+        store.scope = ["/paging"]
+        store.scopeSkipped = ["/paging/skip"]
+        let searcher = try Searcher(store: store, loadVectors: false)
+        let page = try searcher.page("skipword", queryVector: nil, limit: 20)
+        #expect(page.hits.map(\.path) == ["/paging/keep/a.txt"])
+        #expect(page.total == 1)
+        #expect(page.sectionTotals["all"] == 1)
+        #expect(page.kindTotals[.doc] == 1)
+    }
+
     private func index(count: Int) throws -> Searcher {
         let store = try IndexStore(directory: folder)
         for number in 0..<count {

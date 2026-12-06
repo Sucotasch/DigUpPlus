@@ -3,9 +3,9 @@
 Status: agreed 2026-12-06. Phase 1 (bundle integrity), the manifest and high-confidence bind of Phase 2, Phase 3
 (stored 512 px copies: the real 4,208-image index has 4,203; `digup thumbs` fills an old one; five corrupt JPEGs
 remain), Phase 4 (frozen list, global groups, the 27% series preset and the stale badge) and connected-only ranking
-(the search service sets `IndexStore.scope`) are done. Phase 5's dead-preview retry, decode caps and inline large
-previews are in; segment thumbnails stay on demand (decided 2026-12-06). Remaining: relative-path/root-table storage,
-skipped subfolders in the connected counts, the 300k question (measured on the real index and a Youtube import
+(the search service sets `IndexStore.scope`) are done, as are skipped subfolders in that scope. Phase 5's dead-preview
+retry, decode caps and inline large previews are in; segment thumbnails stay on demand (decided 2026-12-06).
+Remaining: relative-path/root-table storage, the 300k question (measured on the real index and a Youtube import
 instead) and cleanup. This file is the source of truth.
 
 ## Goal
@@ -171,9 +171,12 @@ and reconnected with a different drive letter.
   existence check over 11k pictures took 5.4 s on the HDD, so a file deleted since indexing shows its kind's icon
   if its group is opened, and the result page's own filter still drops it. Measured on the real index: with all five
   roots a `goth` query is `total 12 / audio 10`; without the Music root `total 2 / audio 0` (the old post-filter
-  would still show the Music counts and only drop its hits). Still open: a `skipped` subfolder inside a connected
-  root is in the scope's counts (the hit filter drops it but the chip number keeps it), and the code index's scope
-  follows the same pattern.
+  would still show the Music counts and only drop its hits).
+- **Skipped subfolders (2026-12-06):** `IndexStore.scopeSkipped` holds the folders left out inside a chosen one. The
+  SQL scope cuts their ranges out of the `scope` ranges (a row a crawl before the skip left there is in neither the
+  counts nor the waiting list) and the `Searcher`'s hit filter reads the same list. The code index follows the same
+  rule: `openCode` scopes it to the code folders that are there and to `codeSkipped`. Tested by
+  `aSkippedSubfolderIsNotRankedOrCounted` and `aSkippedSubfolderIsCutOutOfTheScope`.
 - **Stale badge (2026-12-06):** `summaries` and `status` carry the search index generation; `loadIndexed` compares
   it with the list's and shows "Index changed — Refresh" in the footer instead of redrawing; a page that spans
   generations sets it too. Refresh (or Enter) starts a new snapshot and clears it. Live on the real index: two

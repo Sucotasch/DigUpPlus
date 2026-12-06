@@ -67,6 +67,20 @@ import WinSDK
         #expect(try store.pendingCount() == 2)
     }
 
+    /// A subfolder left out of a chosen folder (`skipped`) is cut out of the scope's ranges: a row a crawl before the
+    /// skip left there is neither waiting nor in the counts, and the folder let back in brings it back.
+    @Test func aSkippedSubfolderIsCutOutOfTheScope() throws {
+        let store = try IndexStore(directory: folder)
+        try store.insert(file("/a/x.png", inode: 1))
+        try store.insert(file("/a/skip/y.png", inode: 2))
+        store.scope = ["/a"]
+        store.scopeSkipped = ["/a/skip"]
+        #expect(try store.pendingCount() == 1)
+        #expect(try store.counts().byKindAndState["image"]?["pending"] == 1)
+        store.scopeSkipped = []
+        #expect(try store.pendingCount() == 2)
+    }
+
     /// One chosen folder is two path ranges; an expression of about a thousand terms makes SQLite refuse every query
     /// ("Expression tree is too large", upstream #166), so a few hundred folders used to stop indexing. The ranges
     /// live in a temporary table now.

@@ -66,6 +66,11 @@ public final class IndexStore {
     public var scope: [String]? {
         didSet { scopeReady = false }
     }
+    /// Subfolders left out inside the scope's roots: the rows a crawl before the folder was skipped left there are not
+    /// in its counts or waiting either, and the searcher's hit filter uses the same list.
+    public var scopeSkipped: [String] = [] {
+        didSet { scopeReady = false }
+    }
     private var scopeReady = false
     /// The ranges live in a temporary table: one chosen folder is two ranges, and SQLite refuses an expression of about
     /// a thousand terms ("Expression tree is too large", upstream #166), so a few hundred folders stopped every query.
@@ -78,7 +83,8 @@ public final class IndexStore {
         if scopeReady { return Self.scopeJoinSQL }
         try db.execute("CREATE TEMP TABLE IF NOT EXISTS digup_scope(lo TEXT NOT NULL, hi TEXT NOT NULL)")
         try db.run("DELETE FROM digup_scope")
-        let ranges = Self.mergedRanges(scope.flatMap(Self.pathRanges(under:)))
+        let ranges = Self.subtracting(scopeSkipped.flatMap(Self.pathRanges(under:)),
+                                      from: scope.flatMap(Self.pathRanges(under:)))
         try db.transaction {
             for range in ranges {
                 try db.run("INSERT INTO digup_scope(lo, hi) VALUES(?, ?)", [.text(range.from), .text(range.to)])
@@ -98,6 +104,23 @@ public final class IndexStore {
             } else {
                 out.append(range)
             }
+        }
+        return out
+    }
+
+    /// The scope's ranges with the skipped folders' ranges cut out: a file under a skipped subfolder is outside the
+    /// scope even when a crawl before the skip left its row.
+    static func subtracting(_ cut: [(from: String, to: String)], from ranges: [(from: String, to: String)])
+        -> [(from: String, to: String)] {
+        var out = mergedRanges(ranges)
+        for hole in mergedRanges(cut) {
+            var left: [(from: String, to: String)] = []
+            for range in out {
+                if hole.to <= range.from || hole.from >= range.to { left.append(range); continue }
+                if range.from < hole.from { left.append((range.from, hole.from)) }
+                if hole.to < range.to { left.append((hole.to, range.to)) }
+            }
+            out = left
         }
         return out
     }

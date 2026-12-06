@@ -206,7 +206,7 @@ public final class Searcher {
         let scope = store.scope
         let inScope = { (file: Int64) -> Bool in
             guard let scope, let path = self.filePath[file] else { return true }
-            return FolderSelection.isSearched(path, folders: scope, skipped: [])
+            return FolderSelection.isSearched(path, folders: scope, skipped: self.store.scopeSkipped)
         }
         let ids = try store.taggedIDs(tags).filter { inScope($0) && self.fileKind[$0] != nil }
         let sectionTotalsFor = { (wanted: SearchSection, file: Int64) -> Bool in
@@ -286,7 +286,7 @@ public final class Searcher {
         let scope = store.scope
         let inScope = { (file: Int64) -> Bool in
             guard let scope, let path = filePath[file] else { return true }
-            return FolderSelection.isSearched(path, folders: scope, skipped: [])
+            return FolderSelection.isSearched(path, folders: scope, skipped: self.store.scopeSkipped)
         }
         let allowed = { (file: Int64) -> Bool in
             guard inScope(file), tagOK(file), let kind = fileKind[file] else { return false }
