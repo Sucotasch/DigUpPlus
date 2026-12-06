@@ -185,6 +185,8 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                     return 0
                 }
                 if op == "render" {
+                    // A person paging through pictures is still working: keep the helper (and its previews) alive.
+                    lastQuery = Date()
                     renderSlots.wait()
                     let request = UncheckedSendable(request)
                     Thread.detachNewThread { [self] in

@@ -285,9 +285,9 @@ if (tauri.event?.listen) {
 
 function clearRenders() {
   renders.clear();
-  // The panel's cached URLs point into <index>/previews, which a restarted helper has just deleted; the grid's data
-  // URLs are self-contained and stay.
-  for (const key of [...pictureCache.keys()]) if (key.startsWith("render:")) pictureCache.delete(key);
+  // Every cached URL points into <index>/previews (the grid's too, now that it uses the per-cell render), and a
+  // restarted helper has just deleted that folder.
+  pictureCache.clear();
 }
 
 function forgetRender(path, kind, loc, pixels) {
