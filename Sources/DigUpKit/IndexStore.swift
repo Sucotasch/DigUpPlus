@@ -1306,6 +1306,16 @@ public final class IndexStore {
         try db.run("UPDATE files SET phash = ? WHERE id = ?", [.blob(hash.data), .int(file)])
     }
 
+    /// Every picture in the index (Images and Screenshots), for the global look-alike groups: a group has to know
+    /// its members even when the query did not rank them.
+    public func pictureFiles() throws -> [(id: Int64, path: String)] {
+        var files: [(id: Int64, path: String)] = []
+        try db.query("SELECT id, path FROM files WHERE looks = 1 AND kind IN ('image', 'screenshot') ORDER BY path") {
+            files.append(($0.int(0), $0.text(1) ?? ""))
+        }
+        return files
+    }
+
     /// Pictures still without a fingerprint, newest first, for `digup phash`.
     public func filesMissingPhash(limit: Int) throws -> [(id: Int64, path: String)] {
         var files: [(id: Int64, path: String)] = []

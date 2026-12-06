@@ -2,8 +2,9 @@
 
 Status: agreed 2026-12-06. Phase 1 (bundle integrity), the manifest and high-confidence bind of Phase 2, Phase 3
 (stored 512 px copies: the real 4,208-image index has 4,203; `digup thumbs` fills an old one; five corrupt JPEGs
-remain) and Phase 4's frozen list are done. Remaining: relative-path/root-table storage, connected-only ranking,
-global groups/stale badge, large previews/RAM limits and the 300k measurements. This file is the source of truth.
+remain) and Phase 4's frozen list and global groups are done. Remaining: relative-path/root-table storage,
+connected-only ranking, the stale badge, large previews/RAM limits and the 300k measurements. This file is the
+source of truth.
 
 ## Goal
 
@@ -44,10 +45,11 @@ and reconnected with a different drive letter.
   not regroup, reorder or redraw the list. A new query, repeated Enter, a filter/sort/group change or
   Refresh starts a new snapshot; an edit/delete/move updates only the affected rows. A stale badge is
   enough for background changes.
-- Look-alike groups: 6% are duplicates, 34.5% are sequences of the same subject/scene. If one member
-  is in the result, the whole available group is part of the result; the group is collapsed to its
-  representative by default and expanding is an explicit, local action. No `matches`/`copies` split
-  in the UI; the group is one result. No preset or group-size limits until real tests say otherwise.
+- Look-alike groups: 6% are duplicates, 34.5% are sequences of the same subject/scene. The helper groups the
+  whole connected collection; if one member is in the result, the whole group is part of it, the group is
+  one result collapsed to its best-ranked member, and expanding is an explicit, local action. No
+  `matches`/`copies` split in the UI. No preset or group-size limits until real tests say otherwise (the
+  34.5% test found none).
 - Only one bundle is active. Cross-bundle search/merge is a later, optional layer; `collectionId` and
   `rootId` must be carried in the data so it does not require reindexing or new thumbnails.
 - Search uses only the connected/active bundle. Disconnected rows are not ranked, not filtered after
@@ -140,13 +142,18 @@ and reconnected with a different drive letter.
 - Group ids are the ranking-order head path; the group is one result, collapsed by default, expanded only
   by G/the badge/Expand all. A filter/sort/group change, a new or repeated search, and Refresh start a new
   snapshot; an edit/delete/move touches only its rows.
-- **34.5% measured on the real 4,208-image index (2026-12-06):** 136 groups / 334 images (7.9% of the
-  pictures), largest 11; 109 pairs, 20 groups of 3–4, 5 of 5–9, 2 of 10–24; the grouping took 0.11 s. No
-  group-size limit or new preset is warranted; the plan's "no limits" stands. The group members outside a
-  result page are not in that result yet (the helper groups the paths it is given).
-- Still open: global grouping over the whole collection (today the helper groups the loaded page, so a group's
-  later-page members stay single until a new search), and a stale badge for "the index changed since this
-  search" (the list already appends instead of rerunning).
+- **Global groups (2026-12-06):** the helper groups the whole connected collection (`visual_groups` with
+  `all`, cached by difference and index generation, so every search reuses it) and returns each group's
+  members as hit rows from the index. The window puts the best-ranked member in the result as the head
+  and keeps every other member in the same entry, including pictures the query did not rank; they are one
+  result, folded by default, and their reason is "Looks like another result". The line counts only the
+  groups with a member on screen. Select All and a batch operation on the group include those extras.
+  A later page that contains a member adds no duplicate: the group already has it.
+- The 34.5% measurement on the real index (136 groups / 334 images, largest 11, 0.11 s) stands; the cache
+  makes the whole-collection grouping a one-off per difference/index generation.
+- Still open: a stale badge for "the index changed since this search" (the list already appends instead of
+  rerunning), and the 300k cost: the group comparison is O(n²), fine at 4.2k, but a whole-collection pass
+  at 300k would need index-time groups or a banded/LSH pass.
 - Exit tests: scrolling does not expand/regroup/jump; group expansion is local; counts and pagination
   do not duplicate; 34.5% group distribution measured.
 
@@ -182,6 +189,7 @@ and reconnected with a different drive letter.
 
 1. 512 vs 640 px grid thumbnails (DPR 3 wants 720).
 2. Video/PDF segment backfill: fill all extracted frames/pages (~340-680 MB) or keep on-demand.
-3. Global groups: at indexing time vs stable per-snapshot groups.
+3. Global groups: the whole connected collection's groups, cached by difference and index generation, with the
+   head per snapshot. At 300k the O(n²) comparison needs index-time groups or a banded/LSH pass.
 4. Relative paths/root table vs proving the ≥90% auto-bind is enough.
 5. Large previews: RAM-only budget vs the current session `previews` folder.

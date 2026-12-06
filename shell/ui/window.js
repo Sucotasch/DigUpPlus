@@ -100,6 +100,8 @@ const state = {
   // to show; which of them are open; and how many pictures are still getting a fingerprint.
   groups: null,
   groupsByPath: null,
+  groupHits: null,       // the whole group's rows outside the query result (path -> a hit built from the index)
+  rank: new Map(),       // where each shown result sits now: a group's head is its first member here
   groupOpen: new Map(),
   expandAll: false,
   grouping: true,
@@ -435,6 +437,7 @@ function loadMore(auto = false) {
       renderSide();
       renderStatus();
       renderBatch();
+      renderGroups();
       renderPagination();
       syncActiveDescendant();
       requestAnimationFrame(queueVisibleGridThumbs);
@@ -460,6 +463,7 @@ function loadMore(auto = false) {
 /// 479 ms to draw at once, while 300 appended cells take ~13–18 ms). Returns false when the current DOM has no place
 /// for this page, in which case the caller rebuilds.
 function appendHits(strongHits, weakHits) {
+  rebuildRank();
   painted = null;   // the new cells haven't been painted
   if (isCode()) {
     const box = $content.querySelector(".code-list");
@@ -734,10 +738,11 @@ function groupingActive() {
 /// table beside the name; either way a click toggles the group, as G does for the result under the cursor.
 function groupBadge(hit) {
   const group = groupOf(hit.path);
-  if (!group || hit.path !== group[0]) return null;
+  const head = group ? groupHead(group) : null;
+  if (!group || hit.path !== head) return null;
   const badge = element("button", "group-badge", `${groupOpen(group) ? "−" : "+"}${group.length - 1}`);
   badge.type = "button";
-  badge.dataset.group = group[0];
+  badge.dataset.group = head;
   badge.setAttribute("aria-expanded", String(groupOpen(group)));
   badge.onmousedown = (event) => { event.stopPropagation(); event.preventDefault(); };
   badge.onclick = (event) => { event.stopPropagation(); toggleGroup(group); };
@@ -757,29 +762,62 @@ function groupOf(path) {
   return state.groupsByPath?.get(path) ?? null;
 }
 
-function groupOpen(group) {
-  return state.groupOpen.get(group[0]) ?? state.expandAll;
+/// The member a group shows at: the first of its pictures in the displayed order. A group with no picture on screen
+/// is not drawn.
+function groupHead(group) {
+  let best = null, at = Infinity;
+  for (const path of group) {
+    const where = state.rank.get(path);
+    if (where != null && where < at) { at = where; best = path; }
+  }
+  return best;
 }
 
-/// One list as entries: a plain picture, or an open group's pictures together (the grid draws those in one frame).
+function groupOpen(group) {
+  return state.groupOpen.get(groupHead(group) ?? group[0]) ?? state.expandAll;
+}
+
+/// Where each shown result sits: ranked, then the weaker tail when open, then the hidden one. A group's head is the
+/// first of its members here, so a later page cannot make a different member the head.
+function rebuildRank() {
+  const rank = new Map();
+  let at = 0;
+  for (const list of [state.ranked, state.showWeaker ? state.weaker : [], state.showHidden ? state.hidden : []]) {
+    for (const hit of list) if (!rank.has(hit.path)) rank.set(hit.path, at++);
+  }
+  state.rank = rank;
+}
+
+/// One list as entries: a plain picture, or an open group with all of its pictures together (the grid draws those in
+/// one frame). A group is one entry, at its head, even when its other members did not match the query.
 function groupEntries(list) {
   if (!groupingActive()) return list.map((hit) => ({ hit }));
-  const index = new Map(list.map((hit, at) => [hit.path, at]));
   const entries = [];
   for (const hit of list) {
     const group = groupOf(hit.path);
-    // "Groups only": a picture that looks like nothing else is left out; a copy keeps its place when the picture it
-    // belongs to ranks outside this list (that is where the list shows it).
+    // "Groups only": a picture that looks like nothing else is left out; a group member that is not the head is
+    // already inside the group's entry.
     if (!group) {
       if (!state.onlyGroups) entries.push({ hit });
       continue;
     }
-    if (!index.has(group[0])) { entries.push({ hit }); continue; }
-    if (hit.path !== group[0]) continue;
+    if (hit.path !== groupHead(group)) continue;
     if (!groupOpen(group)) { entries.push({ hit }); continue; }
-    entries.push({ group: group.map((path) => list[index.get(path)]).filter(Boolean) });
+    entries.push({ group: orderedGroup(group, hit) });
   }
   return entries;
+}
+
+/// An open group's rows: the head first, then the other members in display order, then the pictures the query did
+/// not rank (the group's extras, from the whole collection).
+function orderedGroup(group, headHit) {
+  const head = groupHead(group) ?? headHit.path;
+  const others = group.filter((path) => path !== head)
+    .map((path) => (state.rank.has(path) ? hitForPath(path) : state.groupHits?.get(path)))
+    .filter(Boolean)
+    .sort((one, two) => (state.rank.get(one.path) ?? Number.MAX_SAFE_INTEGER)
+      - (state.rank.get(two.path) ?? Number.MAX_SAFE_INTEGER));
+  return [headHit, ...others];
 }
 
 function shownHits(list) {
@@ -793,6 +831,11 @@ function rows() {
           ...(state.showHidden ? shown(state.hidden) : [])];
 }
 
+/// The groups that have at least one picture on screen (the line's count and Expand all speak of those).
+function resultGroups() {
+  return (state.groups ?? []).filter((group) => groupHead(group) != null);
+}
+
 // MARK: Look-alike groups (Find similar)
 
 /// Forgets the groups of the query that was going: a new search starts them fresh, and a list without groups shows
@@ -801,6 +844,8 @@ function clearGroups() {
   groupToken += 1;
   state.groups = null;
   state.groupsByPath = null;
+  state.groupHits = null;
+  state.rank = new Map();
   state.groupingPending = 0;
   state.groupOpen.clear();
   state.expandAll = false;
@@ -821,28 +866,34 @@ async function refreshGroups() {
     }
     return;
   }
-  const paths = [...state.ranked, ...(state.showWeaker ? state.weaker : []),
-                 ...(state.showHidden ? state.hidden : [])].map((hit) => hit.path);
-  if (paths.length < 2) {
-    if (state.groups) {
-      clearGroups();
-      renderContent();
-      renderGroups();
-    }
-    return;
-  }
   const generation = state.generation;
   const before = state.groups;
   try {
-    const reply = await ask({ op: "visual_groups", paths, difference: state.groupDifference });
+    // The whole connected collection, not just the loaded page: a group whose other pictures the query did not rank
+    // is still one result, and its extras travel with it.
+    const reply = await ask({ op: "visual_groups", all: true, difference: state.groupDifference });
     if (generation !== state.generation || token !== groupToken) return;
-    state.groups = reply.groups || [];
+    rebuildRank();
+    const groups = [], groupHits = new Map();
+    for (const raw of reply.groups || []) {
+      const members = [];
+      for (const hit of raw) {
+        if (!hit || !hit.path) continue;
+        members.push(hit.path);
+        if (!groupHits.has(hit.path)) groupHits.set(hit.path, hit);
+      }
+      if (members.length > 1) groups.push(members);
+    }
+    state.groups = groups;
+    state.groupHits = groupHits;
     state.groupsByPath = new Map();
-    for (const group of state.groups) for (const path of group) state.groupsByPath.set(path, group);
-    // A fold must not hide the cursor: it steps to the group's representative, the same rule as folding by hand.
-    for (const group of state.groups) {
-      if (groupOpen(group)) continue;
-      if (state.selection && group.includes(state.selection) && state.selection !== group[0]) state.selection = group[0];
+    for (const group of groups) for (const path of group) state.groupsByPath.set(path, group);
+    for (const hit of groupHits.values()) if (!state.rank.has(hit.path)) hit.group_extra = true;
+    // A fold must not hide the cursor: it steps to the group's head, the same rule as folding by hand.
+    for (const group of groups) {
+      const head = groupHead(group);
+      if (!head || groupOpen(group)) continue;
+      if (state.selection && group.includes(state.selection) && state.selection !== head) state.selection = head;
     }
     state.groupingPending = reply.pending ?? 0;
   } catch {
@@ -908,13 +959,14 @@ function toggleGroup(group) {
   const opening = !groupOpen(group);
   // Leaving "Expand all": every group keeps what it was showing, and only this one changes.
   if (state.expandAll) {
-    for (const other of state.groups ?? []) state.groupOpen.set(other[0], state.expandAll);
+    for (const other of state.groups ?? []) state.groupOpen.set(groupHead(other) ?? other[0], state.expandAll);
     state.expandAll = false;
   }
-  state.groupOpen.set(group[0], opening);
+  const head = groupHead(group) ?? group[0];
+  state.groupOpen.set(head, opening);
   // A folded group is still visible through its representative and its chosen count; the cursor goes to that picture,
   // so operations on it act on the whole group the person just folded.
-  if (!opening && state.selection && group.includes(state.selection)) state.selection = group[0];
+  if (!opening && state.selection && group.includes(state.selection)) state.selection = head;
   redrawGroups();
 }
 
@@ -926,13 +978,13 @@ function toggleAllGroups() {
   state.groupOpen.clear();
   if (folding && state.selection) {
     const group = groupOf(state.selection);
-    if (group && group.includes(state.selection)) state.selection = group[0];
+    if (group && group.includes(state.selection)) state.selection = groupHead(group) ?? state.selection;
   }
   redrawGroups();
 }
 
 function anyGroupOpen() {
-  return (state.groups ?? []).some((group) => groupOpen(group));
+  return resultGroups().some((group) => groupOpen(group));
 }
 
 /// The Group look-alikes switch: off shows the list flat, on asks the helper for the groups again.
@@ -978,7 +1030,7 @@ function renderGroups() {
     && (Boolean(state.like) || state.groupingEverywhere);
   line.hidden = !active;
   if (!active) return;
-  const groups = state.groups || [];
+  const groups = resultGroups();
   const folded = groups.reduce((sum, group) => sum + (groupOpen(group) ? 0 : group.length - 1), 0);
   const chosen = groups.reduce((sum, group) => sum + group.filter((path) => state.selected.has(path)).length, 0);
   const pending = state.groupingPending;
@@ -1011,7 +1063,16 @@ function renderGroups() {
 /// Every loaded result, folded or not: the person's cursor and ticks may point into a fold, and hiding rows must not
 /// make them disappear from the side pane or from a batch operation.
 function allHits() {
-  return [...state.ranked, ...state.weaker, ...state.hidden];
+  const seen = new Set(), out = [];
+  for (const list of [state.ranked, state.weaker, state.hidden]) {
+    for (const hit of list) if (!seen.has(hit.path)) { seen.add(hit.path); out.push(hit); }
+  }
+  // A group's pictures the query did not rank are rows too once the group is open; their ticks and the side pane
+  // must find them.
+  for (const hit of state.groupHits?.values() ?? []) {
+    if (!seen.has(hit.path)) { seen.add(hit.path); out.push(hit); }
+  }
+  return out;
 }
 
 function selectedHit() {
@@ -1113,6 +1174,7 @@ function spinnerWithNote() {
 }
 
 function renderContent() {
+  rebuildRank();
   hidePeek();   // the cells are rebuilt: a peek attached to an old one would be stale (and its album with it)
   closeHover();   // same for a player anchored to one of them; a pinned one has no anchor to lose
   painted = null;
@@ -1376,7 +1438,7 @@ function cell(hit) {
     picture.append(badge);
   }
   const group = groupingActive() ? groupOf(hit.path) : null;
-  if (group && hit.path === group[0]) {
+  if (group && hit.path === groupHead(group)) {
     picture.append(groupBadge(hit));
   } else if (group) {
     item.classList.add("group-member");
@@ -2486,6 +2548,18 @@ function replaceResultPath(oldPath, newPath, info = {}) {
     state.groups = state.groups.map((group) => group.map((path) => path === oldPath ? newPath : path));
     state.groupsByPath = new Map();
     for (const group of state.groups) for (const path of group) state.groupsByPath.set(path, group);
+    if (state.groupHits?.has(oldPath)) {
+      const extra = state.groupHits.get(oldPath);
+      state.groupHits.delete(oldPath);
+      extra.path = newPath;
+      if (info.size) extra.size = info.size;
+      if (info.width && info.height) extra.info = { ...extra.info, width: info.width, height: info.height };
+      state.groupHits.set(newPath, extra);
+    }
+    if (state.groupOpen.has(oldPath)) {
+      state.groupOpen.set(newPath, state.groupOpen.get(oldPath));
+      state.groupOpen.delete(oldPath);
+    }
   }
   if (state.selected.delete(oldPath)) state.selected.add(newPath);
   if (state.selection === oldPath) state.selection = newPath;
@@ -2528,13 +2602,15 @@ function forget(paths, stay = []) {
   state.ranked = state.ranked.filter(keep);
   state.weaker = state.weaker.filter(keep);
   state.hidden = state.hidden.filter(keep);
-  // A group loses what the operation took; one left with a single picture isn't a group any more.
+  // A group loses what the operation took; one left with a single picture isn't a group any more. The whole group's
+  // rows outside the query result stay: only the files the operation actually removed leave it.
   if (state.groups) {
-    const left = new Set([...state.ranked, ...state.weaker, ...state.hidden].map((hit) => hit.path));
-    state.groups = state.groups.map((group) => group.filter((path) => left.has(path)))
+    state.groups = state.groups.map((group) => group.filter((path) => !gone.has(path)))
       .filter((group) => group.length > 1);
     state.groupsByPath = new Map();
     for (const group of state.groups) for (const path of group) state.groupsByPath.set(path, group);
+    for (const path of gone) state.groupHits?.delete(path);
+    for (const path of gone) state.groupOpen.delete(path);
   }
   const after = rows();
   state.selected = new Set(stay.filter((path) => after.some((hit) => hit.path === path)));
@@ -3163,13 +3239,14 @@ function refreshPicture(path) {  forgetRendersOf(path);
   if (!$big.hidden && (bigHit?.path === path || bigOverride?.path === path)) renderBig();
 }
 
-/// The result a group's path names, from everything the window has loaded (folded copies aren't in `rows()`).
+/// The result a group's path names, from everything loaded (the group's extras included; folded copies aren't in
+/// `rows()`).
 function hitForPath(path) {
   for (const list of [state.ranked, state.weaker, state.hidden]) {
     const found = list.find((hit) => hit.path === path);
     if (found) return found;
   }
-  return null;
+  return state.groupHits?.get(path) ?? null;
 }
 
 /// The size this window just wrote: the row's `info` is the index's, and the index sees the write a little later, so

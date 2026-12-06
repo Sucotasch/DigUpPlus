@@ -130,6 +130,15 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
     /// the collection disk. One connection, serialized by `previewStoreLock` (two renders at a time).
     private let previewStoreLock = NSLock()
     private var previewStore: IndexStore?
+    /// The whole collection's groups for one difference, kept until the index or the chosen folders change: every
+    /// search asks for the same groups, and regrouping 4,208 pictures per query would be wasted work.
+    private struct GroupCache {
+        let difference: Double
+        let generation: Int
+        let pending: Int
+        let groups: [[[String: Any]]]
+    }
+    private var groupCache: GroupCache?
     private var rendered: [String: String] = [:]
     /// The source picture's own size for a rendered key: a page or a frame has none.
     private var renderedSize: [String: (width: Int, height: Int)] = [:]
@@ -789,6 +798,7 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             if let value = request["types"] as? [String] { types = IndexOptions.extensions(value.joined(separator: ",")) }
             if let value = request["code_roots"] as? [String] { codeRoots = value.map { Arguments.folderURL($0).path } }
             if let value = request["code_skipped"] as? [String] { codeSkipped = value.map { Arguments.folderURL($0).path } }
+            groupCache = nil   // which pictures are connected, and therefore in the groups, may have changed
             // Settings → Search: the gate the panel's and the window's ordinary requests use from now on.
             if let value = request["zgate"] as? NSNumber { zGate = value.doubleValue }
             if codeRoots.isEmpty {
@@ -804,12 +814,25 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             startLoadingVectors()
             return ["ok": true, "encoder": encoderState, "vectors": searcher.vectorsLoaded ? searcher.vectorCount : 0]
         case "visual_groups":
-            // The window's Find similar: which of the pictures it shows look alike (Phash256). Paths come in ranking
-            // order, so each group starts with the best-ranked one. A few missing fingerprints are taken here within a
-            // short budget and kept for next time; the window offers an explicit "Group the rest" action while
-            // `pending` is above zero, so an old index fills in when asked rather than regrouping under the person.
-            let paths = request["paths"] as? [String] ?? []
+            // The window's Find similar. With `all`, the groups are the whole connected collection's, so a result
+            // that contains one member can show the whole available group; the window puts the best-ranked member
+            // on screen as the head. Otherwise the paths come in ranking order (the page it has loaded).
             let difference = request["difference"] as? Double ?? 6
+            let wholeCollection = request["all"] as? Bool == true
+            if wholeCollection, let cached = groupCache, cached.difference == difference,
+               cached.generation == generation, cached.pending == 0 {
+                return ["groups": cached.groups, "computed": 0, "pending": 0]
+            }
+            let paths: [String]
+            if wholeCollection {
+                // Only the connected pictures: a missing root is not part of the active collection.
+                paths = try store.pictureFiles().map(\.path).filter {
+                    FolderSelection.isSearched($0, folders: roots, skipped: skipped)
+                        && FileManager.default.fileExists(atPath: $0)
+                }
+            } else {
+                paths = request["paths"] as? [String] ?? []
+            }
             var hashes = try store.phashes(for: paths)
             // Missing fingerprints: a fixed number a call, on a few threads (about a second), kept for next time.
             var wanted: [(id: Int64, path: String)] = []
@@ -830,8 +853,26 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             // reader can open would otherwise look pending for ever); the window's "Group the rest" stays while there
             // are some.
             let pending = computed > 0 ? paths.filter { hashes[$0] == nil }.count : 0
-            return ["groups": LookalikeGroups.group(paths: paths, hashes: hashes, difference: difference),
-                    "computed": computed, "pending": pending]
+            let grouped = LookalikeGroups.group(paths: paths, hashes: hashes, difference: difference)
+            guard wholeCollection else {
+                return ["groups": grouped, "computed": computed, "pending": pending]
+            }
+            // The whole group's rows, not only the paths: a member the query did not rank is still part of the group
+            // it opens, and the window needs its kind, size, date and picture facts.
+            var hits: [String: [String: Any]] = [:]
+            for group in grouped {
+                for path in group where hits[path] == nil {
+                    guard let file = try? store.file(at: path) else { continue }
+                    var hit: [String: Any] = ["path": path, "kind": file.kind.rawValue, "segment": "image",
+                                              "modified": file.mtime, "size": file.size]
+                    if let info = try? store.info(of: file.id) { hit["info"] = info }
+                    hits[path] = hit
+                }
+            }
+            let hitGroups = grouped.map { $0.compactMap { hits[$0] } }
+            groupCache = GroupCache(difference: difference, generation: generation, pending: pending,
+                                    groups: hitGroups)
+            return ["groups": hitGroups, "computed": computed, "pending": pending]
         case "status":
             var reply: [String: Any] = ["encoder": encoderState, "vectors": searcher.vectorsLoaded ? searcher.vectorCount : 0,
                                         "code_vectors": codeSearcher?.vectorsLoaded == true ? codeSearcher!.vectorCount : 0,
