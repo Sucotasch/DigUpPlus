@@ -114,7 +114,9 @@ and reconnected with a different drive letter.
   as a small `previews` file and returns that. Only a picture the index has no copy of reads the original,
   renders once at 512 px, and stores it. `previews` stays a 512-file session folder; the page's URL cache
   retries a URL whose file was deleted, so a repeated search can never leave a broken icon for a picture
-  that exists. The side pane uses the same call and falls back to the kind's icon, never a blank frame.
+  that exists. The side pane uses the same call and falls back to the kind's icon, never a blank frame. The
+  visible cells are asked for at once after a render, not only in `requestAnimationFrame`: a background or
+  not-yet-painted web view can defer that frame, which left a repeated query's previews blank until a scroll.
 - Measured on the real 4,207-image index: a stored picture renders in **33 ms** (4 ms on the second ask)
   against 81 ms for a picture that had to be read and stored once; the stored row count grew by one. The
   stored pictures no longer touch the collection disk. The `thumbs` batch/lane stays in the helper for a

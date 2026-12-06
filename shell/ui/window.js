@@ -440,6 +440,7 @@ function loadMore(auto = false) {
       renderGroups();
       renderPagination();
       syncActiveDescendant();
+      queueVisibleGridThumbs();
       requestAnimationFrame(queueVisibleGridThumbs);
       if (debugPending) report();
       // A page can be short after the helper filters moved files: keep filling the viewport while it is still near the
@@ -1195,6 +1196,9 @@ function renderContent() {
   else if (state.view === "table") $content.append(resultsTable());
   else $content.append(grid());
   syncActiveDescendant();
+  // The cells are in place now: ask for the visible pictures at once, not only in `requestAnimationFrame` -- a
+  // background or not-yet-painted web view can defer that frame, and the list would stay blank until a scroll.
+  queueVisibleGridThumbs();
   requestAnimationFrame(queueVisibleGridThumbs);
 }
 
