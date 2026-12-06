@@ -250,8 +250,9 @@ function thumbnail(hit) {
   if (!what) return kindIcon(hit.kind);
   const image = element("img", "thumb");
   image.alt = "";
+  image.dataset.thumbKey = `render:${hit.path}|${pictureVersion(hit)}|${what[0]}|${what[1]}|${pixels}`;
   loadRenderedImage(image, hit.path, what[0], what[1], pixels, null,
-                    (shown) => shown.replaceWith(kindIcon(hit.kind)));
+                    (shown) => shown.replaceWith(kindIcon(hit.kind)), image.dataset.thumbKey);
   return image;
 }
 

@@ -8,6 +8,20 @@ const invoke = (command, args) => tauri.core.invoke(command, args);
 const ask = (request) => invoke("ask", { request });
 const fileURL = (path) => tauri.core.convertFileSrc(path);
 
+/// Small pictures this page already has, by path and file version: a repeated search paints them at once instead of
+/// asking the helper again (and a helper that is still busy with an earlier batch cannot blank the list meanwhile).
+/// The grid stores data URLs (~30 KB each); the cap keeps a long session around 20 MB.
+const pictureCache = new Map();
+function cachedPicture(key) { return key ? pictureCache.get(key) : undefined; }
+function cachePicture(key, value) {
+  if (!key || !value) return;
+  pictureCache.delete(key);
+  pictureCache.set(key, value);
+  while (pictureCache.size > 600) pictureCache.delete(pictureCache.keys().next().value);
+}
+/// A hit's file version: a picture edited since the cached copy gets a new key, so it is read again.
+function pictureVersion(hit) { return `${hit.modified ?? ""}|${hit.size ?? ""}`; }
+
 const isMac = /Mac/.test(navigator.platform);
 const isWindows = /Win/.test(navigator.platform);
 const isLinux = /Linux/.test(navigator.platform);
@@ -271,6 +285,9 @@ if (tauri.event?.listen) {
 
 function clearRenders() {
   renders.clear();
+  // The panel's cached URLs point into <index>/previews, which a restarted helper has just deleted; the grid's data
+  // URLs are self-contained and stay.
+  for (const key of [...pictureCache.keys()]) if (key.startsWith("render:")) pictureCache.delete(key);
 }
 
 function forgetRender(path, kind, loc, pixels) {
@@ -281,6 +298,9 @@ function forgetRender(path, kind, loc, pixels) {
 function forgetRendersOf(path) {
   const prefix = `${path}|`;
   for (const key of [...renders.keys()]) if (key.startsWith(prefix)) renders.delete(key);
+  for (const prefix of [`img:${path}|`, `seg:${path}|`, `render:${path}|`]) {
+    for (const key of [...pictureCache.keys()]) if (key.startsWith(prefix)) pictureCache.delete(key);
+  }
 }
 
 function rendered(path, kind, loc, pixels) {
@@ -300,8 +320,11 @@ function rendered(path, kind, loc, pixels) {
 /// Puts a helper render into an image, and asks once more if that file has gone (the helper was restarted). After the
 /// second failure `fallback` replaces the image, so a result shows its kind's icon instead of the browser's broken one.
 /// The retry uses a fresh element: an error from the old path can arrive after the new `src`, and must not turn a
-/// picture that is about to load into an icon.
-function loadRenderedImage(image, path, kind, loc, pixels, onFile, fallback) {
+/// picture that is about to load into an icon. `cacheKey` lets a repeated search begin from the picture already here;
+/// the version is part of that key, so an edited file is not shown from the cache.
+function loadRenderedImage(image, path, kind, loc, pixels, onFile, fallback, cacheKey = null) {
+  const cached = cachedPicture(cacheKey);
+  if (cached) { image.src = cached; return; }
   let retried = false;
   const attempt = (target) => {
     target.onerror = null;
@@ -309,6 +332,7 @@ function loadRenderedImage(image, path, kind, loc, pixels, onFile, fallback) {
       if (!target.isConnected) return;
       if (retried) { target.onerror = null; fallback?.(target); return; }
       retried = true;
+      if (cacheKey) pictureCache.delete(cacheKey);
       forgetRender(path, kind, loc, pixels);
       const fresh = target.cloneNode(false);
       fresh.removeAttribute("src");   // cloning copies the failed path; don't start loading it again
@@ -320,7 +344,9 @@ function loadRenderedImage(image, path, kind, loc, pixels, onFile, fallback) {
       if (!target.isConnected) return;
       target.onerror = retry;
       onFile?.(file);
-      target.src = fileURL(file);
+      const url = fileURL(file);
+      cachePicture(cacheKey, url);
+      target.src = url;
     }).catch(() => {
       if (!target.isConnected) return;
       retry();

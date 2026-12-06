@@ -1433,6 +1433,9 @@ function cellPicture(hit) {
     const image = element("img", hit.kind === "pdf" ? "page" : "");
     image.alt = "";
     image.dataset.render = JSON.stringify([...what, Math.round(240 * (window.devicePixelRatio || 1))]);
+    image.dataset.thumbKey = what[0] === "image"
+      ? `img:${hit.path}|${pictureVersion(hit)}`
+      : `seg:${hit.path}|${what[1]}|${pictureVersion(hit)}`;
     thumbnails.observe(image);
     return image;
   }
@@ -1463,50 +1466,60 @@ const thumbnails = new IntersectionObserver((entries) => {
     if (kind === "video" || kind === "pdf") { queueSegmentThumb(path, kind, loc, image); return; }
     loadRenderedImage(image, path, kind, loc, pixels,
       (file) => { if (image.isConnected) image.closest("[data-path]").dataset.thumb = file; },
-      (shown) => shown.replaceWith(bigIcon(kind === "image" ? "image" : kind, true)));
+      (shown) => shown.replaceWith(bigIcon(kind === "image" ? "image" : kind, true)),
+      image.dataset.thumbKey);
   }
 }, { root: $content, rootMargin: "300px" });
 
 // Grid thumbnails arrive in batches: one small data URL per visible image in one request, instead of one helper
-// render per cell. The helper keeps the 512 px copies with the index, so a later scroll does not read the originals.
-const thumbBatches = new Map();   // path -> images waiting for it
+// render per cell. The helper keeps the 512 px copies with the index, so a later scroll does not read the originals;
+// the page keeps the last 600 it saw, so the same query again shows them before the helper is even asked.
+const thumbBatches = new Map();   // key -> { path, images }
 let thumbTimer = 0;
 
 function queueThumb(path, image) {
-  if (!thumbBatches.has(path)) thumbBatches.set(path, new Set());
-  thumbBatches.get(path).add(image);
+  const key = image.dataset.thumbKey ?? `img:${path}`;
+  const cached = cachedPicture(key);
+  if (cached) { if (image.isConnected) image.src = cached; return; }
+  if (!thumbBatches.has(key)) thumbBatches.set(key, { path, images: new Set() });
+  thumbBatches.get(key).images.add(image);
   if (!thumbTimer) thumbTimer = setTimeout(flushThumbs, 40);
 }
 
 async function flushThumbs() {
   thumbTimer = 0;
-  const paths = [...thumbBatches.keys()].slice(0, 60);
-  if (!paths.length) return;
-  const waiting = new Map(paths.map((path) => [path, thumbBatches.get(path)]));
-  for (const path of paths) thumbBatches.delete(path);
+  const keys = [...thumbBatches.keys()].slice(0, 60);
+  if (!keys.length) return;
+  const waiting = new Map(keys.map((key) => [key, thumbBatches.get(key)]));
+  for (const key of keys) thumbBatches.delete(key);
+  const paths = [...new Set([...waiting.values()].map((entry) => entry.path))];
   try {
     const reply = await ask({ op: "thumbs", paths });
-    for (const [path, images] of waiting) {
-      const thumb = reply.thumbs?.[path];
-      for (const image of images) {
+    for (const [key, entry] of waiting) {
+      const thumb = reply.thumbs?.[entry.path];
+      for (const image of entry.images) {
         if (!image.isConnected) continue;
-        if (thumb?.data) image.src = `data:image/jpeg;base64,${thumb.data}`;
-        else image.replaceWith(bigIcon("image", true));
+        if (thumb?.data) {
+          image.src = `data:image/jpeg;base64,${thumb.data}`;
+          cachePicture(key, image.src);
+        } else image.replaceWith(bigIcon("image", true));
       }
     }
   } catch {
-    for (const images of waiting.values()) {
-      for (const image of images) if (image.isConnected) image.replaceWith(bigIcon("image", true));
+    for (const entry of waiting.values()) {
+      for (const image of entry.images) if (image.isConnected) image.replaceWith(bigIcon("image", true));
     }
   }
   if (thumbBatches.size) thumbTimer = setTimeout(flushThumbs, 40);
 }
 
-const segmentBatches = new Map();   // "path|loc" -> { path, kind, loc, images }
+const segmentBatches = new Map();   // key -> { path, kind, loc, images }
 let segmentTimer = 0;
 
 function queueSegmentThumb(path, kind, loc, image) {
-  const key = `${path}|${loc}`;
+  const key = image.dataset.thumbKey ?? `seg:${path}|${loc}`;
+  const cached = cachedPicture(key);
+  if (cached) { if (image.isConnected) image.src = cached; return; }
   if (!segmentBatches.has(key)) segmentBatches.set(key, { path, kind, loc, images: new Set() });
   segmentBatches.get(key).images.add(image);
   if (!segmentTimer) segmentTimer = setTimeout(flushSegmentThumbs, 40);
@@ -1523,11 +1536,13 @@ async function flushSegmentThumbs() {
     const reply = await ask({ op: "segment_thumbs", segments });
     const got = new Map((reply.segments || []).map((item) => [`${item.path}|${item.loc}`, item]));
     for (const [key, entry] of waiting) {
-      const thumb = got.get(key);
+      const thumb = got.get(`${entry.path}|${entry.loc}`);
       for (const image of entry.images) {
         if (!image.isConnected) continue;
-        if (thumb?.data) image.src = `data:image/jpeg;base64,${thumb.data}`;
-        else image.replaceWith(bigIcon(entry.kind, true));
+        if (thumb?.data) {
+          image.src = `data:image/jpeg;base64,${thumb.data}`;
+          cachePicture(key, image.src);
+        } else image.replaceWith(bigIcon(entry.kind, true));
       }
     }
   } catch {
@@ -3224,7 +3239,7 @@ function refreshPicture(path) {  forgetRendersOf(path);
     const [kind, loc, pixels] = JSON.parse(image.dataset.render);
     if (kind === "image") { queueThumb(path, image); continue; }
     loadRenderedImage(image, path, kind, loc, pixels,
-      (file) => { if (cell.isConnected) cell.dataset.thumb = file; }, () => {});
+      (file) => { if (cell.isConnected) cell.dataset.thumb = file; }, () => {}, image.dataset.thumbKey);
   }
   if (state.selection === path) renderSide();
   // The big preview, if it is showing this picture, shows it as it now is.

@@ -114,6 +114,18 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
     private let output = NSLock()
     /// Renders for previews: two at a time, beside the request loop, each made once per file version.
     private let previews: URL
+    /// Grid thumbnails made this session, by file version: a repeated search (or a scroll back) is answered without
+    /// reading the database or the original, even while an indexer holds the write lock. Capped: ~1,500 x 30 KB.
+    private var thumbnailCache: [String: IndexStore.Thumbnail] = [:]
+    private var thumbnailOrder: [String] = []
+    private var segmentThumbnailCache: [String: IndexStore.Thumbnail] = [:]
+    private var segmentThumbnailOrder: [String] = []
+    private static let thumbnailCacheLimit = 1000
+    /// Grid thumbnails run on their own connection and thread: rendering a page of pictures must not hold up a search
+    /// (the old per-cell render ran beside the request loop for the same reason). One thread, so the store it opens
+    /// stays single-threaded like every `IndexStore`.
+    private let thumbnailQueue = DispatchQueue(label: "digup.thumbnails", qos: .userInitiated)
+    private var laneStore: IndexStore?
     private var rendered: [String: String] = [:]
     /// The source picture's own size for a rendered key: a page or a frame has none.
     private var renderedSize: [String: (width: Int, height: Int)] = [:]
@@ -179,6 +191,29 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                         defer { renderSlots.signal() }
                         var reply: [String: Any]
                         do { reply = try render(request.value) } catch {
+                            reply = ["ok": false, "error": String("\(error)".prefix(500))]
+                        }
+                        reply["id"] = request.value["id"] ?? NSNull()
+                        write(reply)
+                    }
+                    continue
+                }
+                if op == "thumbs" || op == "segment_thumbs" {
+                    // A page of pictures, on its own thread and its own database connection: decoding sixty originals
+                    // on the request loop made a search typed meanwhile wait minutes behind them.
+                    lastQuery = Date()
+                    let request = UncheckedSendable(request)
+                    thumbnailQueue.async { [self] in
+                        var reply: [String: Any]
+                        do {
+                            let store = try thumbnailsLaneStore()
+                            if op == "thumbs" {
+                                reply = try thumbnails(paths: request.value["paths"] as? [String] ?? [], in: store)
+                            } else {
+                                reply = try segmentThumbnails(segments: request.value["segments"] as? [[String: Any]] ?? [],
+                                                              in: store)
+                            }
+                        } catch {
                             reply = ["ok": false, "error": String("\(error)".prefix(500))]
                         }
                         reply["id"] = request.value["id"] ?? NSNull()
@@ -761,14 +796,6 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             startEncoderInBackground()
             startLoadingVectors()
             return ["ok": true, "encoder": encoderState, "vectors": searcher.vectorsLoaded ? searcher.vectorCount : 0]
-        case "thumbs":
-            // The grid's small copies, one batch per page: the index already has them for images indexed after
-            // schema 19; an older index makes them here once and keeps them.
-            return try thumbnails(paths: request["paths"] as? [String] ?? [])
-        case "segment_thumbs":
-            // The same for a video frame or PDF page: keyed by the hit's `loc`, so the grid never renders the source
-            // again once the frame/page has been seen.
-            return try segmentThumbnails(segments: request["segments"] as? [[String: Any]] ?? [])
         case "visual_groups":
             // The window's Find similar: which of the pictures it shows look alike (Phash256). Paths come in ranking
             // order, so each group starts with the best-ranked one. A few missing fingerprints are taken here within a
@@ -953,63 +980,183 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
         #endif
     }
 
-    /// A batch of grid thumbnails for the paths on one page. Stored thumbnails are read in one query; a path without
-    /// one (an index made before schema 19) is rendered at 512 px here and kept, so it is read only once.
-    private func thumbnails(paths: [String]) throws -> [String: Any] {
+    /// The lane's own connection: `thumbs` runs off the request loop, and an `IndexStore` is used from one thread only.
+    private func thumbnailsLaneStore() throws -> IndexStore {
+        if let laneStore { return laneStore }
+        let store = try IndexStore(directory: directory, file: IndexStore.mainFile)
+        laneStore = store
+        return store
+    }
+
+    /// A batch of grid thumbnails for the paths on one page. Answers from this session's cache first, then the stored
+    /// row (schema 19), and only then renders the original at 512 px — kept, so a later search does not read it again.
+    private func thumbnails(paths: [String], in store: IndexStore) throws -> [String: Any] {
         var files: [(path: String, file: FileRecord)] = []
         for path in paths.prefix(120) {
             guard let file = try store.file(at: path), file.kind == .image || file.kind == .screenshot else { continue }
             files.append((path, file))
         }
-        let stored = try store.thumbnails(files: files.map(\.file.id))
+        var rest: [(path: String, file: FileRecord)] = []
+        var missing: [(path: String, file: FileRecord, key: String)] = []
         var out: [String: Any] = [:]
         for entry in files {
-            var thumb = stored[entry.file.id]
-            if thumb?.recipe != IndexStore.thumbnailRecipe {
-                if let made = try? PreviewImages.make(.image, of: entry.path, at: nil, pixels: 512, in: previews) {
-                    if let bytes = try? Data(contentsOf: URL(fileURLWithPath: made.path)) {
-                        thumb = IndexStore.Thumbnail(width: made.width, height: made.height,
-                                                     recipe: IndexStore.thumbnailRecipe, bytes: bytes)
-                        try? store.setThumbnail(file: entry.file.id, width: made.width, height: made.height,
-                                                recipe: IndexStore.thumbnailRecipe, bytes: bytes)
-                    }
-                    try? FileManager.default.removeItem(atPath: made.path)
-                }
+            let key = "\(entry.file.id)|\(entry.file.mtime)|\(entry.path)"
+            if let thumb = thumbnailCache[key], thumb.recipe == IndexStore.thumbnailRecipe {
+                out[entry.path] = thumbFields(thumb)
+            } else {
+                rest.append(entry)
             }
-            guard let thumb else { continue }
-            out[entry.path] = ["width": thumb.width, "height": thumb.height,
-                               "data": thumb.bytes.base64EncodedString()]
+        }
+        let stored = try store.thumbnails(files: rest.map(\.file.id))
+        for entry in rest {
+            let key = "\(entry.file.id)|\(entry.file.mtime)|\(entry.path)"
+            if let thumb = stored[entry.file.id], thumb.recipe == IndexStore.thumbnailRecipe {
+                rememberThumbnail(key, thumb)
+                out[entry.path] = thumbFields(thumb)
+            } else {
+                missing.append((entry.path, entry.file, key))
+            }
+        }
+        // The slow part (decoding originals) runs on a few threads; the database stays on this one.
+        let made = renderThumbnails(missing.map(\.path))
+        for (index, entry) in missing.enumerated() {
+            guard let thumb = made[index] else { continue }
+            do {
+                try store.setThumbnail(file: entry.file.id, width: thumb.width, height: thumb.height,
+                                       recipe: thumb.recipe, bytes: thumb.bytes)
+            } catch {
+                // A locked or full index must not make every later search render the same picture again: the session
+                // cache below still answers it, and the line in search.log says why it was not kept.
+                problem("thumbnail: \(error)")
+            }
+            rememberThumbnail(entry.key, thumb)
+            out[entry.path] = thumbFields(thumb)
         }
         return ["thumbs": out]
     }
 
+    /// The missing originals as 512 px JPEGs, four at a time: one decode after another left a page waiting minutes on
+    /// a slow disk, while the old per-cell render ran two in parallel.
+    private func renderThumbnails(_ paths: [String]) -> [IndexStore.Thumbnail?] {
+        guard !paths.isEmpty else { return [] }
+        final class Box: @unchecked Sendable {
+            var made: [IndexStore.Thumbnail?]
+            let lock = NSLock()
+            init(_ count: Int) { made = Array(repeating: nil, count: count) }
+            func put(_ thumb: IndexStore.Thumbnail?, at index: Int) {
+                lock.lock(); made[index] = thumb; lock.unlock()
+            }
+        }
+        let box = Box(paths.count)
+        let folder = previews
+        let workers = max(1, min(paths.count, 4))
+        let size = max(1, paths.count / workers)
+        DispatchQueue.concurrentPerform(iterations: (paths.count + size - 1) / size) { chunk in
+            for index in (chunk * size)..<min(paths.count, (chunk + 1) * size) {
+                guard let made = try? PreviewImages.make(.image, of: paths[index], at: nil, pixels: 512, in: folder)
+                else { continue }
+                defer { try? FileManager.default.removeItem(atPath: made.path) }
+                guard let bytes = try? Data(contentsOf: URL(fileURLWithPath: made.path)) else { continue }
+                box.put(IndexStore.Thumbnail(width: made.width, height: made.height,
+                                             recipe: IndexStore.thumbnailRecipe, bytes: bytes), at: index)
+            }
+        }
+        return box.made
+    }
+
+    private func thumbFields(_ thumb: IndexStore.Thumbnail) -> [String: Any] {
+        ["width": thumb.width, "height": thumb.height, "data": thumb.bytes.base64EncodedString()]
+    }
+
+    private func rememberThumbnail(_ key: String, _ thumb: IndexStore.Thumbnail) {
+        thumbnailCache[key] = thumb
+        thumbnailOrder.removeAll { $0 == key }
+        thumbnailOrder.append(key)
+        while thumbnailOrder.count > Self.thumbnailCacheLimit {
+            thumbnailCache.removeValue(forKey: thumbnailOrder.removeFirst())
+        }
+    }
+
+    /// A failure worth knowing later, in the shell's search log (the `prewarm:` lines go there the same way).
+    private func problem(_ text: String) {
+        FileHandle.standardError.write(Data("\(text)\n".utf8))
+    }
+
     /// Video frames and PDF pages: stored by `(file, loc)`; a missing one is rendered at 512 px once and kept.
-    private func segmentThumbnails(segments: [[String: Any]]) throws -> [String: Any] {
-        var out: [[String: Any]] = []
+    private func segmentThumbnails(segments: [[String: Any]], in store: IndexStore) throws -> [String: Any] {
+        typealias Job = (path: String, kind: PreviewImages.Kind, loc: Double, file: FileRecord, key: String)
+        var found: [(path: String, loc: Double, thumb: IndexStore.Thumbnail)] = []
+        var missing: [Job] = []
         for item in segments.prefix(60) {
             guard let path = item["path"] as? String,
                   let loc = (item["loc"] as? NSNumber)?.doubleValue,
                   let file = try store.file(at: path),
                   file.kind == .video || file.kind == .pdf else { continue }
-            var thumb = try store.segmentThumbnail(file: file.id, loc: loc)
-            if thumb?.recipe != IndexStore.thumbnailRecipe {
-                let kind: PreviewImages.Kind = file.kind == .video ? .video : .pdf
-                if let made = try? PreviewImages.make(kind, of: path, at: loc, pixels: 512, in: previews) {
-                    if let bytes = try? Data(contentsOf: URL(fileURLWithPath: made.path)) {
-                        thumb = IndexStore.Thumbnail(width: made.width, height: made.height,
-                                                     recipe: IndexStore.thumbnailRecipe, bytes: bytes)
-                        try? store.setSegmentThumbnail(file: file.id, loc: loc, width: made.width,
-                                                       height: made.height, recipe: IndexStore.thumbnailRecipe,
-                                                       bytes: bytes)
-                    }
-                    try? FileManager.default.removeItem(atPath: made.path)
-                }
+            let key = "\(file.id)|\(file.mtime)|\(path)|\(loc)"
+            let kind: PreviewImages.Kind = file.kind == .video ? .video : .pdf
+            var thumb = segmentThumbnailCache[key]
+            if thumb?.recipe != IndexStore.thumbnailRecipe { thumb = try store.segmentThumbnail(file: file.id, loc: loc) }
+            if let thumb, thumb.recipe == IndexStore.thumbnailRecipe {
+                rememberSegment(key, thumb)
+                found.append((path, loc, thumb))
+            } else {
+                missing.append((path, kind, loc, file, key))
             }
-            guard let thumb else { continue }
-            out.append(["path": path, "loc": loc, "width": thumb.width, "height": thumb.height,
-                        "data": thumb.bytes.base64EncodedString()])
         }
-        return ["segments": out]
+        // Frames and pages are disk-bound: two at a time, as the per-cell render used to be, not one after another.
+        let made = renderSegments(missing.map { ($0.path, $0.kind, $0.loc) })
+        for (index, job) in missing.enumerated() {
+            guard let thumb = made[index] else { continue }
+            do {
+                try store.setSegmentThumbnail(file: job.file.id, loc: job.loc, width: thumb.width,
+                                              height: thumb.height, recipe: thumb.recipe, bytes: thumb.bytes)
+            } catch {
+                problem("segment thumbnail: \(error)")
+            }
+            rememberSegment(job.key, thumb)
+            found.append((job.path, job.loc, thumb))
+        }
+        return ["segments": found.map {
+            ["path": $0.path, "loc": $0.loc, "width": $0.thumb.width, "height": $0.thumb.height,
+             "data": $0.thumb.bytes.base64EncodedString()]
+        }]
+    }
+
+    private func renderSegments(_ jobs: [(path: String, kind: PreviewImages.Kind, loc: Double)])
+        -> [IndexStore.Thumbnail?] {
+        guard !jobs.isEmpty else { return [] }
+        final class Box: @unchecked Sendable {
+            var made: [IndexStore.Thumbnail?]
+            let lock = NSLock()
+            init(_ count: Int) { made = Array(repeating: nil, count: count) }
+            func put(_ thumb: IndexStore.Thumbnail?, at index: Int) {
+                lock.lock(); made[index] = thumb; lock.unlock()
+            }
+        }
+        let box = Box(jobs.count)
+        let folder = previews
+        let size = max(1, jobs.count / min(jobs.count, 2))
+        DispatchQueue.concurrentPerform(iterations: (jobs.count + size - 1) / size) { chunk in
+            for index in (chunk * size)..<min(jobs.count, (chunk + 1) * size) {
+                let job = jobs[index]
+                guard let made = try? PreviewImages.make(job.kind, of: job.path, at: job.loc, pixels: 512, in: folder)
+                else { continue }
+                defer { try? FileManager.default.removeItem(atPath: made.path) }
+                guard let bytes = try? Data(contentsOf: URL(fileURLWithPath: made.path)) else { continue }
+                box.put(IndexStore.Thumbnail(width: made.width, height: made.height,
+                                             recipe: IndexStore.thumbnailRecipe, bytes: bytes), at: index)
+            }
+        }
+        return box.made
+    }
+
+    private func rememberSegment(_ key: String, _ thumb: IndexStore.Thumbnail) {
+        segmentThumbnailCache[key] = thumb
+        segmentThumbnailOrder.removeAll { $0 == key }
+        segmentThumbnailOrder.append(key)
+        while segmentThumbnailOrder.count > Self.thumbnailCacheLimit {
+            segmentThumbnailCache.removeValue(forKey: segmentThumbnailOrder.removeFirst())
+        }
     }
 
     private func render(_ request: [String: Any]) throws -> [String: Any] {

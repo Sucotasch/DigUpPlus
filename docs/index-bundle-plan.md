@@ -104,6 +104,16 @@ and reconnected with a different drive letter.
   thumbnail, not a fresh render.
 - Batch API per page: `thumbs` for images, `segment_thumbs` for video/PDF; the window requests up to 60
   at a time as data URLs. The grid no longer asks for one helper render per cell.
+- The batch runs on its own thread and its own database connection (`thumbnailQueue`), so decoding a page
+  of originals cannot hold a search typed meanwhile behind it; missing images are rendered four at a time
+  (frames and pages two at a time) instead of one after another.
+- The page keeps the last 600 small pictures it saw, keyed by path and file version, so the same query
+  again paints the visible cells at once (measured: second search's first cell at ~0.5 s, thumbnails
+  already in it, no helper request); the helper keeps a ~1,000-entry session cache too, so a locked or
+  full index does not make it re-render, and a failed write is logged as `thumbnail:` in `search.log`.
+- Measured live on the 4,207-image index: 60 unseen 512 px thumbnails in 2.0 s (four threads), the same
+  60 from the session cache in 0.7 s (the JSON/base64 cost), and a `search` answered in 0.55 s while that
+  batch was still rendering.
 - Backfill existing bundle on demand; no previews deletion on search-service start.
 - Exit tests: scrolling reads only thumbnails; HDD bytes/page measured; quality not worse; video/PDF
   grid has no original reads after its segment is stored. Measured on the real index: 4,208 images,
