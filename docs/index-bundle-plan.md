@@ -140,9 +140,13 @@ and reconnected with a different drive letter.
 - Group ids are the ranking-order head path; the group is one result, collapsed by default, expanded only
   by G/the badge/Expand all. A filter/sort/group change, a new or repeated search, and Refresh start a new
   snapshot; an edit/delete/move touches only its rows.
+- **34.5% measured on the real 4,208-image index (2026-12-06):** 136 groups / 334 images (7.9% of the
+  pictures), largest 11; 109 pairs, 20 groups of 3–4, 5 of 5–9, 2 of 10–24; the grouping took 0.11 s. No
+  group-size limit or new preset is warranted; the plan's "no limits" stands. The group members outside a
+  result page are not in that result yet (the helper groups the paths it is given).
 - Still open: global grouping over the whole collection (today the helper groups the loaded page, so a group's
-  later-page members stay single until a new search), the 34.5% distribution measurement, and a stale badge
-  for "the index changed since this search" (the list already appends instead of rerunning).
+  later-page members stay single until a new search), and a stale badge for "the index changed since this
+  search" (the list already appends instead of rerunning).
 - Exit tests: scrolling does not expand/regroup/jump; group expansion is local; counts and pagination
   do not duplicate; 34.5% group distribution measured.
 
