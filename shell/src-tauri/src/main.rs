@@ -1809,10 +1809,15 @@ fn set_totalcmd_new_tab(shell: State<'_, Arc<Shell>>, on: bool) -> Result<(), St
 
 /// Settings → Search → the look-alike groups the window draws, as the pages show it.
 fn lookalike_json(settings: &Settings) -> Value {
+    // 33% (the old preset) and 34.5% (the plan's first value) made huge false groups on the real 11k index — 168
+    // and 562 pictures of mixed drawings, portraits and full-length photos. 27% is the series/edit threshold there
+    // (largest group 5); a stored 33–35 is the old value, not a choice, so it reads as 27.
+    let stored = settings.lookalike_difference.unwrap_or(6.0);
+    let difference = if (33.0..=35.0).contains(&stored) { 27.0 } else { stored };
     json!({
         "groups": settings.lookalike_groups.unwrap_or(true),
         "everywhere": settings.lookalike_everywhere.unwrap_or(false),
-        "difference": settings.lookalike_difference.unwrap_or(6.0).clamp(0.0, 50.0),
+        "difference": difference.clamp(0.0, 50.0),
     })
 }
 

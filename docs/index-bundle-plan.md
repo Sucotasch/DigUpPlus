@@ -46,11 +46,14 @@ and reconnected with a different drive letter.
   not regroup, reorder or redraw the list. A new query, repeated Enter, a filter/sort/group change or
   Refresh starts a new snapshot; an edit/delete/move updates only the affected rows. A stale badge is
   enough for background changes.
-- Look-alike groups: 6% are duplicates, 34.5% are sequences of the same subject/scene. The helper groups the
-  whole connected collection; if one member is in the result, the whole group is part of it, the group is
-  one result collapsed to its best-ranked member, and expanding is an explicit, local action. No
-  `matches`/`copies` split in the UI. No preset or group-size limits until real tests say otherwise (the
-  34.5% test found none).
+- Look-alike groups: **6%** is exact duplicates; **27%** is a series — the same subject and scene with small
+  differences, a restyle/edit of one picture, or the same picture with crops, resizes or added text; around
+  **30%** unrelated pictures with a similar silhouette start joining. On the real 11k index **33%** made a
+  168-picture group and **34.5%** a 562-picture one (drawings and portraits mixed with full-length photos),
+  so the preset is **27%** (largest group 5 there) and a stored 33–35 reads as 27. The helper groups the whole
+  connected collection; if one member is in the result, the whole group is part of it, the group is one result
+  collapsed to its best-ranked member, and expanding is an explicit, local action. No `matches`/`copies` split
+  in the UI. No group-size limit is needed at 27%.
 - Only one bundle is active. Cross-bundle search/merge is a later, optional layer; `collectionId` and
   `rootId` must be carried in the data so it does not require reindexing or new thumbnails.
 - Search uses only the connected/active bundle. Disconnected rows are not ranked, not filtered after
@@ -154,8 +157,11 @@ and reconnected with a different drive letter.
   result, folded by default, and their reason is "Looks like another result". The line counts only the
   groups with a member on screen. Select All and a batch operation on the group include those extras.
   A later page that contains a member adds no duplicate: the group already has it.
-- The 34.5% measurement on the real index (136 groups / 334 images, largest 11, 0.11 s) stands; the cache
-  makes the whole-collection grouping a one-off per difference/index generation.
+- The difference measured on the real 11,005-picture index (Youtube included; 0.86–1.39 s a pass): **6%** — 223
+  groups / 460 pictures / largest 3; **27%** — 307 / 654 / **5**; **30%** — 367 / 813 / 8; **33%** — 432 / 1244 /
+  **168**; **34.5%** — 569 / 1983 / **562**. The earlier 136 / 334 at 34.5% on 4.2k was a smaller but equally loose
+  sample. The cache makes the whole-collection grouping a one-off per difference/index generation; at 27% its
+  largest group is 5, so no size limit is wanted.
 - **Connected-only ranking (2026-12-06):** the search service sets `IndexStore.scope` to the chosen folders that
   are there and readable, before the `Searcher` loads its files, and again from the `folders` op (with a reload).
   A disconnected root is not ranked and its rows are not in `total`/`kind_totals`; the hit filter remains only for
@@ -169,7 +175,7 @@ and reconnected with a different drive letter.
 - Still open: a stale badge for "the index changed since this search" (the list already appends instead of
   rerunning).
 - Exit tests: scrolling does not expand/regroup/jump; group expansion is local; counts and pagination
-  do not duplicate; 34.5% group distribution measured.
+  do not duplicate; the 6/27/30/33/34.5 group distribution measured on the real 11k (27% is the preset).
 
 ### Phase 5 - large previews, video/PDF, scale
 
@@ -203,7 +209,7 @@ and reconnected with a different drive letter.
 - Whole-page batch replies for the grid (a slow picture held every cell); the stored copies are read per
   cell instead.
 - `matches`/`copies` user-facing split.
-- Group-size limits or new presets before the 34.5% tests.
+- Group-size limits or new presets without a real visual test (the 27% preset came from one on 11k).
 
 ## Open decisions
 

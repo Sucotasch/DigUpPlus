@@ -1055,7 +1055,7 @@ function renderGroups() {
   // The controls say what the window is doing; the number field keeps what is being typed into it.
   $("group-on").checked = on;
   $("group-only").checked = state.onlyGroups;
-  for (const id of ["group-only", "group-difference", "group-preset-6", "group-preset-33"]) {
+  for (const id of ["group-only", "group-difference", "group-preset-6", "group-preset-27"]) {
     $(id).disabled = !on;
   }
   if (document.activeElement !== $("group-difference")) $("group-difference").value = state.groupDifference;
@@ -4176,7 +4176,8 @@ $("group-difference").oninput = () => {
   groupTyping = setTimeout(() => setDifference(value), 250);
 };
 /// The line's presets, as measured on a real collection: 6% folds copies (a resize, a re-compression, a monochrome
-/// save) and 33% a whole series of shots that differ in small details.
+/// save) and 27% a whole series or edit of one picture; 30% starts mixing silhouettes and 33% made a 168-picture
+/// group on the real 11k index.
 function setDifference(value) {
   state.groupDifference = value;
   $("group-difference").value = value;
@@ -4184,7 +4185,7 @@ function setDifference(value) {
   refreshGroups();
 }
 $("group-preset-6").onclick = () => setDifference(6);
-$("group-preset-33").onclick = () => setDifference(33);
+$("group-preset-27").onclick = () => setDifference(27);
 // A click beside a confirmation puts it away; an operation under way has its own Cancel.
 $modal.onmousedown = (event) => { if (event.target === $modal && !state.busy) closeModal(); };
 
