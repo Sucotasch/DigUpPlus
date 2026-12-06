@@ -213,7 +213,9 @@ and reconnected with a different drive letter.
 
 - Remove the unused `thumbs` batch/lane (the window uses per-cell `render`) or keep it only for a future
   streaming API; update `development-guide.md` with `digup thumbs`, the install/update step and the
-  backfill; verify release packaging and helper hashes.
+  backfill; verify release packaging and helper hashes. **2026-12-06:** the batch lane is kept for a future
+  streaming API (no caller today; `ASK_OPS` still lists it), `development-guide.md` §4 has `digup thumbs` and a
+  0.1.27 entry is written, and the helper hash is recorded there (`d4574ce3…`).
 
 ## Rejected for now
 
