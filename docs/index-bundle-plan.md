@@ -102,23 +102,19 @@ and reconnected with a different drive letter.
   `(file, loc)`; the indexer writes them from the already extracted frame/page, an older index fills
   them on the first `segment_thumbs` request. Video/PDF hits at a page/frame now use this grid
   thumbnail, not a fresh render.
-- Batch API per page: `thumbs` for images, `segment_thumbs` for video/PDF; the window requests up to 60
-  at a time as data URLs. The grid no longer asks for one helper render per cell.
-- **The grid's batch display was reverted on 2026-12-06 (0.1.27 package 2):** a whole-page reply cannot
-  show anything until its slowest picture, so one huge frame or a slow disk held every visible cell for
-  minutes, and a repeated search rebuilt the cells and waited again. The grid is back on the proven
-  per-cell `render` path (two renders at a time, each cell painted as it arrives) with the page's small
-  URL cache in front of it; the window shows the first pictures in about a second and scrolling back
-  keeps the same cells. The `thumbs`/`segment_thumbs` op, its lane and the schema stay (they are not
-  called by the window) for a streaming reply later; the indexer still stores the 512 px copies.
-- The `thumbs` batch itself was made non-blocking (own thread and connection), renders four at a time,
-  and keeps session caches, but that does not fix the "wait for the whole page" problem; do not switch
-  the window back to it until its replies stream per picture.
-- Measured live on the 4,207-image index after the revert: first visible pictures ~1 s, scrolling away
-  and back kept the same cells and URLs, a repeated search's visible cells had their pictures at ~0.5 s
-  from the page cache, and 60 stored thumbnails read in a batch took 0.24 s (so the storage itself is
-  fine; the batch display was not).
-- Backfill existing bundle on demand; no previews deletion on search-service start.
+- **Display is per cell and progressive (2026-12-06, final):** a batched reply cannot paint anything until
+  its slowest picture, so the window never waited for a page. Each cell asks `render`; `render` reads the
+  stored 512 px copy from the index for any request at or below 512 px (grid, panel, side pane), writes it
+  as a small `previews` file and returns that. Only a picture the index has no copy of reads the original,
+  renders once at 512 px, and stores it. `previews` stays a 512-file session folder; the page's URL cache
+  retries a URL whose file was deleted, so a repeated search can never leave a broken icon for a picture
+  that exists. The side pane uses the same call and falls back to the kind's icon, never a blank frame.
+- Measured on the real 4,207-image index after importing its 598 stored copies: a stored picture renders in
+  **33 ms** (4 ms on the second ask) against 81 ms for a picture that had to be read and stored once; the
+  stored row count grew by one. The 598 stored pictures no longer touch the collection disk at all. The
+  `thumbs` batch/lane stays in the helper for a future streaming API but the window does not call it.
+- Backfill is on first view (one original read, then the index serves it); the 512 px copies live in
+  `index.sqlite`, so `Move Index`/Re-pick carry them.
 - Exit tests: scrolling reads only thumbnails; HDD bytes/page measured; quality not worse; video/PDF
   grid has no original reads after its segment is stored. Measured on the real index: 4,208 images,
   4,512 extracted frames, 12,506 page images.

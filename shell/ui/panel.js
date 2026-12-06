@@ -245,7 +245,7 @@ function row(hit) {
 /// A picture of the file for its row: the picture itself, a video's frame at the moment, a PDF's page; else its
 /// kind's icon. All come small from the helper (a full-size photo per row would cost the web view hundreds of MB).
 function thumbnail(hit) {
-  const pixels = Math.round(36 * (window.devicePixelRatio || 1));
+  const pixels = Math.min(512, Math.round(36 * (window.devicePixelRatio || 1)));
   const what = renderOf(hit);
   if (!what) return kindIcon(hit.kind);
   const image = element("img", "thumb");

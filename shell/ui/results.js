@@ -324,7 +324,18 @@ function rendered(path, kind, loc, pixels) {
 /// the version is part of that key, so an edited file is not shown from the cache.
 function loadRenderedImage(image, path, kind, loc, pixels, onFile, fallback, cacheKey = null) {
   const cached = cachedPicture(cacheKey);
-  if (cached) { image.src = cached; return; }
+  if (cached) {
+    // The previews folder is capped (512 files): a URL kept from an earlier query can point at a file it has since
+    // deleted. The collection picture is untouched; forget the dead URL and ask for a fresh one.
+    image.onerror = () => {
+      image.onerror = null;
+      if (cacheKey) pictureCache.delete(cacheKey);
+      forgetRender(path, kind, loc, pixels);
+      loadRenderedImage(image, path, kind, loc, pixels, onFile, fallback, cacheKey);
+    };
+    image.src = cached;
+    return;
+  }
   let retried = false;
   const attempt = (target) => {
     target.onerror = null;

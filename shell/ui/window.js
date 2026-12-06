@@ -1432,7 +1432,7 @@ function cellPicture(hit) {
   if (what) {
     const image = element("img", hit.kind === "pdf" ? "page" : "");
     image.alt = "";
-    image.dataset.render = JSON.stringify([...what, Math.round(240 * (window.devicePixelRatio || 1))]);
+    image.dataset.render = JSON.stringify([...what, Math.min(512, Math.round(240 * (window.devicePixelRatio || 1)))]);
     image.dataset.thumbKey = what[0] === "image"
       ? `img:${hit.path}|${pictureVersion(hit)}`
       : `seg:${hit.path}|${what[1]}|${pictureVersion(hit)}`;
@@ -2880,12 +2880,12 @@ function previewPicture(hit) {
   const image = element("img");
   image.alt = "";
   frame.append(image);
-  // The cell's picture first (already drawn), then the bigger one.
-  const small = renders.get(`${hit.path}|${what[0]}|${what[1]}|${Math.round(240 * (window.devicePixelRatio || 1))}`);
-  small?.then((file) => { if (!image.dataset.big) image.src = fileURL(file); }).catch(() => {});
-  rendered(hit.path, what[0], what[1], Math.round(460 * (window.devicePixelRatio || 1)))
-    .then((file) => { image.dataset.big = "1"; image.src = fileURL(file); })
-    .catch(() => {});
+  // One picture, from the stored 512 px copy when the index has it: the grid's small render was one more file the
+  // previews cap could delete, which left this pane blank. A failed render shows the kind's icon, never an empty box.
+  loadRenderedImage(image, hit.path, what[0], what[1],
+    Math.min(512, Math.round(460 * (window.devicePixelRatio || 1))),
+    (file) => { image.dataset.thumb = file; },
+    (shown) => shown.replaceWith(bigIcon(hit.kind === "image" ? "image" : hit.kind, true)));
   image.ondblclick = () => open(hit);
   const place = placeOf(hit);
   if (place) {

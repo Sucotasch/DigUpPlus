@@ -38,6 +38,8 @@ public final class IndexStore {
     static let schemaVersion: Int64 = 20
     /// The grid thumbnail recipe; a change makes every stored thumbnail stale and a new one is made on demand.
     public static let thumbnailRecipe = "jpeg-512/1"
+    /// The long side of a stored grid thumbnail (and the largest request answered from it without the original).
+    public static let thumbnailPixels = 512
 
     public struct Thumbnail: Sendable {
         public var width: Int

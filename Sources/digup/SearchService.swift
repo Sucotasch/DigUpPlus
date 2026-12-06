@@ -126,6 +126,10 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
     /// stays single-threaded like every `IndexStore`.
     private let thumbnailQueue = DispatchQueue(label: "digup.thumbnails", qos: .userInitiated)
     private var laneStore: IndexStore?
+    /// The stored 512 px copy, read (and filled) on the per-cell render threads so a later view reads the index, not
+    /// the collection disk. One connection, serialized by `previewStoreLock` (two renders at a time).
+    private let previewStoreLock = NSLock()
+    private var previewStore: IndexStore?
     private var rendered: [String: String] = [:]
     /// The source picture's own size for a rendered key: a page or a frame has none.
     private var renderedSize: [String: (width: Int, height: Int)] = [:]
@@ -193,6 +197,7 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                         defer { renderSlots.signal() }
                         var reply: [String: Any]
                         do { reply = try render(request.value) } catch {
+                            problem("render: \(request.value["path"] ?? "?") — \(error)")
                             reply = ["ok": false, "error": String("\(error)".prefix(500))]
                         }
                         reply["id"] = request.value["id"] ?? NSNull()
@@ -1168,6 +1173,7 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
         // `full` asks for the picture at its own size (saving a video frame): no preview cap.
         let full = request["full"] as? Bool == true
         let pixels = full ? 0 : min(max(request["pixels"] as? Int ?? 1024, 32), 2048)
+        let pictureKind = PreviewImages.Kind(rawValue: kind) ?? .image
         let modified = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?
             .timeIntervalSince1970 ?? 0
         let key = "\(path)|\(modified)|\(kind)|\(loc ?? -1)|\(pixels)"
@@ -1189,9 +1195,45 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             }
             return reply
         }
-        let made = try PreviewImages.make(PreviewImages.Kind(rawValue: kind) ?? .image, of: path, at: loc,
-                                          pixels: pixels, in: previews)
+        // The grid, the panel and the side pane at normal size: a stored 512 px copy answers without reading the
+        // original, so a later search or scroll does not touch the collection disk at all.
+        if pixels > 0, pixels <= IndexStore.thumbnailPixels, let stored = storedPreview(path: path, kind: pictureKind, loc: loc) {
+            let out = previews.appendingPathComponent(UUID().uuidString + ".jpg")
+            if (try? stored.bytes.write(to: out)) != nil {
+                let image = out.path
+                let inline = request["data"] as? Bool == true
+                var reply: [String: Any] = ["image": image]
+                if stored.width > 0, stored.height > 0 {
+                    reply["width"] = stored.width
+                    reply["height"] = stored.height
+                }
+                if inline, let bytes = try? Data(contentsOf: URL(fileURLWithPath: image)) {
+                    reply["data"] = bytes.base64EncodedString()
+                }
+                renderLock.withLock {
+                    rendered[key] = image
+                    if stored.width > 0, stored.height > 0 { renderedSize[key] = (stored.width, stored.height) }
+                    else { renderedSize.removeValue(forKey: key) }
+                    renderedOrder.removeAll { $0 == key }
+                    renderedOrder.append(key)
+                    while renderedOrder.count > Self.previewLimit, let oldest = renderedOrder.first {
+                        renderedOrder.removeFirst()
+                        if let path = rendered.removeValue(forKey: oldest) {
+                            renderedSize.removeValue(forKey: oldest)
+                            try? FileManager.default.removeItem(atPath: path)
+                        }
+                    }
+                }
+                return reply
+            }
+        }
+        // A missing stored copy: render the 512 px one once and keep it, so the next view reads only the index.
+        let target = (pixels > 0 && pixels <= IndexStore.thumbnailPixels) ? IndexStore.thumbnailPixels : pixels
+        let made = try PreviewImages.make(pictureKind, of: path, at: loc, pixels: target, in: previews)
         let image = made.path
+        if target == IndexStore.thumbnailPixels, let bytes = try? Data(contentsOf: URL(fileURLWithPath: image)) {
+            savePreview(path: path, kind: pictureKind, loc: loc, width: made.width, height: made.height, bytes: bytes)
+        }
         // `data` hands the same JPEG back inline (base64): the web view can't fetch the asset URL (another origin)
         // nor export a canvas it drew it into, and a copy to the clipboard needs the bytes themselves.
         let inline = request["data"] as? Bool == true
@@ -1218,6 +1260,49 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             }
         }
         return reply
+    }
+
+    /// The stored 512 px copy of a picture or of one video frame/PDF page, if the index has it.
+    private func storedPreview(path: String, kind: PreviewImages.Kind, loc: Double?) -> IndexStore.Thumbnail? {
+        previewStoreLock.lock()
+        defer { previewStoreLock.unlock() }
+        do {
+            if previewStore == nil { previewStore = try IndexStore(directory: directory, file: IndexStore.mainFile) }
+            guard let store = previewStore, let file = try store.file(at: path) else { return nil }
+            let thumb: IndexStore.Thumbnail?
+            if kind == .image {
+                guard file.kind == .image || file.kind == .screenshot else { return nil }
+                thumb = try store.thumbnail(file: file.id)
+            } else {
+                guard file.kind == .video || file.kind == .pdf else { return nil }
+                thumb = try store.segmentThumbnail(file: file.id, loc: loc ?? 1)
+            }
+            guard let thumb, thumb.recipe == IndexStore.thumbnailRecipe else { return nil }
+            return thumb
+        } catch {
+            problem("preview store: \(error)")
+            return nil
+        }
+    }
+
+    /// Keeps a picture rendered at grid size, so a later view reads the index instead of the collection disk.
+    private func savePreview(path: String, kind: PreviewImages.Kind, loc: Double?, width: Int, height: Int,
+                             bytes: Data) {
+        previewStoreLock.lock()
+        defer { previewStoreLock.unlock() }
+        do {
+            if previewStore == nil { previewStore = try IndexStore(directory: directory, file: IndexStore.mainFile) }
+            guard let store = previewStore, let file = try store.file(at: path) else { return }
+            if kind == .image {
+                try store.setThumbnail(file: file.id, width: width, height: height,
+                                       recipe: IndexStore.thumbnailRecipe, bytes: bytes)
+            } else {
+                try store.setSegmentThumbnail(file: file.id, loc: loc ?? 1, width: width, height: height,
+                                              recipe: IndexStore.thumbnailRecipe, bytes: bytes)
+            }
+        } catch {
+            problem("preview save: \(error)")
+        }
     }
 
     // MARK: The query encoder
