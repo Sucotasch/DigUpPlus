@@ -2,9 +2,10 @@
 
 Status: agreed 2026-12-06. Phase 1 (bundle integrity), the manifest and high-confidence bind of Phase 2, Phase 3
 (stored 512 px copies: the real 4,208-image index has 4,203; `digup thumbs` fills an old one; five corrupt JPEGs
-remain) and Phase 4's frozen list and global groups are done. Remaining: relative-path/root-table storage,
-connected-only ranking, the stale badge, large previews/RAM limits and the 300k measurements. This file is the
-source of truth.
+remain), Phase 4's frozen list and global groups, and connected-only ranking (the search service now sets
+`IndexStore.scope`) are done. Remaining: relative-path/root-table storage, the stale badge, skipped subfolders in the
+connected counts, large previews/RAM limits, the 300k question (measured on the real index and a Youtube import
+instead), segment backfill and cleanup. This file is the source of truth.
 
 ## Goal
 
@@ -63,8 +64,10 @@ and reconnected with a different drive letter.
   rejections, scan rows and the content map follow the folder).
 - `Sources/DigUpKit/IndexStore.swift`: rows use absolute `files.path`; `repoint` validates the target
   and preserves vectors. There is no root table or relative path yet; auto-bind covers the moved case.
-- `Sources/digup/SearchService.swift`: hits are filtered by `FolderSelection.isSearched` and
-  `FileManager.fileExists` after ranking. An index containing disconnected volumes still ranks them.
+- `Sources/digup/SearchService.swift`: the store's `scope` is the chosen folders that are there and readable now, so a
+  disconnected root is neither ranked nor counted (`Searcher` reads the scope when it loads the files); the hits are
+  still filtered by `FolderSelection.isSearched`/`fileExists` for the per-folder `skipped` list and a file that left.
+  An index containing disconnected volumes no longer ranks them.
 - `docs/per-folder-rules-plan.md` records the earlier decisions: no volume-serial remap, Re-pick is
   manual, portable/per-folder indexes (#195) were deferred.
 - Current real index (read-only inspection): 6,087 files, 4,208 images, 148 videos, 105 PDFs; 4,203 stored
@@ -153,9 +156,16 @@ and reconnected with a different drive letter.
   A later page that contains a member adds no duplicate: the group already has it.
 - The 34.5% measurement on the real index (136 groups / 334 images, largest 11, 0.11 s) stands; the cache
   makes the whole-collection grouping a one-off per difference/index generation.
+- **Connected-only ranking (2026-12-06):** the search service sets `IndexStore.scope` to the chosen folders that
+  are there and readable, before the `Searcher` loads its files, and again from the `folders` op (with a reload).
+  A disconnected root is not ranked and its rows are not in `total`/`kind_totals`; the hit filter remains only for
+  the per-folder `skipped` subfolders and a file that left. Measured on the real index: with all five roots a
+  `goth` query is `total 12 / audio 10`; without the Music root `total 2 / audio 0` (the old post-filter would still
+  show the Music counts and only drop its hits). Still open: a `skipped` subfolder inside a connected root is in
+  the scope's counts (the hit filter drops it but the chip number keeps it), and the code index's scope follows the
+  same pattern.
 - Still open: a stale badge for "the index changed since this search" (the list already appends instead of
-  rerunning), and the 300k cost: the group comparison is O(n²), fine at 4.2k, but a whole-collection pass
-  at 300k would need index-time groups or a banded/LSH pass.
+  rerunning).
 - Exit tests: scrolling does not expand/regroup/jump; group expansion is local; counts and pagination
   do not duplicate; 34.5% group distribution measured.
 
@@ -167,7 +177,10 @@ and reconnected with a different drive letter.
 - Video/PDF segment thumbnails: 93 stored of the extracted frames/pages; a backfill for the rest (keyed by
   `(file, loc)`) and a decision on the ~340-680 MB they would add.
 - 50+ MB PNG: max decode size/pixel cap; document the limit.
-- 300k metadata benchmark, virtualized grid/append if needed.
+- Scale: a synthetic 300k is not available; the real index plus an imported `D:\Arx\Software Downloads\Youtube`
+  (≈6.8k more pictures) is the largest real collection here. Measure the index/search/page/group times and the HDD
+  there. The group comparison is O(n²) (0.11 s at 4.2k); if the growth needs it, use index-time groups or a
+  banded/LSH pass; virtualize the grid only if the measured page/scroll cost says so.
 - Exit tests: RAM budget, decode limits, HDD counters, page latency; video/PDF grid has no original reads
   after its segment is stored.
 

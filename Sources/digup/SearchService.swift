@@ -159,18 +159,33 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
          codeSkipped: [String], idleSeconds: Double) throws {
         directory = index
         store = try IndexStore(directory: index, file: IndexStore.mainFile)
-        searcher = try Searcher(store: store, loadVectors: false)
         self.roots = roots
         self.skipped = skipped
         self.types = types
         self.codeRoots = codeRoots
         self.codeSkipped = codeSkipped
         self.idleSeconds = idleSeconds
+        // Only the connected folders are searched: a missing root is "not connected", and its rows must not take
+        // ranking places or chip counts. `Searcher` reads the scope when it loads the files, so this goes before it.
+        store.scope = roots.filter { path in
+            let url = URL(fileURLWithPath: path)
+            return Arguments.isFolder(url) && Arguments.isReadable(url)
+        }
+        searcher = try Searcher(store: store, loadVectors: false)
         log = index.appendingPathComponent("worker-query.log")
         previews = index.appendingPathComponent("previews")
         try? FileManager.default.removeItem(at: previews)
         try FileManager.default.createDirectory(at: previews, withIntermediateDirectories: true)
         try openCode()
+    }
+
+    /// The chosen folders that are there and readable now: a disconnected root is not part of the active collection,
+    /// and its rows must not be ranked, counted or grouped.
+    private func connectedRoots() -> [String] {
+        roots.filter { path in
+            let url = URL(fileURLWithPath: path)
+            return Arguments.isFolder(url) && Arguments.isReadable(url)
+        }
     }
 
     /// The code index is open while there are code folders: without any, a shell can delete it (Windows won't delete an
@@ -799,6 +814,12 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             if let value = request["code_roots"] as? [String] { codeRoots = value.map { Arguments.folderURL($0).path } }
             if let value = request["code_skipped"] as? [String] { codeSkipped = value.map { Arguments.folderURL($0).path } }
             groupCache = nil   // which pictures are connected, and therefore in the groups, may have changed
+            let scope = connectedRoots()
+            if store.scope != scope {
+                // A root was added/removed or came back: the searcher's file paths and the SQL scope follow.
+                store.scope = scope
+                try reload()
+            }
             // Settings → Search: the gate the panel's and the window's ordinary requests use from now on.
             if let value = request["zgate"] as? NSNumber { zGate = value.doubleValue }
             if codeRoots.isEmpty {
