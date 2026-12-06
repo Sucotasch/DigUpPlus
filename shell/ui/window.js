@@ -3448,7 +3448,7 @@ function bigFlip(step) {
     const image = view?.querySelector("img");
     if (!image) return;
     const pixels = Math.round(Math.max(innerWidth, innerHeight) * (window.devicePixelRatio || 1));
-    rendered(bigHit.path, "pdf", bigAt, pixels).then((file) => { image.src = fileURL(file); }).catch(() => {});
+    rendered(bigHit.path, "pdf", bigAt, pixels).then((url) => { image.src = url; }).catch(() => {});
     // The next notch should be a cache hit: 90 ms of raster otherwise.
     for (const page of [bigAt + 1, bigAt - 1]) {
       if (page >= 1 && page <= bigTotal) rendered(bigHit.path, "pdf", page, pixels).catch(() => {});
@@ -3663,9 +3663,9 @@ function startHoverVideo(hit) {
 /// The frame at the matched moment through the helper, for a format Windows can't play.
 function showHoverFrame(hit) {
   const pixels = Math.round(1024 * (window.devicePixelRatio || 1));
-  rendered(hit.path, "video", hit.loc ?? 0.5, pixels).then((file) => {
+  rendered(hit.path, "video", hit.loc ?? 0.5, pixels).then((url) => {
     if (hoverHit !== hit) return;
-    $hoverFrame.src = fileURL(file);
+    $hoverFrame.src = url;
     $hoverFrame.onload = () => {
       if (!hoverNatural && $hoverFrame.naturalWidth && $hoverFrame.naturalHeight) {
         hoverNatural = { width: $hoverFrame.naturalWidth, height: $hoverFrame.naturalHeight };

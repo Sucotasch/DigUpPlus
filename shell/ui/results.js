@@ -281,6 +281,8 @@ function kindIcon(kind) {
 
 /// The helper's JPEG of a page, a frame or a picture, asked for once per file and place.
 const renders = new Map();
+/// The keys whose render is a data URL (a preview above the grid size): oldest first, so the page's memory stays small.
+const largeRenders = [];
 const renderKey = (path, kind, loc, pixels) => `${path}|${kind}|${loc}|${pixels}`;
 
 /// The helper deletes <index>/previews when it starts, so paths cached before a restart point at files that are gone.
@@ -294,6 +296,7 @@ if (tauri.event?.listen) {
 
 function clearRenders() {
   renders.clear();
+  largeRenders.length = 0;
   // Every cached URL points into <index>/previews (the grid's too, now that it uses the per-cell render), and a
   // restarted helper has just deleted that folder.
   pictureCache.clear();
@@ -316,14 +319,28 @@ function rendered(path, kind, loc, pixels) {
   const key = renderKey(path, kind, loc, pixels);
   if (!renders.has(key)) {
     const request = ask({ op: "render", path, kind, loc, pixels }).then((reply) => {
-      if (!reply?.image) throw new Error("the helper made no picture");
-      return reply.image;
+      const url = renderURL(reply);
+      // A preview above the grid size comes inline: it is the page's memory now, so keep only the last few (the
+      // pages behind and ahead, the other view of one picture), not the whole session's browsing.
+      if (url.startsWith("data:")) {
+        largeRenders.push(key);
+        while (largeRenders.length > 8) renders.delete(largeRenders.shift());
+      }
+      return url;
     });
     renders.set(key, request);
     // A failed render must not poison the cache: a helper that was restarting can be asked again next time.
     request.catch(() => { if (renders.get(key) === request) forgetRender(path, kind, loc, pixels); });
   }
   return renders.get(key);
+}
+
+/// The helper's answer as a URL an `img` can take: an asset URL for the small copy it keeps in its session folder,
+/// a data URL for a preview above the grid size (the helper keeps no big file — the bytes are in the reply).
+function renderURL(reply) {
+  if (reply?.data) return `data:image/jpeg;base64,${reply.data}`;
+  if (!reply?.image) throw new Error("the helper made no picture");
+  return fileURL(reply.image);
 }
 
 /// Puts a helper render into an image, and asks once more if that file has gone (the helper was restarted). After the
@@ -360,12 +377,12 @@ function loadRenderedImage(image, path, kind, loc, pixels, onFile, fallback, cac
       target.replaceWith(fresh);
       attempt(fresh);
     };
-    rendered(path, kind, loc, pixels).then((file) => {
+    rendered(path, kind, loc, pixels).then((url) => {
       if (!target.isConnected) return;
       target.onerror = retry;
-      onFile?.(file);
-      const url = fileURL(file);
-      cachePicture(cacheKey, url);
+      onFile?.(url);
+      // A big preview is a data URL: keeping it per cell would hold hundreds of kilobytes in the small-picture cache.
+      if (cacheKey && !url.startsWith("data:")) cachePicture(cacheKey, url);
       target.src = url;
     }).catch(() => {
       if (!target.isConnected) return;

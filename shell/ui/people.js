@@ -8,6 +8,13 @@ const tauri = window.__TAURI__;
 const ask = (request) => tauri.core.invoke("ask", { request });
 const invoke = (command, args) => tauri.core.invoke(command, args);
 const fileURL = (path) => tauri.core.convertFileSrc(path);
+/// The helper's answer as an `img` source: a session-folder file for a small copy, a data URL for a bigger preview
+/// (the search helper keeps no big file). `results.js` has the same name for its pages.
+const renderURL = (reply) => {
+  if (reply?.data) return `data:image/jpeg;base64,${reply.data}`;
+  if (!reply?.image) throw new Error("the helper made no picture");
+  return fileURL(reply.image);
+};
 const $ = (id) => document.getElementById(id);
 
 const PICTURE_SIDE = 1024;
@@ -64,7 +71,7 @@ function picture(path) {
     await slot();
     try {
       let source = fileURL(path);
-      if (!direct.test(path)) source = fileURL((await ask({ op: "render", path, kind: "image", pixels: PICTURE_SIDE })).image);
+      if (!direct.test(path)) source = renderURL(await ask({ op: "render", path, kind: "image", pixels: PICTURE_SIDE }));
       const image = new Image();
       image.src = source;
       await image.decode();
@@ -2114,7 +2121,7 @@ Peek.init({
   renderOf: (hit) => (hit.kind === "image" ? ["image", 0] : null),
   rendered: (path, kind, loc, pixels) => ask({ op: "render", path, kind, pixels }).then((reply) => {
     rememberPhotoInfo(path, reply);
-    return reply.image;
+    return renderURL(reply);
   }),
   forgetRender: () => {},
   caption: (hit) => ({

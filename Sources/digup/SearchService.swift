@@ -40,9 +40,11 @@ import Foundation
 ///                                               "data":base64?}: a JPEG for a preview or a thumbnail (a PDF's page
 ///                                               `loc`, a video's frame at `loc` seconds, or a picture a web view can't
 ///                                               show, such as HEIC), made beside the requests (typing never waits on
-///                                               one) and kept in <index>/previews until the next start; `full` keeps a
-///                                               video frame at the file's own size (saving it), and ignores `pixels`;
-///                                               `data` adds the JPEG's bytes inline (a copy to the clipboard)
+///                                               one). Up to 512 px it is kept in <index>/previews until the next start;
+///                                               above that it comes back as `data` only and no file is left. `full`
+///                                               keeps a video frame at the file's own size (saving it), and ignores
+///                                               `pixels`; `data` adds a kept JPEG's bytes inline (a copy to the
+///                                               clipboard)
 ///   {"op":"frames","path":…,"mode":"sequence|sheet","start":s,"count":n,"step":"second|evenly","pixels":n,"out":…}
 ///                                             → {"files":[…],"times":[s…],"frames":n,"ms":n}: stills for a person, on
 ///                                               their own lane (a second request while one runs is refused): a
@@ -150,9 +152,9 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
     /// fight each other.
     private let extractionLock = NSLock()
     private var extracting = false
-    /// The most previews kept on disk. A page is ~100 KB, so this is ~50 MB: a 5,000-page book flipped through at the
-    /// wheel must not leave half a gigabyte behind until the helper restarts. An evicted picture is rendered again when
-    /// it is asked for, which costs what it cost the first time.
+    /// The most previews kept on disk. Only copies at or below the grid's 512 px live here (~40 KB each, so ~20 MB):
+    /// a bigger preview goes back inline and is never written. A 5,000-page book flipped through at the wheel must not
+    /// leave half a gigabyte behind until the helper restarts. An evicted picture is rendered again when asked for.
     private static let previewLimit = 512
 
     init(index: URL, roots: [String], skipped: [String], types: Set<String>, codeRoots: [String],
@@ -1242,6 +1244,24 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
         let modified = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?
             .timeIntervalSince1970 ?? 0
         let key = "\(path)|\(modified)|\(kind)|\(loc ?? -1)|\(pixels)"
+        // A preview above the grid's stored size is not kept: it is rendered to a scratch file, handed back inline
+        // and deleted, so a browse through a book leaves nothing on the disk (a page at 2048 px is ~0.3–1 MB, and the
+        // session folder used to hold up to 512 of them). `full` (Save frame) still writes its file for the shell to
+        // copy. The page holds the few data URLs it needs; `rendered()` caps them.
+        if pixels > 0, pixels > IndexStore.thumbnailPixels {
+            let scratch = FileManager.default.temporaryDirectory
+            let made = try PreviewImages.make(pictureKind, of: path, at: loc, pixels: pixels, in: scratch)
+            defer { try? FileManager.default.removeItem(atPath: made.path) }
+            guard let bytes = try? Data(contentsOf: URL(fileURLWithPath: made.path)) else {
+                throw CLIError("the preview couldn't be read back")
+            }
+            var reply: [String: Any] = ["data": bytes.base64EncodedString()]
+            if made.width > 0, made.height > 0 {
+                reply["width"] = made.width
+                reply["height"] = made.height
+            }
+            return reply
+        }
         if let done = renderLock.withLock({ rendered[key] }), FileManager.default.fileExists(atPath: done) {
             // Asked for again: the newest key is the last to go when the folder is capped.
             renderLock.withLock {

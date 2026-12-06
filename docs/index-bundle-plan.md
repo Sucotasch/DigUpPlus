@@ -3,9 +3,9 @@
 Status: agreed 2026-12-06. Phase 1 (bundle integrity), the manifest and high-confidence bind of Phase 2, Phase 3
 (stored 512 px copies: the real 4,208-image index has 4,203; `digup thumbs` fills an old one; five corrupt JPEGs
 remain), Phase 4 (frozen list, global groups, the 27% series preset and the stale badge) and connected-only ranking
-(the search service sets `IndexStore.scope`) are done. Phase 5's dead-preview retry and decode caps are in; segment
-thumbnails stay on demand (decided 2026-12-06). Remaining: relative-path/root-table storage, skipped subfolders in
-the connected counts, RAM-only large previews, the 300k question (measured on the real index and a Youtube import
+(the search service sets `IndexStore.scope`) are done. Phase 5's dead-preview retry, decode caps and inline large
+previews are in; segment thumbnails stay on demand (decided 2026-12-06). Remaining: relative-path/root-table storage,
+skipped subfolders in the connected counts, the 300k question (measured on the real index and a Youtube import
 instead) and cleanup. This file is the source of truth.
 
 ## Goal
@@ -184,9 +184,11 @@ and reconnected with a different drive letter.
 
 ### Phase 5 - large previews, video/PDF, scale
 
-- Large previews (hover, side pane above 512 px, full screen) stay on demand. Today they use the session
-  `previews` folder and its 512-file LRU. The big view now retries a dead preview URL through `loadRenderedImage`,
-  as the grid and side pane do. Still open: a RAM-only budget with no temp/persistent cache (decision 5).
+- Large previews stay on demand. A render above the grid's stored size is **inline only**: the helper renders it to a
+  scratch file, reads the bytes and deletes it, and the page holds the last 8 as data URLs (`largeRenders`), so a
+  browse through a book leaves nothing in the index folder. The `previews` folder keeps only the ≤512 px copies the
+  grid and side pane read. `full` (Save frame) still writes a file for the shell to copy. The big view also retries a
+  dead preview URL through `loadRenderedImage`, as the grid and side pane do.
 - A picture is decoded whole only up to **80 MP** (`ImageExtractor.maxDecodedPixels`, ~240 MB of RGB); past it the
   file is `failed` with its size in the note instead of taking the helper's memory. The web view decodes a picture
   itself only up to **40 MP** (`showsAsIs`, ~120 MB in the page); a bigger one, and any 300 MP PNG already
@@ -227,4 +229,5 @@ and reconnected with a different drive letter.
 3. Global groups: the whole connected collection's groups, cached by difference and index generation, with the
    head per snapshot. At 300k the O(n²) comparison needs index-time groups or a banded/LSH pass.
 4. Relative paths/root table vs proving the ≥90% auto-bind is enough.
-5. Large previews: RAM-only budget vs the current session `previews` folder.
+5. ~~Large previews: RAM-only budget vs the session `previews` folder~~ — decided 2026-12-06: above 512 px the
+   pixels go back inline and the page keeps the last 8; no big file on the disk.

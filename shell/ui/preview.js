@@ -699,7 +699,7 @@ function bigEditor(hit, dims, host) {
     } else {
       const pixels = Math.round(Math.max(innerWidth, innerHeight) * (window.devicePixelRatio || 1));
       host.rendered(hit.path, what[0], what[1], pixels)
-        .then((file) => { image.src = fileURL(file); })
+        .then((url) => { image.src = url; })
         .catch(() => {});
     }
     image.onload = () => {

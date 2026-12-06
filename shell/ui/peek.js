@@ -105,11 +105,11 @@ const Peek = (() => {
     const pixels = Math.round(Math.max(innerWidth, innerHeight) * (window.devicePixelRatio || 1));
     peekShown = hit.path;
     peekWant = { path: hit.path, kind: what[0], loc: what[1], pixels };
-    host.rendered(hit.path, what[0], what[1], pixels).then((file) => {
+    host.rendered(hit.path, what[0], what[1], pixels).then((url) => {
       if (peekShown !== hit.path) return;
       peekShowing = hit;
       $peekPicture.onload = placePeek;
-      $peekPicture.src = fileURL(file);
+      $peekPicture.src = url;
       if ($peekPicture.complete) placePeek();
     }).catch(hidePeek);
   }
@@ -128,10 +128,10 @@ const Peek = (() => {
     $peekText.hidden = true;
     $peekPicture.hidden = false;
     updatePeekCaption();
-    host.rendered(hit.path, "pdf", peekAt, pagePixels()).then((file) => {
+    host.rendered(hit.path, "pdf", peekAt, pagePixels()).then((url) => {
       if (turn !== peekTurn) return;
       $peekPicture.onload = placePeek;
-      $peekPicture.src = fileURL(file);
+      $peekPicture.src = url;
       if ($peekPicture.complete) placePeek();
     }).catch(hidePeek);
     for (const page of [peekAt + 1, peekAt - 1]) {
