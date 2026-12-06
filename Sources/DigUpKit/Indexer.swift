@@ -916,6 +916,17 @@ public final class Indexer {
         let worker = try fullWorker()
         let vectors = try worker.embedImages(ready.map(\.image.path),
                                              budget: screenshot ? options.screenshotBudget : options.photoBudget)
+        // The grid's own small copy, made from the prepared picture before the scratch folder goes. This is the read
+        // that makes scrolling cheap later; a failure only leaves the on-demand path.
+        var thumbs: [Int: (width: Int, height: Int, bytes: Data)] = [:]
+        for (position, item) in ready.enumerated() where vectors[position].vector != nil {
+            guard let made = try? PreviewImages.make(.image, of: item.image.path, at: nil, pixels: 512, in: scratch)
+            else { continue }
+            if let bytes = try? Data(contentsOf: URL(fileURLWithPath: made.path)) {
+                thumbs[item.slot] = (made.width, made.height, bytes)
+            }
+            try? FileManager.default.removeItem(atPath: made.path)
+        }
         try store.db.transaction {
             for (position, item) in ready.enumerated() {
                 let file = batch[item.slot]
@@ -937,6 +948,10 @@ public final class Indexer {
                 if !item.ocr.isEmpty { info["ocr_chars"] = "\(item.ocr.count)" }
                 try storeMetadata(file, tags: item.image.tags, generation: item.image.generation, info: &info)
                 try store.finish(file.id, state: "done", info: info)
+                if let thumb = thumbs[item.slot] {
+                    try store.setThumbnail(file: file.id, width: thumb.width, height: thumb.height,
+                                           recipe: IndexStore.thumbnailRecipe, bytes: thumb.bytes)
+                }
                 results[item.slot] = ("done", item.ocr.isEmpty ? nil : "ocr \(item.ocr.count) chars")
             }
         }

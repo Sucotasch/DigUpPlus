@@ -623,7 +623,7 @@ fn showable_folder(shell: &Shell, path: &str) -> bool {
 /// What the window may ask the search service: reading and rendering, never a write to the index. File changes go
 /// through `file_operation`, which takes `index_move` and tells the watcher its echo; `file_op` here was a second,
 /// unguarded way to move or delete rows.
-const ASK_OPS: &[&str] = &["search", "embed_ahead", "text", "render", "prewarm", "status", "summaries",
+const ASK_OPS: &[&str] = &["search", "embed_ahead", "text", "render", "thumbs", "prewarm", "status", "summaries",
     "visual_groups", "tags", "tag_counts",
     // The People window's questions, named one by one: a new `faces_*` op does not become reachable by its prefix.
     "faces_status", "faces_groups", "faces_group", "faces_people", "faces_group_exclude", "faces_bans",

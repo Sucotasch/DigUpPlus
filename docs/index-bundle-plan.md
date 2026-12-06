@@ -1,8 +1,8 @@
 # Index bundle, thumbnails and frozen results
 
-Status: preliminary plan agreed 2026-12-06. Phase 1, the manifest and the high-confidence bind of Phase 2 are
-implemented; relative-path/root-table storage and the later phases follow after their tests. This file is the source of
-truth for the change and for what is deliberately left out.
+Status: preliminary plan agreed 2026-12-06. Phase 1, the manifest and high-confidence bind of Phase 2, and the
+image part of Phase 3 are implemented; video/PDF segment thumbnails, relative-path/root-table storage and the later
+phases follow after their tests. This file is the source of truth for the change and for what is deliberately left out.
 
 ## Goal
 
@@ -93,14 +93,17 @@ and reconnected with a different drive letter.
 - Exit tests: move collection+bundle to another disk/letter with no rescan; move only the folder and
   bind; missing video root leaves the collection recognized; read-only media has a defined path.
 
-### Phase 3 - thumbnails
+### Phase 3 - thumbnails (image part done)
 
 - `thumbs.sqlite`/sharded store in the bundle; 512 px WebP for every image/screenshot; 512 px for
-  extracted `frame`/`page_image` segments.
-- Batch API per page; UI asks once for 120-300 thumbnails; data URLs.
-- Backfill existing bundle in the background; no previews deletion on search-service start.
+  extracted `frame`/`page_image` segments. Images now use a `thumbnails` table in `index.sqlite`
+  (schema 19): the indexer writes a 512 px JPEG from the prepared picture; an older index fills it on
+  the first `thumbs` request and keeps it. Video/PDF segment thumbnails are still on demand.
+- Batch API per page; UI asks once for 120-300 thumbnails; data URLs. The grid now batches up to 60
+  paths, with a visible-view fallback after a render.
+- Backfill existing bundle on demand; no previews deletion on search-service start.
 - Exit tests: scrolling reads only thumbnails; HDD bytes/page measured; quality not worse; video/PDF
-  grid has no original reads.
+  grid has no original reads (not yet).
 
 ### Phase 4 - frozen results and groups
 

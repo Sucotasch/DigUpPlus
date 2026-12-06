@@ -35,7 +35,22 @@ public struct FileRecord: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 18
+    static let schemaVersion: Int64 = 19
+    /// The grid thumbnail recipe; a change makes every stored thumbnail stale and a new one is made on demand.
+    public static let thumbnailRecipe = "jpeg-512/1"
+
+    public struct Thumbnail: Sendable {
+        public var width: Int
+        public var height: Int
+        public var recipe: String
+        public var bytes: Data
+        public init(width: Int, height: Int, recipe: String, bytes: Data) {
+            self.width = width
+            self.height = height
+            self.recipe = recipe
+            self.bytes = bytes
+        }
+    }
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -160,6 +175,7 @@ public final class IndexStore {
             if (1...15).contains(version) { try migrateFacesPictures() }
             if (1...16).contains(version) { try migrateTagAliasSource() }
             if (1...17).contains(version) { try migrateDirMtimes() }
+            if (1...18).contains(version) { try migrateThumbnails() }
         }
         try checkPhashRecipe()
     }
@@ -250,6 +266,15 @@ public final class IndexStore {
             CREATE TABLE dir_mtimes(
                 path TEXT PRIMARY KEY,
                 mtime REAL NOT NULL
+            );
+            -- The grid's 512 px previews, kept with the index: a page of results reads these small pictures instead of
+            -- the originals. `recipe` changes when the size or format does.
+            CREATE TABLE thumbnails(
+                file INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+                width INTEGER NOT NULL,
+                height INTEGER NOT NULL,
+                recipe TEXT NOT NULL,
+                bytes BLOB NOT NULL
             );
             CREATE VIRTUAL TABLE fts USING fts5(\(Self.ftsColumns));
             INSERT INTO meta(key, value) VALUES('phash_recipe', '\(Phash256.recipe)');
@@ -562,6 +587,21 @@ public final class IndexStore {
             """)
     }
 
+    /// Schema 18 → 19: the grid thumbnails live with the index (one small picture per file), so a scroll reads
+    /// them instead of the originals.
+    private func migrateThumbnails() throws {
+        try db.execute("""
+            CREATE TABLE IF NOT EXISTS thumbnails(
+                file INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+                width INTEGER NOT NULL,
+                height INTEGER NOT NULL,
+                recipe TEXT NOT NULL,
+                bytes BLOB NOT NULL
+            );
+            PRAGMA user_version = 19;
+            """)
+    }
+
     /// The fingerprint recipe changed: every stored hash was made the old way, and two recipes together would group
     /// nothing. They go, to be computed again; the pictures and their vectors are untouched.
     private func checkPhashRecipe() throws {
@@ -708,6 +748,43 @@ public final class IndexStore {
         var found: FileRecord?
         try db.query("SELECT \(Self.fileColumns) FROM files WHERE id = ?", [.int(id)]) { found = Self.record($0) }
         return found
+    }
+
+    // MARK: Grid thumbnails
+
+    /// The stored grid thumbnail, if one was made with the current recipe.
+    public func thumbnail(file id: Int64) throws -> Thumbnail? {
+        var found: Thumbnail?
+        try db.query("SELECT width, height, recipe, bytes FROM thumbnails WHERE file = ?", [.int(id)]) {
+            found = Thumbnail(width: Int($0.int(0)), height: Int($0.int(1)), recipe: $0.text(2) ?? "",
+                              bytes: $0.blob(3) ?? Data())
+        }
+        return found
+    }
+
+    /// Several thumbnails in one query for a page of results.
+    public func thumbnails(files ids: [Int64]) throws -> [Int64: Thumbnail] {
+        guard !ids.isEmpty else { return [:] }
+        let marks = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        var out: [Int64: Thumbnail] = [:]
+        try db.query("SELECT file, width, height, recipe, bytes FROM thumbnails WHERE file IN (\(marks))",
+                     ids.map { .int($0) }) {
+            out[$0.int(0)] = Thumbnail(width: Int($0.int(1)), height: Int($0.int(2)), recipe: $0.text(3) ?? "",
+                                       bytes: $0.blob(4) ?? Data())
+        }
+        return out
+    }
+
+    public func setThumbnail(file id: Int64, width: Int, height: Int, recipe: String, bytes: Data) throws {
+        try db.run("""
+            INSERT INTO thumbnails(file, width, height, recipe, bytes) VALUES(?, ?, ?, ?, ?)
+            ON CONFLICT(file) DO UPDATE SET width = excluded.width, height = excluded.height,
+                recipe = excluded.recipe, bytes = excluded.bytes
+            """, [.int(id), .int(Int64(width)), .int(Int64(height)), .text(recipe), .blob(bytes)])
+    }
+
+    public func deleteThumbnail(file id: Int64) throws {
+        try db.run("DELETE FROM thumbnails WHERE file = ?", [.int(id)])
     }
 
     // MARK: Tags
@@ -1379,6 +1456,8 @@ public final class IndexStore {
             """, [.int(size), .double(mtime), inode.map { .int(Int64(bitPattern: $0)) } ?? .null,
                   device.map { .int(Int64(bitPattern: $0)) } ?? .null,
                   .text("\(width)"), .text("\(height)"), .int(id)])
+        // The picture's pixels changed: its grid thumbnail is stale until the next indexing pass makes a new one.
+        try db.run("DELETE FROM thumbnails WHERE file = ?", [.int(id)])
         return true
     }
 
@@ -1390,6 +1469,7 @@ public final class IndexStore {
     public func delete(_ id: Int64) throws {
         try db.transaction {
             try db.run("DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE file = ?)", [.int(id)])
+            try db.run("DELETE FROM thumbnails WHERE file = ?", [.int(id)])
             try db.run("DELETE FROM files WHERE id = ?", [.int(id)])
         }
     }

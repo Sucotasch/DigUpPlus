@@ -761,6 +761,10 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             startEncoderInBackground()
             startLoadingVectors()
             return ["ok": true, "encoder": encoderState, "vectors": searcher.vectorsLoaded ? searcher.vectorCount : 0]
+        case "thumbs":
+            // The grid's small copies, one batch per page: the index already has them for images indexed after
+            // schema 19; an older index makes them here once and keeps them.
+            return try thumbnails(paths: request["paths"] as? [String] ?? [])
         case "visual_groups":
             // The window's Find similar: which of the pictures it shows look alike (Phash256). Paths come in ranking
             // order, so each group starts with the best-ranked one. A few missing fingerprints are taken here within a
@@ -943,6 +947,36 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
         reply["ms"] = Int(Date().timeIntervalSince(started) * 1000)
         return reply
         #endif
+    }
+
+    /// A batch of grid thumbnails for the paths on one page. Stored thumbnails are read in one query; a path without
+    /// one (an index made before schema 19) is rendered at 512 px here and kept, so it is read only once.
+    private func thumbnails(paths: [String]) throws -> [String: Any] {
+        var files: [(path: String, file: FileRecord)] = []
+        for path in paths.prefix(120) {
+            guard let file = try store.file(at: path), file.kind == .image || file.kind == .screenshot else { continue }
+            files.append((path, file))
+        }
+        let stored = try store.thumbnails(files: files.map(\.file.id))
+        var out: [String: Any] = [:]
+        for entry in files {
+            var thumb = stored[entry.file.id]
+            if thumb?.recipe != IndexStore.thumbnailRecipe {
+                if let made = try? PreviewImages.make(.image, of: entry.path, at: nil, pixels: 512, in: previews) {
+                    if let bytes = try? Data(contentsOf: URL(fileURLWithPath: made.path)) {
+                        thumb = IndexStore.Thumbnail(width: made.width, height: made.height,
+                                                     recipe: IndexStore.thumbnailRecipe, bytes: bytes)
+                        try? store.setThumbnail(file: entry.file.id, width: made.width, height: made.height,
+                                                recipe: IndexStore.thumbnailRecipe, bytes: bytes)
+                    }
+                    try? FileManager.default.removeItem(atPath: made.path)
+                }
+            }
+            guard let thumb else { continue }
+            out[entry.path] = ["width": thumb.width, "height": thumb.height,
+                               "data": thumb.bytes.base64EncodedString()]
+        }
+        return ["thumbs": out]
     }
 
     private func render(_ request: [String: Any]) throws -> [String: Any] {

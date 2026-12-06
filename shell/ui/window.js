@@ -440,6 +440,7 @@ function loadMore(auto = false) {
       renderPagination();
       syncActiveDescendant();
       refreshGroups([...pageStrong, ...pageWeak].map((hit) => hit.path));   // a new page can join a group or start one
+      requestAnimationFrame(queueVisibleGridThumbs);
       if (debugPending) report();
       // A page can be short after the helper filters moved files: keep filling the viewport while it is still near the
       // end. `nextOffset` moving is the guard against asking for the same page forever.
@@ -1134,6 +1135,7 @@ function renderContent() {
   else if (state.view === "table") $content.append(resultsTable());
   else $content.append(grid());
   syncActiveDescendant();
+  requestAnimationFrame(queueVisibleGridThumbs);
 }
 
 function grid() {
@@ -1459,11 +1461,60 @@ const thumbnails = new IntersectionObserver((entries) => {
     thumbnails.unobserve(image);
     const [kind, loc, pixels] = JSON.parse(image.dataset.render);
     const path = image.closest("[data-path]").dataset.path;
+    if (kind === "image") { queueThumb(path, image); return; }
     loadRenderedImage(image, path, kind, loc, pixels,
       (file) => { if (image.isConnected) image.closest("[data-path]").dataset.thumb = file; },
       (shown) => shown.replaceWith(bigIcon(kind === "image" ? "image" : kind, true)));
   }
 }, { root: $content, rootMargin: "300px" });
+
+// Grid thumbnails arrive in batches: one small data URL per visible image in one request, instead of one helper
+// render per cell. The helper keeps the 512 px copies with the index, so a later scroll does not read the originals.
+const thumbBatches = new Map();   // path -> images waiting for it
+let thumbTimer = 0;
+
+function queueThumb(path, image) {
+  if (!thumbBatches.has(path)) thumbBatches.set(path, new Set());
+  thumbBatches.get(path).add(image);
+  if (!thumbTimer) thumbTimer = setTimeout(flushThumbs, 40);
+}
+
+async function flushThumbs() {
+  thumbTimer = 0;
+  const paths = [...thumbBatches.keys()].slice(0, 60);
+  if (!paths.length) return;
+  const waiting = new Map(paths.map((path) => [path, thumbBatches.get(path)]));
+  for (const path of paths) thumbBatches.delete(path);
+  try {
+    const reply = await ask({ op: "thumbs", paths });
+    for (const [path, images] of waiting) {
+      const thumb = reply.thumbs?.[path];
+      for (const image of images) {
+        if (!image.isConnected) continue;
+        if (thumb?.data) image.src = `data:image/jpeg;base64,${thumb.data}`;
+        else image.replaceWith(bigIcon("image", true));
+      }
+    }
+  } catch {
+    for (const images of waiting.values()) {
+      for (const image of images) if (image.isConnected) image.replaceWith(bigIcon("image", true));
+    }
+  }
+  if (thumbBatches.size) thumbTimer = setTimeout(flushThumbs, 40);
+}
+
+/// The observer can miss cells while a full render is replacing the grid (and the old pending images are gone);
+/// queue whatever is actually near the viewport after a render. The Set makes a second observer hit harmless.
+function queueVisibleGridThumbs() {
+  const box = $content.getBoundingClientRect();
+  for (const image of $content.querySelectorAll("img[data-render]")) {
+    if (image.src) continue;
+    const rect = image.getBoundingClientRect();
+    if (rect.bottom < box.top - 300 || rect.top > box.bottom + 300) continue;
+    const path = image.closest("[data-path]")?.dataset.path;
+    if (path) queueThumb(path, image);
+  }
+}
 
 function folderLine(text, tag = "div") {
   const line = element(tag, "folder");
@@ -3134,6 +3185,7 @@ function refreshPicture(path) {  forgetRendersOf(path);
     const image = cell.querySelector("img[data-render]");
     if (!image) continue;
     const [kind, loc, pixels] = JSON.parse(image.dataset.render);
+    if (kind === "image") { queueThumb(path, image); continue; }
     loadRenderedImage(image, path, kind, loc, pixels,
       (file) => { if (cell.isConnected) cell.dataset.thumb = file; }, () => {});
   }

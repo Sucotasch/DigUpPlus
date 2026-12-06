@@ -23,8 +23,7 @@ import Testing
         let store = try IndexStore(directory: folder)
         var version: Int64 = 0
         try store.db.query("PRAGMA user_version") { version = $0.int(0) }
-        #expect(version == 18)
-
+        #expect(version == 19)
         let first = try file(store, "a.jpg", inode: 1)
         let second = try file(store, "b.jpg", inode: 2)
         try store.addTags(["Game", "game", "White Space"], toFile: first)
@@ -125,5 +124,22 @@ import Testing
         #expect(page.sectionTotals["all"] == 2)
         #expect(page.sectionTotals["images"] == 1)
         #expect(page.sectionTotals["documents"] == 1)
+    }
+
+    @Test func gridThumbnailsAreStoredAndDropWithTheFile() throws {
+        let store = try IndexStore(directory: folder)
+        let id = try file(store, "thumb.jpg")
+        let bytes = Data([1, 2, 3, 4])
+        try store.setThumbnail(file: id, width: 512, height: 400, recipe: IndexStore.thumbnailRecipe, bytes: bytes)
+        #expect(try store.thumbnail(file: id)?.width == 512)
+        #expect(try store.thumbnails(files: [id])[id]?.bytes == bytes)
+
+        // A changed picture's old thumbnail is stale until the next indexing pass writes a new one.
+        try store.touch("/tags/thumb.jpg", size: 11, mtime: 2, inode: 1, device: 1, width: 10, height: 10)
+        #expect(try store.thumbnail(file: id) == nil)
+
+        try store.setThumbnail(file: id, width: 512, height: 400, recipe: IndexStore.thumbnailRecipe, bytes: bytes)
+        try store.delete(id)
+        #expect(try store.thumbnail(file: id) == nil)
     }
 }
