@@ -1,9 +1,9 @@
 # Index bundle, thumbnails and frozen results
 
-Status: preliminary plan agreed 2026-12-06. Phase 1, the manifest and high-confidence bind of Phase 2, Phase 3
-thumbnails (images and video/PDF segments), and Phase 4's frozen list and explicit grouping are implemented;
-relative-path/root-table storage, whole-collection grouping tests and the later phases follow after their tests. This
-file is the source of truth for the change and for what is deliberately left out.
+Status: agreed 2026-12-06. Phase 1 (bundle integrity), the manifest and high-confidence bind of Phase 2, Phase 3
+(stored 512 px copies: the real 4,208-image index has 4,203; `digup thumbs` fills an old one; five corrupt JPEGs
+remain) and Phase 4's frozen list are done. Remaining: relative-path/root-table storage, connected-only ranking,
+global groups/stale badge, large previews/RAM limits and the 300k measurements. This file is the source of truth.
 
 ## Goal
 
@@ -25,17 +25,21 @@ and reconnected with a different drive letter.
 - Moving a collection and its bundle to another disk does not rescan. Moving only the collection asks
   to bind/Re-pick and reuses the vectors, tags, faces and thumbnails.
 - Tags, faces and thumbnails live in the bundle. `Move Index` and `Re-pick` must keep all three.
-- Grid thumbnails are precomputed while indexing: 512 px on the long side (WebP, quality ~80),
-  never worse than the current 240 x devicePixelRatio request. A larger grid/DPR may need 640.
-- Grid thumbnails are delivered per page in one batch, as WebP data URLs first; a binary pack is the
-  next step only if measurements show the JSON/base64 cost matters.
+- Grid thumbnails are precomputed: 512 px on the long side, stored in `index.sqlite`, never worse than
+  the current 240 x devicePixelRatio request. A larger grid/DPR may need 640. The indexer writes them for
+  pictures it reads; `digup thumbs` fills an index made before schema 19 (or never viewed), and a picture
+  still without one is rendered once on view and stored.
+- The window asks for one cell at a time and paints it as it arrives (two renders at a time). A whole-page
+  batch reply cannot paint anything until its slowest picture, so there is no batch in the display; the
+  stored copy, not the original, is what `render` returns for any request at or below 512 px.
 - Images and screenshots get a file thumbnail. Video frames and PDF pages are query-dependent, but the
   index already extracts them for vectors; store 512 px thumbnails for those extracted `frame` and
   `page_image` segments, keyed by `(file_id, loc)`. If the pipeline cannot hand the pixels at that
   point, fall back to one poster/first page plus an on-demand matched frame/page.
-- Large previews (hover, full screen) are rendered on demand, never cached between sessions and never
-  written to a persistent cache. A small RAM-only session cache is allowed; hover starts from the
-  grid thumbnail and asks for a full render only when the pointer stays or Space is pressed.
+- Large previews (hover, full screen) are rendered on demand and never cached between sessions. The grid
+  itself asks the index for its stored 512 px copy. Large renders still use the session `previews` folder
+  (deleted at helper start) with its 512-file LRU; moving them to a small RAM-only budget, with no temp
+  cache, is Phase 5.
 - Results are frozen after a search. Background indexing, face scanning, tag changes and new files do
   not regroup, reorder or redraw the list. A new query, repeated Enter, a filter/sort/group change or
   Refresh starts a new snapshot; an edit/delete/move updates only the affected rows. A stale badge is
@@ -51,20 +55,20 @@ and reconnected with a different drive letter.
 
 ## Current code and gaps (checked 2026-12-06)
 
-- `shell/src-tauri/src/index_folder.rs`: `DATA_FILES` copies `index.sqlite`, `code.sqlite`, `costs.json`
-  and `stopped-file.json`; **`faces.sqlite` is not copied**, and `previews` are deleted and remade.
-- `Sources/digup/Repoint.swift`: `digup repick` opens only `IndexStore`; the face store's paths are not
-  rewritten.
+- `shell/src-tauri/src/index_folder.rs`: `DATA_FILES` copies `index.sqlite`, `code.sqlite`, `costs.json`,
+  `stopped-file.json`, `faces.sqlite` (+ WAL/SHM) and `manifest.json`; `previews` is deleted and remade.
+- `Sources/digup/Repoint.swift`: `digup repick` rewrites both `IndexStore` and `FaceStore` (faces, labels,
+  rejections, scan rows and the content map follow the folder).
 - `Sources/DigUpKit/IndexStore.swift`: rows use absolute `files.path`; `repoint` validates the target
-  and preserves vectors. There is no root table or relative path yet.
-- `shell/src-tauri/src/main.rs` `SearchService`: hits are filtered by `FolderSelection.isSearched` and
+  and preserves vectors. There is no root table or relative path yet; auto-bind covers the moved case.
+- `Sources/digup/SearchService.swift`: hits are filtered by `FolderSelection.isSearched` and
   `FileManager.fileExists` after ranking. An index containing disconnected volumes still ranks them.
 - `docs/per-folder-rules-plan.md` records the earlier decisions: no volume-serial remap, Re-pick is
   manual, portable/per-folder indexes (#195) were deferred.
-- Current real index (read-only inspection): 6,086 files, 4,208 images (1.03 GB), 148 videos
-  (4.61 GB), 105 PDFs (5.64 GB), 4,512 extracted video frames, 12,506 extracted PDF page images.
-  Video+PDF are 4.2% of files but 50.7% of bytes; their segment thumbnails would be ~340-680 MB at
-  20-40 KB each.
+- Current real index (read-only inspection): 6,087 files, 4,208 images, 148 videos, 105 PDFs; 4,203 stored
+  image thumbnails (5 corrupt JPEGs remain), 93 stored video-frame/PDF-page thumbnails; `previews` at its
+  512-file cap. Video+PDF are 4.2% of files but 50.7% of bytes; their segment thumbnails would be
+  ~340-680 MB at 20-40 KB each.
 
 ## Phases
 
@@ -109,16 +113,16 @@ and reconnected with a different drive letter.
   renders once at 512 px, and stores it. `previews` stays a 512-file session folder; the page's URL cache
   retries a URL whose file was deleted, so a repeated search can never leave a broken icon for a picture
   that exists. The side pane uses the same call and falls back to the kind's icon, never a blank frame.
-- Measured on the real 4,207-image index after importing its 598 stored copies: a stored picture renders in
-  **33 ms** (4 ms on the second ask) against 81 ms for a picture that had to be read and stored once; the
-  stored row count grew by one. The 598 stored pictures no longer touch the collection disk at all. The
-  `thumbs` batch/lane stays in the helper for a future streaming API but the window does not call it.
-- Backfill is on first view (one original read, then the index serves it); an existing index whose pictures were
-  never viewed can be filled in one pass with `digup thumbs --index <folder> [--limit N] [--threads N]`, which
-  renders the missing 512 px copies and stores them (it reads the originals once and prints a JSON line per
-  chunk). The real 4,207-image index had only 598 stored copies after the earlier batch test; the command
-  fills the remaining ~3,610 so no browsing pass reads the collection disk. The app still fills a missing one
-  on view, so a not-yet-backfilled index works, only its first view of each picture reads the original.
+- Measured on the real 4,207-image index: a stored picture renders in **33 ms** (4 ms on the second ask)
+  against 81 ms for a picture that had to be read and stored once; the stored row count grew by one. The
+  stored pictures no longer touch the collection disk. The `thumbs` batch/lane stays in the helper for a
+  future streaming API but the window does not call it.
+- Backfill: a picture still without a copy is read once on view, rendered at 512 px and stored. The real
+  index had only 598 copies (the earlier batch test); `digup thumbs --index <folder> [--limit N]
+  [--threads N]` filled the remaining 3,605 in **103 s** (4 threads), leaving **4,203 of 4,208**; five
+  corrupt JPEGs cannot be decoded by either code path and show their kind's icon. `digup thumbs` is the
+  tool for an index made before schema 19 or imported without its copies; the app still fills a missing
+  one on view.
 - The 512 px copies live in `index.sqlite`, so `Move Index`/Re-pick carry them.
 - Exit tests: scrolling reads only thumbnails; HDD bytes/page measured; quality not worse; video/PDF
   grid has no original reads after its segment is stored. Measured on the real index: 4,208 images,
@@ -144,29 +148,36 @@ and reconnected with a different drive letter.
 
 ### Phase 5 - large previews, video/PDF, scale
 
-- Hover/full screen on demand; RAM-only session budget; no temp/persistent cache.
+- Large previews (hover, side pane above 512 px, full screen) stay on demand. Today they use the session
+  `previews` folder and its 512-file LRU; move them to a small RAM-only budget with no temp/persistent
+  cache, and make every caller retry a dead preview URL (the grid and side pane do; the big view does not).
+- Video/PDF segment thumbnails: 93 stored of the extracted frames/pages; a backfill for the rest (keyed by
+  `(file, loc)`) and a decision on the ~340-680 MB they would add.
 - 50+ MB PNG: max decode size/pixel cap; document the limit.
 - 300k metadata benchmark, virtualized grid/append if needed.
-- Exit tests: RAM budget, decode limits, HDD counters, page latency.
+- Exit tests: RAM budget, decode limits, HDD counters, page latency; video/PDF grid has no original reads
+  after its segment is stored.
 
 ### Phase 6 - cleanup and docs
 
-- Remove `previews`-on-start and per-cell image renders; update `development-guide.md` and the plans;
-  verify release packaging and helper hashes.
+- Remove the unused `thumbs` batch/lane (the window uses per-cell `render`) or keep it only for a future
+  streaming API; update `development-guide.md` with `digup thumbs`, the install/update step and the
+  backfill; verify release packaging and helper hashes.
 
 ## Rejected for now
 
 - Volume serial/letter as identity or automatic remap.
 - Persistent or temp cache of large previews.
 - Background regrouping/reordering after a result is shown.
-- Per-cell helper `render` for images.
+- Whole-page batch replies for the grid (a slow picture held every cell); the stored copies are read per
+  cell instead.
 - `matches`/`copies` user-facing split.
 - Group-size limits or new presets before the 34.5% tests.
 
 ## Open decisions
 
-1. Bundle inside the collection vs beside it vs either (read-only media).
-2. 512 vs 640 px grid thumbnails.
-3. Data URLs vs binary pack for the first batch implementation.
-4. Video/PDF segment thumbnails now or after the first image-only measurement.
-5. Global groups at indexing time vs stable per-snapshot groups.
+1. 512 vs 640 px grid thumbnails (DPR 3 wants 720).
+2. Video/PDF segment backfill: fill all extracted frames/pages (~340-680 MB) or keep on-demand.
+3. Global groups: at indexing time vs stable per-snapshot groups.
+4. Relative paths/root table vs proving the ≥90% auto-bind is enough.
+5. Large previews: RAM-only budget vs the current session `previews` folder.
