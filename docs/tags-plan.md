@@ -84,3 +84,5 @@ CREATE INDEX file_tags_tag ON file_tags(tag);
 - Экспорт тегов в XMP/sidecar и опциональная embedded-запись — отдельный PR (там же mtime/ctime и snapshot
   `size/mtime`).
 - Релиз 0.1.27: упаковка, release notes про schema 12, обновление AGENTS/knowledge.
+- Дальше: `docs/tag-expression-plan.md` — выражение тегов (`∩`/`+`/`−`, слева направо), панель всех тегов вместо
+  модалки, клик по тегу = добавить, PR0–PR3. Заменяет поведение «клик = замена одного тега» из этого документа.
