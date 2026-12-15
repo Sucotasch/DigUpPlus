@@ -51,7 +51,7 @@ const COUNTED = { pictures: ["picture", "pictures"], pdf: ["PDF", "PDFs"],
 const SEARCH_ICON = '<svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="M15 15 L20.5 20.5"/></svg>';
 
 const $ = (id) => document.getElementById(id);
-const $query = $("query"), $content = $("content"), $side = $("side"), $splitter = $("splitter"), $kinds = $("kinds"), $menu = $("menu");
+const $query = $("query"), $content = $("content"), $side = $("side"), $splitter = $("splitter"), $kinds = $("kinds"), $expr = $("expr"), $menu = $("menu");
 const $batch = $("batch"), $batchSummary = $("batch-summary"), $batchToggle = $("batch-toggle");
 const $modal = $("modal"), $report = $("report");
 const $announce = $("announce"), $more = $("more-results"), $moreCount = $("more-count");
@@ -65,8 +65,9 @@ let groupToken = 0;
 
 const state = {
   query: "",
-  tags: [],             // the exact tag filters chips set; an empty query may still have these (several are ANDed)
-  searchKey: null,      // text, tags, filter and Find similar of the results on screen: a rerun keeps the ticks
+  tagTerms: [],         // the tag expression chips: [{ name, op: "and" | "or" | "not" }], left to right
+  exprTotal: 0,         // section_totals["all"] of the expression: files across every kind filter
+  searchKey: null,      // text, tag terms, filter and Find similar of the results on screen: a rerun keeps the ticks
   sideToken: 0,         // the side pane's tag request, so a late answer for another file is dropped
   tagCounts: null,      // the autocomplete list, fetched once and after a tag change
   favoriteTags: new Set(loadTagPreference("favoriteTags")),
@@ -134,6 +135,7 @@ const state = {
 };
 let debugPending = false;
 let resultSeq = 0;   // ids for the results a screen reader follows through the field
+let refreshTagBrowser = null;   // the open tag browser's repaint, when a change comes from outside its rows
 
 // MARK: Searching
 
@@ -141,12 +143,51 @@ function isCode() {
   return state.filter === "code" || /^code:/i.test(state.query.trim());
 }
 
+/// The same tag-word parser as `SearchText.tagTerms`: one leading `+`/`-` sets the operator, then `tag:` and a
+/// non-empty name make a term; anything else stays a word of the text query.
+function parseTagText(text) {
+  const terms = [], words = [];
+  for (const word of String(text || "").split(/\s+/).filter(Boolean)) {
+    let body = word, op = "and";
+    if (body.startsWith("+")) { op = "or"; body = body.slice(1); }
+    else if (body.startsWith("-")) { op = "not"; body = body.slice(1); }
+    if (body.length > 4 && body.slice(0, 4).toLowerCase() === "tag:") {
+      const name = body.slice(4);
+      if (name && name !== "-" && name !== "+") { terms.push({ name, op }); continue; }
+    }
+    words.push(word);
+  }
+  return { terms, text: words.join(" ") };
+}
+
+function hasTagFilter() {
+  return state.tagTerms.length > 0;
+}
+
+function tagNamesOf(terms) {
+  return terms.map((term) => term.name);
+}
+
+function tagInExpression(name) {
+  return state.tagTerms.some((term) => sameTagName(term.name, name));
+}
+
+/// The first term's `+` has nothing to add to: it is the same as `and` (the server normalizes it too).
+function normalizeTagTerms() {
+  if (state.tagTerms.length && state.tagTerms[0].op === "or") state.tagTerms[0].op = "and";
+}
+
 /// The key that decides whether a rerun is the same query (keeps ticks and cursor) or a new one (clears them).
+/// Text `tag:` words are normalized to the same key as their converted chips, so Enter after typing one keeps the list.
 function currentSearchKey() {
   const typed = state.query.trim();
   const code = isCode();
   const text = /^code:/i.test(typed) ? typed.slice(5).trim() : typed;
-  return [code ? "code" : "", state.filter ?? "", state.like ?? "", text, ...state.tags].join("\u0000");
+  const parsed = parseTagText(text);
+  const terms = [...state.tagTerms, ...parsed.terms].map((term) => ({ ...term }));
+  if (terms.length && terms[0].op === "or") terms[0].op = "and";
+  return [code ? "code" : "", state.filter ?? "", state.like ?? "", parsed.text,
+          ...terms.map((term) => `${term.op}:${term.name}`)].join("\u0000");
 }
 
 /// The query or the filter changed: after a short pause in typing, the search. A filter click isn't typing, so it
@@ -161,13 +202,16 @@ function run(immediate = false) {
   state.loadingMore = false;
   state.pageError = null;
   state.stale = false;   // a new/repeated search is a new snapshot
+  // A committed search (Enter, Refresh, a click) turns typed `tag:` words into expression chips and leaves only the
+  // words in the field; before the key is computed, so the normalized key keeps ticks and scroll.
+  if (immediate && convertTagWords()) normalizeTagTerms();
   const typed = state.query.trim();
   const code = isCode();
   const text = /^code:/i.test(typed) ? typed.slice(5).trim() : typed;
-  const tags = state.tags;
-  // A tag is an exact filter the person checked, not a guess to fold: its results stay in one list, all of them. The
-  // typed `tag:` form is the same constraint, though it has no chip of its own.
-  const flat = tags.length > 0 || /(^|\s)tag:\S+/i.test(text);
+  const textTagTerms = parseTagText(text).terms;
+  // A tag is an exact filter the person checked, not a guess to fold: its results stay in one list, all of them.
+  // Code search ignores tag terms, so its list stays a code ranking.
+  const flat = !code && (state.tagTerms.length > 0 || textTagTerms.length > 0);
   // A rerun of what is already on screen (the index moved, the model became ready, a page found a newer generation)
   // must not throw away the person's ticks: only a different search or filter starts with nothing chosen.
   const searchKey = currentSearchKey();
@@ -188,11 +232,11 @@ function run(immediate = false) {
     state.expandAll = false;
   }
   state.codePhase = null;
-  if ((!typed && !tags.length) || (code && (!state.info.hasCode || !text))) {
+  if ((!typed && !hasTagFilter()) || (code && (!state.info.hasCode || !text))) {
     Object.assign(state, { ranked: [], weaker: [], counts: {}, hasResults: false, selection: null, like: null,
-                           total: 0, strongTotal: 0, nextOffset: 0, matchesGeneration: null, searchKey,
-                           tiered: false, tierCutoffs: null, hidden: [], hiddenTotal: 0, hiddenOffset: 0,
-                           showHidden: false, loadingHidden: false, hiddenError: null,
+                           total: 0, strongTotal: 0, exprTotal: 0, nextOffset: 0, matchesGeneration: null,
+                           searchKey, tiered: false, tierCutoffs: null, hidden: [], hiddenTotal: 0,
+                           hiddenOffset: 0, showHidden: false, loadingHidden: false, hiddenError: null,
                            loadingMore: false, pageError: null });
     if (typed) state.codePhase = state.info.hasCode ? "hint" : "off";
     clearGroups();
@@ -226,7 +270,7 @@ function run(immediate = false) {
       // numbers come from the ordinary ranking.
       const readyAt = state.ready;
       const all = await ask({ op: "search", q: text, code, meaning: Boolean(text) && !state.like,
-                              ...(tags.length ? { tags } : {}),
+                              ...(state.tagTerms.length ? { tag_expression: state.tagTerms } : {}),
                               limit: sameQuery ? Math.max(LIMIT, restore) : LIMIT,
                               tier_cutoffs: [base.visible, base.weak],
                               ...(filter?.kinds ? { kinds: filter.kinds } : {}),
@@ -261,6 +305,7 @@ function run(immediate = false) {
                              hiddenError: sameQuery ? state.hiddenError : null,
                              loadingHidden: sameQuery ? state.loadingHidden : false,
                              total: shown.total ?? shown.hits.length,
+                             exprTotal: Number(shown.section_totals?.all ?? shown.total ?? shown.hits.length) || 0,
                              strongTotal: flat ? shown.total ?? shown.hits.length
                                : layers ? tiers.visible : shown.strong_total ?? shown.strong,
                              nextOffset: shown.next_offset ?? shown.hits.length,
@@ -334,7 +379,7 @@ function remainingStrong() {
 /// The footer's page control: shown only while there is something to fetch, and never says "300 more" when fewer
 /// than 300 remain. `weaker` results are fetched only after the strong ones, by the button or by unfolding them.
 function renderPagination() {
-  const active = state.hasResults && (state.query.trim() || state.tags.length) && !state.error;
+  const active = state.hasResults && (state.query.trim() || hasTagFilter()) && !state.error;
   const remaining = active ? remainingResults() : 0;
   const strongRemaining = active ? remainingStrong() : 0;
   const total = state.total;
@@ -368,7 +413,7 @@ function renderPagination() {
 /// Asks for the next page. A scroll near the end asks only while strong results remain; the button also opens the
 /// weaker tail, so a click never loads rows the user cannot see.
 function loadMore(auto = false) {
-  if (state.loadingMore || !state.hasResults || (!state.query.trim() && !state.tags.length)) return;
+  if (state.loadingMore || !state.hasResults || (!state.query.trim() && !hasTagFilter())) return;
   const strongRemaining = remainingStrong();
   const remaining = remainingResults();
   if (remaining <= 0) return;
@@ -378,9 +423,9 @@ function loadMore(auto = false) {
   if (limit <= 0) return;
   const generation = state.generation;
   const text = state.text;
-  // A tag's list is flat: every page joins it, none is folded as a weaker guess.
-  const flat = state.tags.length > 0 || /(^|\s)tag:\S+/i.test(text || "");
   const code = isCode();
+  // A tag's list is flat: every page joins it, none is folded as a weaker guess.
+  const flat = !code && (state.tagTerms.length > 0 || parseTagText(text || "").terms.length > 0);
   const filter = pageFilter();
   const offset = state.nextOffset;
   state.loadingMore = true;
@@ -389,7 +434,7 @@ function loadMore(auto = false) {
   // The same mode the first page was ranked in: if the encoder wasn't ready then, later pages must not suddenly
   // switch to meaning and mix two different rankings.
   ask({ op: "search", q: text, code, meaning: state.meaning, limit, offset,
-        ...(state.tags.length ? { tags: state.tags } : {}),
+        ...(state.tagTerms.length ? { tag_expression: state.tagTerms } : {}),
         ...(state.like && !code ? { like: state.like } : {}),
         ...(filter?.kinds ? { kinds: filter.kinds } : {}),
         ...(filter?.section ? { section: filter.section } : {}),
@@ -576,7 +621,7 @@ function updateWeakerToggle() {
 
 /// The scroll listener: only strong pages load by themselves; the weaker tail waits for its fold or the button.
 function maybeLoadMore() {
-  if (!state.hasResults || state.loadingMore || (!state.query.trim() && !state.tags.length)) return;
+  if (!state.hasResults || state.loadingMore || (!state.query.trim() && !hasTagFilter())) return;
   if ($content.scrollTop + $content.clientHeight < $content.scrollHeight - MORE_MARGIN) return;
   if (remainingStrong() > 0) loadMore(true);
 }
@@ -611,31 +656,127 @@ function setFilter(key) {
   run(true);
 }
 
-/// A tag chip (the file's own, a favourite, a prompt suggestion) or a row in the tag browser: add it to the filter,
-/// or take it out when it is already there. The field keeps its words — a tag narrows the search, it does not replace
-/// it — and the kind filter stays (a tag clicked on an image must not throw the person out of Images).
-function toggleTagFilter(name) {
-  if (state.tags.some((tag) => sameTagName(tag, name))) removeTagFilter(name);
-  else addTagFilter(name);
+/// A tag added from the browser, the card or `#` in the file search leaves code mode: tags don't filter code, and
+/// the Code chip would hide their results.
+function leaveCodeSearch() {
+  if (!isCode()) return;
+  if (state.filter === "code") state.filter = null;
+  if (/^code:/i.test(state.query.trim())) {
+    $query.value = state.query.trim().slice(5).trim();
+    state.query = $query.value;
+    $("clear").hidden = !state.query;
+  }
 }
 
-/// A tag chosen with `#` joins the filter instead of replacing it; several are ANDed.
-function addTagFilter(name) {
-  if (!state.tags.some((tag) => sameTagName(tag, name))) state.tags.push(name);
+/// Typed `tag:Name` / `-tag:Name` / `+tag:Name` words become expression terms on a committed search and leave the
+/// field, with the same grammar as the server's parser. Returns whether anything was converted.
+function convertTagWords() {
+  const parsed = parseTagText(state.query);
+  if (!parsed.terms.length || !/(^|\s)[+-]?tag:/i.test(state.query)) return false;
+  for (const term of parsed.terms) {
+    if (state.tagTerms.some((existing) => sameTagName(existing.name, term.name) && existing.op === term.op)) continue;
+    state.tagTerms.push({ name: term.name, op: term.op });
+    rememberTag(term.name);
+  }
+  $query.value = parsed.text;
+  state.query = parsed.text;
+  $("clear").hidden = !state.query;
+  hideTagSuggestions();
+  return true;
+}
+
+/// Adds a tag term without toggling it off; a second term with the same name and operator is not added twice.
+function addTagTerm(name, op = "and") {
+  const termOp = op === "not" ? "not" : op === "or" ? "or" : "and";
+  if (!state.tagTerms.some((term) => sameTagName(term.name, name) && term.op === termOp)) {
+    if (isCode()) leaveCodeSearch();
+    state.tagTerms.push({ name, op: termOp });
+    rememberTag(name);
+  }
+  normalizeTagTerms();
+  run(true);
+}
+
+/// A tag chip (the file's own, a favourite, a prompt suggestion), a `#` suggestion or a row in the tag browser: add
+/// the term with its operator, or take it out when the same name and operator is already there. The field keeps its
+/// words — a tag narrows the search, it does not replace it — and the kind filter stays.
+function toggleTagTerm(name, op = "and") {
+  const termOp = op === "not" ? "not" : op === "or" ? "or" : "and";
+  const index = state.tagTerms.findIndex((term) => sameTagName(term.name, name) && term.op === termOp);
+  if (index >= 0) {
+    state.tagTerms.splice(index, 1);
+  } else {
+    if (isCode()) leaveCodeSearch();
+    state.tagTerms.push({ name, op: termOp });
+    rememberTag(name);
+  }
+  normalizeTagTerms();
+  run(true);
+}
+
+/// The operator button on a chip: the first term switches include ↔ exclude; the later ones cycle include → add → exclude.
+function cycleTagOp(index) {
+  const term = state.tagTerms[index];
+  if (!term) return;
+  if (index === 0) term.op = term.op === "not" ? "and" : "not";
+  else term.op = term.op === "and" ? "or" : term.op === "or" ? "not" : "and";
+  normalizeTagTerms();
+  run(true);
+  refreshTagBrowser?.();
+}
+
+/// Removes one term by position; from a chip's × or Backspace the focus moves to the next chip or the field.
+function removeTagTermAt(index, moveFocus = false) {
+  if (index < 0 || index >= state.tagTerms.length) return;
+  state.tagTerms.splice(index, 1);
+  normalizeTagTerms();
+  run(true);
+  refreshTagBrowser?.();
+  if (!moveFocus) return;
+  const names = $expr.querySelectorAll(".expr-chip .expr-name");
+  if (index < names.length) names[index].focus();
+  else $query.focus();
+}
+
+/// "Only this tag": the expression becomes this one include term and the field is cleared, as the old tag filter did.
+function onlyTag(name) {
+  state.tagTerms = [{ name, op: "and" }];
   state.like = null;
+  state.query = "";
+  $query.value = "";
+  $("clear").hidden = true;
+  if (state.filter === "code") state.filter = null;
+  hideTagSuggestions();
   rememberTag(name);
+  $query.blur();
   run(true);
-}
-
-function removeTagFilter(name) {
-  state.tags = state.tags.filter((tag) => !sameTagName(tag, name));
-  run(true);
+  refreshTagBrowser?.();
 }
 
 function clearTag() {
-  if (!state.tags.length) return;
-  state.tags = [];
+  if (!state.tagTerms.length) return;
+  state.tagTerms = [];
   run(true);
+  refreshTagBrowser?.();
+}
+
+const TAG_OP_GLYPH = { and: "\u2229", or: "+", not: "\u2212" };
+const TAG_OP_WORD = { and: "Include", or: "Add", not: "Exclude" };
+
+/// A file's own tag chip, a favourite, a recent or a prompt suggestion: click toggles include, Alt excludes, Shift
+/// adds (OR); double-click or the context menu's "Only this tag" shows every file with just that tag.
+function bindFilterTagChip(chip, name) {
+  chip.onclick = (event) => {
+    event.stopPropagation();
+    const op = event.altKey ? "not" : event.shiftKey ? "or" : "and";
+    toggleTagTerm(name, op);
+  };
+  chip.ondblclick = (event) => { event.stopPropagation(); onlyTag(name); };
+  chip.oncontextmenu = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    showMenu(event.clientX, event.clientY, [["Only this tag", () => onlyTag(name)]]);
+  };
 }
 
 // MARK: `#` tag suggestions
@@ -645,14 +786,17 @@ let tagSuggestItems = [], tagSuggestIndex = -1;
 /// Case- and accent-insensitive: `#Chl` finds `Chloë`.
 const tagKey = (text) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
-/// The `#…` token under the caret, when there is one: `#` at the start or after a space, no space after it.
+/// The `[+-]?#…` token under the caret, when there is one: `#` at the start or after a space, no space after it; a
+/// sign before `#` is the operator of the term it will become.
 function tagToken() {
   const value = $query.value;
   const caret = $query.selectionStart ?? value.length;
   const before = value.slice(0, caret);
-  const match = before.match(/(^|\s)#([^\s#]*)$/);
+  const match = before.match(/(^|\s)([+-]?)#([^\s#]*)$/);
   if (!match) return null;
-  return { start: caret - match[2].length - 1, caret, query: match[2] };
+  const sign = match[2], query = match[3];
+  return { start: caret - query.length - 1 - sign.length, caret, query,
+           op: sign === "-" ? "not" : sign === "+" ? "or" : "and" };
 }
 
 function hideTagSuggestions() {
@@ -673,7 +817,8 @@ function showTagSuggestions(token) {
   const counts = new Map((state.tagCounts || []).map((tag) => [tag.name, tag.count]));
   const seen = new Set(), candidates = [];
   const consider = (name) => {
-    if (state.tags.some((tag) => sameTagName(tag, name))) return;
+    // Only an include term hides the tag from the suggestions: a tag already excluded or added can still get another operator.
+    if (state.tagTerms.some((term) => sameTagName(term.name, name) && term.op === "and")) return;
     if (needle && !tagKey(name).includes(needle)) return;
     const key = tagKey(name);
     if (seen.has(key)) return;
@@ -704,9 +849,10 @@ function showTagSuggestions(token) {
   box.hidden = false;
 }
 
-/// A suggestion chosen: the `#…` token leaves the field and the tag joins the filter as a chip.
+/// A suggestion chosen: the `[+-]?#…` token leaves the field and the tag joins the expression with that sign's operator.
 function chooseTag(name) {
   const token = tagToken();
+  const op = token?.op || "and";
   if (token) {
     const value = $query.value;
     const before = value.slice(0, token.start).replace(/\s+$/, "");
@@ -717,7 +863,7 @@ function chooseTag(name) {
     $query.setSelectionRange(state.query.length, state.query.length);
   }
   hideTagSuggestions();
-  addTagFilter(name);
+  addTagTerm(name, op);
 }
 
 /// Every result shown, in the order it's shown: the strong ones, then the weaker ones once they're unfolded; in the
@@ -873,7 +1019,8 @@ async function refreshGroups() {
   try {
     // The whole connected collection, not just the loaded page: a group whose other pictures the query did not rank
     // is still one result, and its extras travel with it.
-    const reply = await ask({ op: "visual_groups", all: true, difference: state.groupDifference });
+    const reply = await ask({ op: "visual_groups", all: true, difference: state.groupDifference,
+                              ...(state.tagTerms.length ? { tag_expression: state.tagTerms } : {}) });
     if (generation !== state.generation || token !== groupToken) return;
     rebuildRank();
     const groups = [], groupHits = new Map();
@@ -1116,15 +1263,100 @@ function renderBar() {
     $kinds.append(chip("Code", "code", code ? state.counts.code : null, code,
                        () => setFilter(state.filter === "code" ? null : "code"), FILTERS.length + 2));
   }
-  for (const name of state.tags) {
-    const tag = element("button", "chip tag-chip selected", `Tag: ${name}  \u00d7`);
-    tag.title = "Remove this tag filter";
-    tag.setAttribute("aria-pressed", "true");
-    tag.onclick = () => removeTagFilter(name);
-    $kinds.append(tag);
-  }
+  renderExpr();
   $("toggle-view").hidden = code;
   updateViewButton();
+}
+
+/// The tag expression row above the kind chips: terms in application order with their operators, the expression's
+/// overall count, a first-excluded hint, and the ways to add or clear tags. Hidden when there is no expression.
+function renderExpr() {
+  const active = document.activeElement;
+  let restore = null;
+  if (active instanceof Element && $expr.contains(active)) {
+    const chips = [...$expr.querySelectorAll(".expr-chip")];
+    const chip = active.closest(".expr-chip");
+    if (chip) {
+      restore = { index: chips.indexOf(chip),
+                  role: active.classList.contains("expr-op") ? "expr-op"
+                    : active.classList.contains("expr-remove") ? "expr-remove"
+                    : active.classList.contains("expr-more") ? "expr-more" : "expr-name" };
+    }
+  }
+  $expr.replaceChildren();
+  $expr.hidden = !state.tagTerms.length;
+  if (!state.tagTerms.length) return;
+  $expr.classList.toggle("code-ignored", isCode());
+  const openMenu = (term, anchor) => {
+    const index = state.tagTerms.indexOf(term);
+    const rect = anchor.getBoundingClientRect();
+    showMenu(Math.min(innerWidth - 170, Math.max(4, rect.left)), rect.bottom + 2, [
+      ["Only this tag", () => onlyTag(term.name)],
+      ["Remove", () => removeTagTermAt(index, true)],
+    ]);
+  };
+  state.tagTerms.forEach((term, index) => {
+    const chip = element("span", "expr-chip");
+    chip.dataset.op = term.op;
+    const op = element("button", "expr-op" + (index === 0 && term.op === "and" ? " first-and" : ""));
+    op.type = "button";
+    op.innerHTML = `<span class="glyph">${TAG_OP_GLYPH[term.op]}</span>`;
+    op.title = index === 0 ? "Switch between include and exclude"
+      : "Switch operator: include \u2192 add \u2192 exclude";
+    op.setAttribute("aria-label", `${TAG_OP_WORD[term.op]} tag ${term.name}: change operator`);
+    op.onclick = (event) => { event.stopPropagation(); cycleTagOp(index); };
+    const name = element("button", "expr-name");
+    name.type = "button";
+    const cut = term.name.lastIndexOf("/");
+    if (cut > 0) {
+      name.append(element("span", "expr-branch", term.name.slice(0, cut + 1)),
+                  document.createTextNode(term.name.slice(cut + 1)));
+    } else {
+      name.textContent = term.name;
+    }
+    name.title = term.name;
+    name.setAttribute("aria-label", `${TAG_OP_WORD[term.op]} tag ${term.name}`);
+    name.onclick = (event) => { event.stopPropagation(); openMenu(term, name); };
+    chip.onkeydown = (event) => {
+      if (event.key !== "Backspace" && event.key !== "Delete") return;
+      event.preventDefault();
+      event.stopPropagation();
+      removeTagTermAt(index, true);
+    };
+    const more = element("button", "expr-more", "\u22EF");
+    more.type = "button";
+    more.title = "Only this tag or remove";
+    more.setAttribute("aria-label", `Tag options for ${term.name}`);
+    more.onclick = (event) => { event.stopPropagation(); openMenu(term, more); };
+    const remove = element("button", "expr-remove", "\u00d7");
+    remove.type = "button";
+    remove.title = "Remove";
+    remove.setAttribute("aria-label", `Remove tag ${term.name}`);
+    remove.onclick = (event) => { event.stopPropagation(); removeTagTermAt(index, true); };
+    chip.append(op, name, more, remove);
+    $expr.append(chip);
+  });
+  const total = Number(state.exprTotal || 0);
+  const countText = `${total.toLocaleString()} ${total === 1 ? "file" : "files"}`;
+  if (state.tagTerms[0].op === "not") {
+    $expr.append(element("span", "expr-hint", `Everything except ${state.tagTerms[0].name} \u2014 ${countText}`));
+  } else {
+    $expr.append(element("span", "expr-total", countText));
+  }
+  if (isCode()) $expr.append(element("span", "expr-hint", "Tags don't filter code search"));
+  const add = element("button", "expr-add", "+ Tags\u2026");
+  add.type = "button";
+  add.title = "Add a tag to the filter";
+  add.onclick = () => tagBrowser();
+  const clear = element("button", "expr-clear", "Clear tags");
+  clear.type = "button";
+  clear.onclick = () => clearTag();
+  $expr.append(add, clear);
+  if (restore) {
+    const chip = $expr.querySelectorAll(".expr-chip")[restore.index];
+    const target = chip?.querySelector(`.${restore.role}`) || chip?.querySelector(".expr-op");
+    target?.focus();
+  }
 }
 
 /// All · Screenshots 4 · Images 9 · …: what the query found of each kind; a click shows only that kind.
@@ -1132,7 +1364,7 @@ function chip(title, icon, count, selected, action, number) {
   const button = element("button", "chip" + (selected ? " selected" : ""));
   if (icon) button.insertAdjacentHTML("beforeend", ICONS[icon]);
   button.append(title);
-  if (count != null && (state.query.trim() || state.tags.length)) button.append(element("span", "number", count.toLocaleString()));
+  if (count != null && (state.query.trim() || hasTagFilter())) button.append(element("span", "number", count.toLocaleString()));
   button.title = `${title} (${MOD}${number})`;
   button.setAttribute("aria-pressed", String(selected));
   button.onclick = action;
@@ -1189,7 +1421,7 @@ function renderContent() {
   $content.replaceChildren();
   $content.scrollTop = 0;
   if (!state.info.folders.length) $content.append(chooseFolders());
-  else if (!state.query.trim() && !state.tags.length) $content.append(home());
+  else if (!state.query.trim() && !hasTagFilter()) $content.append(home());
   else if (state.codePhase) $content.append(codeHintOrOff());
   else if (!state.hasResults) $content.append(spinnerWithNote());
   // Words found nothing while the model loads: "Nothing found" would be a lie, and the answer is on its way.
@@ -1652,7 +1884,7 @@ function loadHidden() {
   restoreScrollAnchor(anchor);
   ask({ op: "search", q: state.text, code: false, meaning: state.meaning,
         limit, offset,
-        ...(state.tags.length ? { tags: state.tags } : {}),
+        ...(state.tagTerms.length ? { tag_expression: state.tagTerms } : {}),
         ...(filter?.kinds ? { kinds: filter.kinds } : {}),
         ...(filter?.section ? { section: filter.section } : {}),
         by_cosine: true, cosine_ceiling: state.tierCutoffs.weak })
@@ -2104,7 +2336,7 @@ const TC_MIN = 2;
 /// the order the window shows them. The panel holds the real files, so operations there are the usual ones and the
 /// watcher takes the changes.
 async function toTotalCommander(every) {
-  if (!state.tc || (!state.query.trim() && !state.tags.length)) return;
+  if (!state.tc || (!state.query.trim() && !hasTagFilter())) return;
   let paths;
   if (!every) {
     const chosen = selectedHits();
@@ -2114,7 +2346,8 @@ async function toTotalCommander(every) {
     const filter = pageFilter();
     try {
       const reply = await ask({ op: "search", q: state.text, code: isCode(),
-                                meaning: state.meaning, ...(state.tags.length ? { tags: state.tags } : {}),
+                                meaning: state.meaning,
+                                ...(state.tagTerms.length ? { tag_expression: state.tagTerms } : {}),
                                 limit: 20000,
                                 ...(state.like && !isCode() ? { like: state.like } : {}),
                                 ...(filter?.kinds ? { kinds: filter.kinds } : {}),
@@ -2613,6 +2846,7 @@ function forget(paths, stay = []) {
   // The engine's ranking shrinks by the rows the operation removed; the next page starts that much earlier. The
   // hidden fold's own count shrinks too.
   state.total = Math.max(0, state.total - removed);
+  state.exprTotal = Math.max(0, (Number(state.exprTotal) || 0) - removed);
   state.strongTotal = Math.max(0, state.strongTotal - goneStrong);
   state.hiddenTotal = Math.max(0, state.hiddenTotal - goneHidden);
   state.nextOffset = Math.max(0, state.nextOffset - removed);
@@ -2841,12 +3075,19 @@ function nothingFound() {
   icon.innerHTML = isCode() ? ICONS.code : SEARCH_ICON;
   // The window opens on Images: when that filter has nothing but other views do, say where the results went.
   const elsewhere = FILTERS.filter((f) => f.key !== state.filter && (state.counts[f.key] || 0) > 0);
-  const parts = [icon, element("h3", "", state.tags.length
-    ? (state.tags.length === 1 ? `No files with the tag "${state.tags[0]}"`
-                               : `No files with all the tags "${state.tags.join('", "')}"`)
-    : `No good matches for “${state.query.trim()}”`),
+  const terms = state.tagTerms;
+  const singleInclude = terms.length === 1 && terms[0].op === "and";
+  const heading = singleInclude ? `No files with the tag "${terms[0].name}"`
+    : terms.length ? "No files match this filter"
+    : `No good matches for “${state.query.trim()}”`;
+  const parts = [icon, element("h3", "", heading),
                  element("p", "", isCode() ? "Try saying what the code does, or a name that's in it."
                    : "Try describing what's in it: what you'd see or hear, or words you remember.")];
+  if (terms.length && !singleInclude) {
+    const clear = element("button", "button", "Clear tags");
+    clear.onclick = () => clearTag();
+    parts.push(clear);
+  }
   if (!isCode() && elsewhere.length) {
     const line = element("p", "", "Nothing in this filter — the other views have:");
     for (const filter of elsewhere) {
@@ -2899,7 +3140,7 @@ function renderSide() {
   const active = document.activeElement;
   const typing = active?.classList?.contains("tag-input")
     ? { value: active.value, start: active.selectionStart, end: active.selectionEnd } : null;
-  const shown = state.hasResults && !state.codePhase && (state.query.trim() || state.tags.length);
+  const shown = state.hasResults && !state.codePhase && (state.query.trim() || hasTagFilter());
   const hit = shown ? selectedHit() : null;
   $side.hidden = !state.showsPreview || !hit;
   $splitter.hidden = $side.hidden;
@@ -3407,7 +3648,7 @@ function closeBig() {
 }
 
 function renderBig() {
-  const hit = bigOverride ?? (state.hasResults && (state.query.trim() || state.tags.length) ? selectedHit() : null);
+  const hit = bigOverride ?? (state.hasResults && (state.query.trim() || hasTagFilter()) ? selectedHit() : null);
   if (!hit) return closeBig();
   // The index catching up, a watcher redraw or a click on the same result must not rebuild the sheet under the hands
   // of someone with unsaved changes or a crop box open.
@@ -3987,7 +4228,7 @@ function renderStatus() {
   const app = state.app;
   // Refresh is a permanent button and a click is the only way to rerun (no shortcut, so it cannot fire by accident).
   // The dot says the index moved under this list; the footer keeps the plain status line.
-  const rerunnable = Boolean(state.query.trim() || state.tags.length);
+  const rerunnable = Boolean(state.query.trim() || hasTagFilter());
   const stale = state.stale && state.hasResults && rerunnable;
   const refresh = $("refresh");
   refresh.disabled = !rerunnable;
@@ -4007,11 +4248,11 @@ function renderStatus() {
       + `cy="6" r="4.6" stroke-dasharray="${(length * Math.max(0.02, app.progress)).toFixed(2)} ${length.toFixed(2)}"/></svg>`;
   }
   let count = "";
-  const chosen = isWindows && state.hasResults && (state.query.trim() || state.tags.length) ? selectedHits() : [];
+  const chosen = isWindows && state.hasResults && (state.query.trim() || hasTagFilter()) ? selectedHits() : [];
   if (state.error) count = `DigUp Plus's helper: ${state.error}`;
   else if (state.note) count = state.note;
   else if (chosen.length) count = `${chosen.length.toLocaleString()} selected · ${bytes(selectedSize(chosen))}`;
-  else if (state.hasResults && (state.query.trim() || state.tags.length)) {
+  else if (state.hasResults && (state.query.trim() || hasTagFilter())) {
     const strong = state.ranked.length, weaker = state.weaker.length;
     const remaining = remainingResults();
     if (state.total > strong + weaker && remaining > 0) {
@@ -4250,6 +4491,40 @@ document.addEventListener("keydown", (event) => {
   if (event.isComposing) return;   // an input method is composing: its keys
   const modifier = isMac ? event.metaKey : event.ctrlKey;
   const plain = !event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey;
+  // Escape is layered: the `#` suggestions, then an open menu, the tag browser, a sheet or the big preview, and the
+  // window goes last. Each layer has its own handler for keys typed into it; this order is for the rest.
+  if (event.key === "Escape") {
+    if (!$("tag-suggest").hidden) {
+      event.preventDefault();
+      hideTagSuggestions();
+      return;
+    }
+    if (!$menu.hidden) {
+      event.preventDefault();
+      hideMenu();
+      return;
+    }
+    if (state.sideMode === "tags" && !$side.hidden) {
+      event.preventDefault();
+      closeTagBrowser();
+      return;
+    }
+    if (!$modal.hidden) {
+      event.preventDefault();
+      if (state.busy) cancelOperation();
+      else closeModal();
+      return;
+    }
+    if (!$big.hidden) {
+      if (PicturePreview.state()) {
+        PicturePreview.key(event, $big, previewHost);
+        return;
+      }
+      event.preventDefault();
+      closeBig();
+      return;
+    }
+  }
   if (!$modal.hidden) {
     // A sheet has the keyboard: its buttons answer Enter and Space; Tab goes round them; Escape puts it away (or asks
     // an operation to stop).
@@ -4330,7 +4605,7 @@ document.addEventListener("keydown", (event) => {
         // A selection in the pane (the recognized text of a picture) is what Ctrl+C copies; the file copies only when
         // nothing is selected.
         if (window.getSelection()?.toString()) return;
-        copyResult(event, state.hasResults && (state.query.trim() || state.tags.length) ? selectedHit() : null, state.navigated);
+        copyResult(event, state.hasResults && (state.query.trim() || hasTagFilter()) ? selectedHit() : null, state.navigated);
         return;
       case "f":
       case "l":
@@ -4368,7 +4643,7 @@ document.addEventListener("keydown", (event) => {
     case " ":
       // After the arrows, a click, or Tab into the results: the big preview. In the field: a space.
       if (!plain || document.activeElement === $query || !(state.navigated || !$big.hidden || onResult())
-          || !state.hasResults || (!state.query.trim() && !state.tags.length) || !selectedHit()) return;
+          || !state.hasResults || (!state.query.trim() && !hasTagFilter()) || !selectedHit()) return;
       event.preventDefault();
       toggleBig();
       return;
@@ -4384,7 +4659,7 @@ document.addEventListener("keydown", (event) => {
         return;
       }
       if (event.ctrlKey || event.altKey || event.metaKey) return;
-      const hit = state.hasResults && (state.query.trim() || state.tags.length) ? selectedHit() : null;
+      const hit = state.hasResults && (state.query.trim() || hasTagFilter()) ? selectedHit() : null;
       const group = hit ? groupOf(hit.path) : null;
       if (!group) return;
       event.preventDefault();
@@ -4414,7 +4689,7 @@ document.addEventListener("keydown", (event) => {
     case "Insert": {
       // Add the one under the cursor to what's chosen (or take it away) and move on.
       const wasTyping = document.activeElement === $query;
-      const hit = state.hasResults && (state.query.trim() || state.tags.length) ? selectedHit() : null;
+      const hit = state.hasResults && (state.query.trim() || hasTagFilter()) ? selectedHit() : null;
       if (!hit || !isWindows || !MEDIA.has(hit.kind)) return;
       event.preventDefault();
       toggleSelected(hit.path);
@@ -4464,7 +4739,7 @@ document.addEventListener("keydown", (event) => {
     case "Enter": {
       // The field's Enter runs its search; it never opens the highlighted result as well.
       if (document.activeElement === $query) return;
-      const hit = state.hasResults && (state.query.trim() || state.tags.length) ? selectedHit() : null;
+      const hit = state.hasResults && (state.query.trim() || hasTagFilter()) ? selectedHit() : null;
       if (!hit) return;
       if (modifier && !event.altKey && !event.shiftKey) reveal(hit);
       else if (plain) open(hit);
@@ -4474,13 +4749,6 @@ document.addEventListener("keydown", (event) => {
       return;
     }
     case "Escape":
-      // The tag browser is a pane, not the window: Esc goes back to the preview first, and only the next Escape puts
-      // the window away.
-      if (state.sideMode === "tags" && !$side.hidden) {
-        event.preventDefault();
-        closeTagBrowser();
-        return;
-      }
       // Escape puts the window away and touches nothing else: clearing the selection or the query is an explicit
       // action (Deselect All, the field's cross), never a side effect of putting the window down.
       event.preventDefault();
@@ -4625,7 +4893,7 @@ function loadIndexed() {
         state.stale = true;
         renderStatus();
       }
-      if (!state.query.trim() && !state.tags.length && state.info.folders.length) {
+      if (!state.query.trim() && !hasTagFilter() && state.info.folders.length) {
         $content.querySelector(".about")?.replaceWith(about());
       }
     } catch {
@@ -4815,7 +5083,7 @@ function tagsBlock(hit) {
         + (fromPerson ? " face" : ""), tag.name);
       chip.title = tag.source === "embedded" ? "From the file's metadata"
         : fromPerson ? "From a person" : "Your tag";
-      chip.onclick = () => toggleTagFilter(tag.name);
+      bindFilterTagChip(chip, tag.name);
       const favorite = isFavoriteTag(tag.name);
       const star = element("button", "tag-star" + (favorite ? " on" : ""), favorite ? "\u2605" : "\u2606");
       star.title = favorite ? "Remove from favorites" : "Add to favorites";
@@ -4843,8 +5111,8 @@ function tagsBlock(hit) {
       line.append(element("span", "tag-shortcut-title", title));
       for (const name of names) {
         const chip = element("button", "tag-chip shortcut", name);
-        chip.title = "Add this tag to the filter; a second click takes it out";
-        chip.onclick = () => toggleTagFilter(name);
+        chip.title = "Include this tag; Alt excludes, Shift adds (OR); double-click shows only it";
+        bindFilterTagChip(chip, name);
         const plus = element("button", "tag-add-one", "+");
         plus.title = `Add ${name} to ${addTargets()}`;
         plus.setAttribute("aria-label", plus.title);
@@ -4861,8 +5129,8 @@ function tagsBlock(hit) {
       line.append(element("span", "tag-suggested-title", "From the prompt"));
       for (const name of suggested) {
         const chip = element("button", "tag-chip suggested", name);
-        chip.title = "Add this tag to the filter; a second click takes it out";
-        chip.onclick = () => toggleTagFilter(name);
+        chip.title = "Include this tag; Alt excludes, Shift adds (OR); double-click shows only it";
+        bindFilterTagChip(chip, name);
         const add = element("button", "tag-add-one", "+");
         add.title = `Add ${name} to ${addTargets()}`;
         add.setAttribute("aria-label", add.title);
@@ -4935,13 +5203,6 @@ function tagTargets(path) {
   return chosen.length ? chosen.map((hit) => hit.path) : [path];
 }
 
-/// Whether this tag is what the list is filtered by, from a chip or from a typed `tag:Name` (the engine accepts both).
-function tagFilterActive(name) {
-  if (state.tags.some((tag) => sameTagName(tag, name))) return true;
-  const wanted = `tag:${name}`.toLowerCase();
-  return (state.text || "").toLowerCase().split(/\s+/).some((word) => word === wanted);
-}
-
 async function addTagTo(path, name) {
   const paths = tagTargets(path);
   try {
@@ -4954,9 +5215,9 @@ async function addTagTo(path, name) {
     if (/^people\//i.test(name.trim())) {
       setNote(`Tag added${many}. This is a tag only: the person's Photos come from faces, so it adds no face.`);
     } else if (many) setNote(`Tag added${many}`);
-    // Adding a tag never changes which results the current query has: the row stays, and a rerun would only refetch the
-    // whole loaded list.
-    renderSide();
+    // A tag edit only changes the list when that name is in the tag expression (any operator changes its membership):
+    // then rerun the same query, which keeps the cursor and scroll. Any other tag leaves the ranking as it was.
+    if (tagInExpression(name)) run(true); else renderSide();
   } catch (error) {
     failed(error);
   }
@@ -4970,10 +5231,7 @@ async function removeTagFrom(path, name) {
     state.tagCounts = null;
     loadTagCounts(true);
     if (paths.length > 1) setNote(`Tag removed from ${paths.length.toLocaleString()} files`);
-    // Only removing one of the tags the list is filtered by takes a row out; that is a local removal, as after a file
-    // operation. Any other tag change leaves the ranking exactly as it was.
-    if (tagFilterActive(name)) forget(paths);
-    else renderSide();
+    if (tagInExpression(name)) run(true); else renderSide();
   } catch (error) {
     failed(error);
   }
@@ -5010,11 +5268,7 @@ async function tagSelected(mode = "add") {
       if (mode !== "remove" && /^people\//i.test(name)) {
         setNote("Tag added. This is a tag only: the person's Photos come from faces, so it adds no faces.");
       }
-      if (mode === "remove" && tagFilterActive(name)) {
-        forget(chosen.map((hit) => hit.path));
-      } else {
-        renderSide();
-      }
+      if (tagInExpression(name)) run(true); else renderSide();
     } catch (error) {
       failed(error);
     }
@@ -5051,6 +5305,8 @@ async function tagBrowser() {
   }
   if (token !== state.browserToken || state.sideMode !== "tags") return;
   const box = element("div", "tag-browser");
+  box.setAttribute("role", "region");
+  box.setAttribute("aria-label", "All tags");
   const head = element("div", "tag-browser-head");
   head.append(element("h2", "", "Tags"));
   const back = element("button", "link", "Back to preview");
@@ -5058,20 +5314,29 @@ async function tagBrowser() {
   back.onclick = () => closeTagBrowser();
   head.append(back);
   box.append(head);
+  const hint = element("div", "tag-browser-hint", "Click = include \u00b7 Alt = exclude \u00b7 Shift = OR");
+  hint.title = "Counts are for the whole collection; the expression row shows what the filter finds";
+  box.append(hint);
   const search = element("input", "tag-input");
   search.placeholder = "Filter tags";
   search.setAttribute("aria-label", "Filter tags");
-  search.oninput = () => fill();
+  let fillTimer = null;
+  search.oninput = () => { clearTimeout(fillTimer); fillTimer = setTimeout(fill, 120); };
   box.append(search);
   const list = element("div", "tag-manager-list");
   const collapsed = new Set();
+  let lastDelete = null;
   const fill = () => {
+    if (!list.isConnected) return;
     list.replaceChildren();
     if (!tags.length) list.append(element("div", "tag-empty", "No tags yet"));
     const query = search.value.trim().toLowerCase();
     const visible = query ? tags.filter((tag) => tag.name.toLowerCase().includes(query)) : tags;
     if (!visible.length && tags.length) list.append(element("div", "tag-empty", "No tags match"));
     const ordered = [...visible].sort((left, right) => left.name.localeCompare(right.name));
+    // Opening and short filters draw a bounded list; a narrower query shows every match.
+    const limit = query.length >= 2 ? ordered.length : Math.min(ordered.length, 300);
+    const shown = ordered.slice(0, limit);
     const tagNames = new Set(visible.map((tag) => tag.name.toLowerCase()));
     const seen = new Set();
     // A path is a tree: `People/Helena` sits under a People heading, and a heading collapses its branch.
@@ -5084,7 +5349,7 @@ async function tagBrowser() {
       }
       return false;
     };
-    for (const tag of ordered) {
+    for (const tag of shown) {
       const parts = tag.name.split("/").filter(Boolean);
       for (let i = 0; i < parts.length - 1; i++) {
         const prefix = parts.slice(0, i + 1).join("/");
@@ -5125,6 +5390,17 @@ async function tagBrowser() {
       const text = element("div", "tag-manager-text");
       text.append(name, element("div", "tag-manager-sources", sourceText));
       const count = element("span", "tag-manager-count", String(tag.count));
+      count.title = `${tag.count.toLocaleString()} ${tag.count === 1 ? "file" : "files"} in the collection`;
+      const badge = element("span", "tag-op-badge");
+      badge.hidden = true;
+      const exclude = element("button", "tag-row-op", "\u2212");
+      exclude.type = "button";
+      exclude.title = "Exclude this tag (\u2212)";
+      exclude.setAttribute("aria-label", `Exclude tag ${tag.name}`);
+      const union = element("button", "tag-row-op", "+");
+      union.type = "button";
+      union.title = "Add with OR (+)";
+      union.setAttribute("aria-label", `Union with tag ${tag.name}`);
       const rename = element("button", "link", "Rename");
       const remove = element("button", "link danger", "Delete");
       rename.onclick = () => {
@@ -5139,13 +5415,16 @@ async function tagBrowser() {
           if (target && !window.confirm(`Merge "${tag.name}" into "${target.name}" (${target.count} files)?`)) return;
           try {
             await invoke("file_operation", { request: { kind: "tags", action: "rename", from: tag.name, to } });
-            state.tags = state.tags.map((active) => sameTagName(active, tag.name) ? to : active);
+            lastDelete = null;
+            state.tagTerms = state.tagTerms.map((term) =>
+              sameTagName(term.name, tag.name) ? { ...term, name: to } : term);
+            normalizeTagTerms();
             state.favoriteTags = new Set([...state.favoriteTags].map((name) =>
               sameTagName(name, tag.name) ? to : name));
             state.recentTags = state.recentTags.map((name) => sameTagName(name, tag.name) ? to : name);
             saveTagPreferences();
-            // A rename changes no file's membership: the list stays exactly as it is, and the active filter's new
-            // name is the same query. Only the key has to follow, so a later rerun still keeps the cursor.
+            // A rename changes no file's membership: the list stays exactly as it is, and the expression term keeps
+            // its operator under the new name. Only the key has to follow, so a later rerun still keeps the cursor.
             state.searchKey = currentSearchKey();
             state.tagCounts = null;
             loadTagCounts(true);
@@ -5169,8 +5448,18 @@ async function tagBrowser() {
         if (!window.confirm(`Delete the tag "${tag.name}" from every file?${note}`)) return;
         try {
           await invoke("file_operation", { request: { kind: "tags", action: "delete", name: tag.name } });
-          const wasActive = state.tags.some((active) => sameTagName(active, tag.name));
-          state.tags = state.tags.filter((active) => !sameTagName(active, tag.name));
+          // Deleting from the browser is explicit: the tag's terms leave the expression too (Undo puts them back at
+          // their old places). A tag that disappears from outside keeps its term with a count of 0 instead.
+          const removedTerms = [];
+          state.tagTerms.forEach((term, index) => {
+            if (sameTagName(term.name, tag.name)) removedTerms.push({ index, term: { ...term } });
+          });
+          const wasActive = removedTerms.length > 0;
+          lastDelete = wasActive ? { name: tag.name, terms: removedTerms } : null;
+          if (wasActive) {
+            state.tagTerms = state.tagTerms.filter((term) => !sameTagName(term.name, tag.name));
+            normalizeTagTerms();
+          }
           state.favoriteTags = new Set([...state.favoriteTags].filter((name) => !sameTagName(name, tag.name)));
           state.recentTags = state.recentTags.filter((name) => !sameTagName(name, tag.name));
           saveTagPreferences();
@@ -5191,30 +5480,46 @@ async function tagBrowser() {
       more.onclick = (event) => {
         event.stopPropagation();
         const rect = more.getBoundingClientRect();
-        showMenu(Math.min(innerWidth - 170, rect.right - 170), rect.bottom + 2,
-                 [["Rename\u2026", () => rename.click()], ["Delete\u2026", () => remove.click()]]);
+        showMenu(Math.min(innerWidth - 190, rect.right - 190), rect.bottom + 2,
+                 [["Only this tag", () => { onlyTag(tag.name); fill(); }],
+                  ["Exclude", () => { toggleTagTerm(tag.name, "not"); paint(); }],
+                  ["Add (OR)", () => { toggleTagTerm(tag.name, "or"); paint(); }],
+                  null,
+                  ["Rename\u2026", () => rename.click()], ["Delete\u2026", () => remove.click()]]);
       };
-      // The row (and its name button) is the filter: a click adds the tag, a second click takes it out. The star
-      // and ⋯ are buttons of their own and keep their actions.
-      const active = () => state.tags.some((name) => sameTagName(name, tag.name));
+      // The row (and its name button) toggles the include term; Alt excludes and Shift adds (OR), and the visible
+      // buttons do the same for a pointer without modifiers. The star and ⋯ keep their own actions.
+      const termsHere = () => state.tagTerms.filter((term) => sameTagName(term.name, tag.name));
       const paint = () => {
-        const on = active();
+        const mine = termsHere();
+        const on = mine.length > 0;
         row.classList.toggle("active", on);
         name.setAttribute("aria-pressed", String(on));
+        badge.textContent = mine.map((term) => TAG_OP_GLYPH[term.op]).join("");
+        badge.hidden = !on;
+        badge.title = mine.map((term) => `${TAG_OP_WORD[term.op].toLowerCase()} ${term.name}`).join(", ");
       };
       paint();
-      name.title = "Add this tag to the filter; a second click takes it out";
-      name.onclick = (event) => { event.stopPropagation(); toggleTagFilter(tag.name); paint(); };
-      row.onclick = (event) => {
-        if (event.target.closest("button, input")) return;
-        toggleTagFilter(tag.name);
+      name.title = "Include this tag (\u2229); a second click takes it out";
+      const toggleFromEvent = (event) => {
+        const op = event.altKey ? "not" : event.shiftKey ? "or" : "and";
+        toggleTagTerm(tag.name, op);
         paint();
       };
-      row.append(star, text, count, more);
+      name.onclick = (event) => { event.stopPropagation(); toggleFromEvent(event); };
+      row.onclick = (event) => {
+        if (event.target.closest("button, input")) return;
+        toggleFromEvent(event);
+      };
+      exclude.onclick = (event) => { event.stopPropagation(); toggleTagTerm(tag.name, "not"); paint(); };
+      union.onclick = (event) => { event.stopPropagation(); toggleTagTerm(tag.name, "or"); paint(); };
+      row.append(star, text, exclude, union, badge, count, more);
       list.append(row);
     }
+    if (ordered.length > limit) {
+      list.append(element("div", "tag-empty", `${(ordered.length - limit).toLocaleString()} more \u2014 type to narrow`));
+    }
   };
-  fill();
   const actions = element("div", "modal-actions");
   const undo = element("button", "link", "Undo");
   undo.title = "Undo the last rename or delete";
@@ -5225,20 +5530,30 @@ async function tagBrowser() {
       // A rename is undone as the same membership under the old name: move an active filter with it instead of
       // searching again (which would ask for every loaded row). A deleted tag was already taken out of the filter.
       const parts = String(reply.undone).split("→").map((part) => part.trim());
+      let restoredTerms = false;
       if (parts.length === 2 && parts[0] && parts[1]) {
         const [from, to] = parts;
-        state.tags = state.tags.map((active) => sameTagName(active, to) ? from : active);
+        lastDelete = null;
+        state.tagTerms = state.tagTerms.map((term) => sameTagName(term.name, to) ? { ...term, name: from } : term);
+        normalizeTagTerms();
         state.favoriteTags = new Set([...state.favoriteTags].map((name) => sameTagName(name, to) ? from : name));
         state.recentTags = state.recentTags.map((name) => sameTagName(name, to) ? from : name);
         saveTagPreferences();
         state.searchKey = currentSearchKey();
+      } else if (lastDelete && String(reply.undone).trim() === lastDelete.name) {
+        for (const { index, term } of lastDelete.terms) {
+          state.tagTerms.splice(Math.min(index, state.tagTerms.length), 0, term);
+        }
+        normalizeTagTerms();
+        restoredTerms = lastDelete.terms.length > 0;
+        lastDelete = null;
       }
       state.tagCounts = null;
       loadTagCounts(true);
       tags = (await ask({ op: "tag_counts" })).tags || [];
       fill();
       renderBar();
-      renderSide();
+      if (restoredTerms) run(true); else renderSide();
     } catch (error) { failed(error); }
   };
   const close = element("button", "primary", "Back to preview");
@@ -5248,6 +5563,8 @@ async function tagBrowser() {
   $side.replaceChildren(box);
   $side.hidden = false;
   $splitter.hidden = false;
+  refreshTagBrowser = fill;
+  fill();
   search.focus();
 }
 
@@ -5255,7 +5572,12 @@ async function tagBrowser() {
 function closeTagBrowser() {
   if (state.sideMode !== "tags") return;
   state.sideMode = "preview";
+  refreshTagBrowser = null;
   renderSide();
+  // The panel that had the keyboard is gone: give it back to the preview's Manage link, or the search field.
+  const manage = $side.querySelector(".tags-head .link");
+  if (manage) manage.focus();
+  else if (!document.activeElement?.isConnected) $query.focus();
 }
 
 /// The tags a person uses most: favorites are chosen explicitly, recent ones move to the front when used. They are a

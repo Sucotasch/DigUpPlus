@@ -8,6 +8,9 @@ import Foundation
 /// Protocol: one JSON request per line on stdin, one JSON response per line on stdout, carrying the request's `id`.
 ///   {"op":"search","q":…,"code":bool,"kinds":[…],"limit":n,"offset":n,"meaning":bool,"prefix_last":bool,
 ///     "like":path (search by example: that file's vector is the query, ranked by cosine, itself excluded),
+///     "tag_expression":[{"name":"People/Helena","op":"and|or|not"},…] (the tag expression, evaluated left to right:
+///     the first `not` starts from every scoped file, a leading `or` is `and`; merged before the `q`'s `tag:` words and
+///     the legacy `tag`/`tags`; an unknown op or empty name is an error),
 ///     "by_cosine":bool,"cosine_floor":n,"cosine_ceiling":n,"tier_cutoffs":[visible, weak],
 ///     "totals":"all" (count `kind_totals` over the whole query, not the filtered page: the window's chips and its
 ///     page come from one request)}
@@ -51,9 +54,10 @@ import Foundation
 ///                                               sequence of `0001.jpg…` into `out`, or one contact sheet there.
 ///                                               "second" stops after the count; "evenly" spans the clip (reads it
 ///                                               all). Formats the web view can't play are fine — ffmpeg reads.
-///   {"op":"visual_groups","paths":[…],"difference":6} → {"groups":[[path…],…],"computed":n,"pending":n}: Find similar's
-///                                               look-alike groups (Phash256; `difference` is a percentage of the 256
-///                                               bits). A few missing fingerprints are computed per call and kept.
+///   {"op":"visual_groups","paths":[…],"difference":6,"tag_expression":[…]} → {"groups":[[path…],…],"computed":n,
+///     "pending":n}: Find similar's look-alike groups (Phash256; `difference` is a percentage of the 256 bits). A few
+///     missing fingerprints are computed per call and kept; a tag expression keeps only members it selects (the cache
+///     stays the whole collection's groups and is filtered per request).
 ///   {"op":"reload"}                           → {"ok":true,"vectors":n,"code_vectors":n}: after indexing changed the index
 ///   {"op":"picture_changed","path":…,"size":n,"mtime":n,"before":{"width":n,"height":n},
 ///     "after":{"width":n,"height":n},"rotate":n,"flip":"horizontal|vertical"}
@@ -452,12 +456,14 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
         switch op {
         case "search":
             // `tag:Name` words are a hard constraint, not part of the meaning: they are taken out before the
-            // encoder sees the query, and the tag (with a clicked chip) restricts the page to its pool.
-            let parsed = SearchText.tagConstraint(request["q"] as? String ?? "")
+            // encoder sees the query, and the tag expression (chips, `tag:` words, legacy `tag`/`tags`) restricts the
+            // page to its pool. Code search ignores tags entirely.
+            let explicit = try tagExpressionTerms(request)
+            let parsed = SearchText.tagTerms(request["q"] as? String ?? "")
             let text = parsed.text
             let code = request["code"] as? Bool ?? false
-            let tag = (request["tag"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            let tags = parsed.tags + (tag.map { [$0] } ?? []) + (request["tags"] as? [String] ?? [])
+            let legacy = legacyTagTerms(request)
+            let terms = code ? [] : explicit + parsed.terms + legacy
             let kinds = (request["kinds"] as? [String]).map { Set($0.compactMap(FileKind.init(rawValue:))) }
             let limit = request["limit"] as? Int ?? 40
             let offset = request["offset"] as? Int ?? 0
@@ -521,16 +527,16 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                 }
                 page = try codeSearcher.page(text, queryVector: vector, limit: limit, offset: offset,
                                              zGate: zGate, prefixLast: prefixLast)
-            } else if text.isEmpty, !tags.isEmpty, likeFile == nil {
+            } else if text.isEmpty, !terms.isEmpty, likeFile == nil {
                 // A tag click or `tag:Name` alone is a filter, not a query: no encoder, no vectors, newest first.
-                page = try searcher.tagged(tags, kinds: kinds, section: section, limit: limit, offset: offset)
+                page = try searcher.tagged(terms, kinds: kinds, section: section, limit: limit, offset: offset)
             } else {
                 page = try searcher.page(likeFile != nil ? "" : text, queryVector: vector, kinds: kinds,
                                          section: section, limit: limit, offset: offset, zGate: zGate,
                                          prefixLast: prefixLast, cosineFloor: cosineFloor,
                                          cosineCeiling: cosineCeiling,
                                          byCosine: byCosine || likeFile != nil, tierThresholds: tierThresholds,
-                                         totalsAll: request["totals"] as? String == "all", tag: tag, tags: tags)
+                                         totalsAll: request["totals"] as? String == "all", tagTerms: terms)
             }
             let hits = page.hits.filter {
                 if code {
@@ -853,23 +859,27 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
         case "visual_groups":
             // The window's Find similar. With `all`, the groups are the whole connected collection's, so a result
             // that contains one member can show the whole available group; the window puts the best-ranked member
-            // on screen as the head. Otherwise the paths come in ranking order (the page it has loaded).
+            // on screen as the head. Otherwise the paths come in ranking order (the page it has loaded). An optional
+            // tag expression keeps only members of its result set; the cache stays the whole collection's groups.
             let difference = request["difference"] as? Double ?? 6
             let wholeCollection = request["all"] as? Bool == true
+            let filterTerms = try tagExpressionTerms(request) + legacyTagTerms(request)
+            let allowed = filterTerms.isEmpty ? nil
+                : try searcher.paths(of: try searcher.tagSet(filterTerms))
             if wholeCollection, let cached = groupCache, cached.difference == difference,
                cached.generation == generation, cached.pending == 0 {
-                return ["groups": cached.groups, "computed": 0, "pending": 0]
+                return ["groups": filterGroups(cached.groups, to: allowed), "computed": 0, "pending": 0]
             }
             let paths: [String]
             if wholeCollection {
                 // Only the connected folders: a missing root is not part of the active collection. Existence is not
                 // checked here (11k `fileExists` calls on the HDD took seconds); a file deleted since indexing shows
                 // its kind's icon if its group is opened, and the result page's own filter still drops it.
-                paths = try store.pictureFiles().map(\.path).filter {
-                    FolderSelection.isSearched($0, folders: roots, skipped: skipped)
-                }
+                paths = try store.pictureFiles().filter {
+                    FolderSelection.isSearched($0.path, folders: roots, skipped: skipped)
+                }.map(\.path)
             } else {
-                paths = request["paths"] as? [String] ?? []
+                paths = (request["paths"] as? [String] ?? []).filter { allowed?.contains($0) ?? true }
             }
             var hashes = try store.phashes(for: paths)
             // Missing fingerprints: a fixed number a call, on a few threads (about a second), kept for next time.
@@ -910,7 +920,7 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             let hitGroups = grouped.map { $0.compactMap { hits[$0] } }
             groupCache = GroupCache(difference: difference, generation: generation, pending: pending,
                                     groups: hitGroups)
-            return ["groups": hitGroups, "computed": computed, "pending": pending]
+            return ["groups": filterGroups(hitGroups, to: allowed), "computed": computed, "pending": pending]
         case "status":
             var reply: [String: Any] = ["encoder": encoderState, "vectors": searcher.vectorsLoaded ? searcher.vectorCount : 0,
                                         "code_vectors": codeSearcher?.vectorsLoaded == true ? codeSearcher!.vectorCount : 0,
@@ -931,6 +941,46 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             return reply
         default:
             throw CLIError("unknown op \(op)")
+        }
+    }
+
+    /// The request's `tag_expression` (the window's chips): a list of {name, op}. Unknown operators and empty names
+    /// are refused loudly rather than dropped; a missing op is `and`.
+    private func tagExpressionTerms(_ request: [String: Any]) throws -> [TagTerm] {
+        guard let raw = request["tag_expression"] else { return [] }
+        guard let list = raw as? [[String: Any]] else { throw CLIError("tag_expression must be a list") }
+        var terms: [TagTerm] = []
+        for item in list {
+            guard let name = item["name"] as? String,
+                  !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw CLIError("tag_expression term needs a name")
+            }
+            let rawOp = item["op"] as? String ?? "and"
+            guard let op = TagOp(rawValue: rawOp) else { throw CLIError("unknown tag op \(rawOp)") }
+            terms.append(TagTerm(name: name, op: op))
+        }
+        return terms
+    }
+
+    /// The old `tag`/`tags` request fields, merged after the query's own terms as `and`.
+    private func legacyTagTerms(_ request: [String: Any]) -> [TagTerm] {
+        var terms: [TagTerm] = []
+        if let tag = request["tag"] as? String, !tag.isEmpty { terms.append(TagTerm(name: tag, op: .and)) }
+        for name in request["tags"] as? [String] ?? [] where !name.isEmpty {
+            terms.append(TagTerm(name: name, op: .and))
+        }
+        return terms
+    }
+
+    /// Keeps only members a tag expression allows; a group left with one member is no group.
+    private func filterGroups(_ groups: [[[String: Any]]], to allowed: Set<String>?) -> [[[String: Any]]] {
+        guard let allowed else { return groups }
+        return groups.compactMap { group in
+            let kept = group.filter { item in
+                guard let path = item["path"] as? String else { return false }
+                return allowed.contains(path)
+            }
+            return kept.count > 1 ? kept : nil
         }
     }
 

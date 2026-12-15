@@ -54,19 +54,31 @@ public enum SearchText {
         String(text.filter { !quoteMarks.contains($0) })
     }
 
-    /// Splits `tag:Name` words out of a query. The tag is one word after the prefix (`People/Helena` for a
-    /// hierarchical tag); several are ANDed. The rest is the text query. A tag name with spaces is not supported
-    /// here: the click-through chip passes it as a field instead.
-    public static func tagConstraint(_ text: String) -> (tags: [String], text: String) {
-        var tags: [String] = [], words: [String] = []
+    /// Splits `tag:` words out of a query as tag terms: `tag:Name` or `#`-picked chips are `and`, a leading `+` is
+    /// `or` and a leading `-` is `not` (`-#red` removes red). The tag is one word after the prefix (`People/Helena`
+    /// for a hierarchical tag); a name with spaces comes from a chip, not this text form. The rest is the text query;
+    /// `tag:` alone (and a `tag:` with an empty name) stays text. Terms keep the order they were written in.
+    public static func tagTerms(_ text: String) -> (terms: [TagTerm], text: String) {
+        var terms: [TagTerm] = [], words: [String] = []
         for word in text.split(whereSeparator: { $0.isWhitespace }) {
-            if word.count > 4, word.lowercased().hasPrefix("tag:") {
-                tags.append(String(word.dropFirst(4)))
+            var body = String(word)
+            var op = TagOp.and
+            if body.hasPrefix("+") { op = .or; body.removeFirst() }
+            else if body.hasPrefix("-") { op = .not; body.removeFirst() }
+            let name = body.count > 4 && body.lowercased().hasPrefix("tag:") ? String(body.dropFirst(4)) : ""
+            if !name.isEmpty, name != "-", name != "+" {
+                terms.append(TagTerm(name: name, op: op))
             } else {
                 words.append(String(word))
             }
         }
-        return (tags, words.joined(separator: " "))
+        return (terms, words.joined(separator: " "))
+    }
+
+    /// The old name-only shape of `tagTerms`, for callers that need just the names.
+    public static func tagConstraint(_ text: String) -> (tags: [String], text: String) {
+        let parsed = tagTerms(text)
+        return (parsed.terms.map(\.name), parsed.text)
     }
 
     static let quoteMarks: Set<Character> = ["\"", "\u{201C}", "\u{201D}", "\u{201E}", "\u{00AB}", "\u{00BB}", "\u{FF02}"]

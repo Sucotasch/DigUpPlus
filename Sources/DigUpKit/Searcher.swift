@@ -203,18 +203,57 @@ public final class Searcher {
     /// A tag-only page for several tags: the files carrying all of them, newest first, with no query and no model.
     public func tagged(_ tags: [String], kinds: Set<FileKind>? = nil, section: SearchSection = .none,
                        limit: Int = 20, offset: Int = 0) throws -> SearchPage {
+        try tagged(tags.map { TagTerm(name: $0, op: .and) }, kinds: kinds, section: section, limit: limit,
+                   offset: offset)
+    }
+
+    /// The files a tag expression selects over the whole scoped collection (the first `not` starts from everything in
+    /// scope; a leading `or` means the same as `and`). Names resolve through the store's aliases and mutes, so a tag
+    /// deleted from outside resolves to nothing and leaves its term in place.
+    public func tagSet(_ terms: [TagTerm]) throws -> Set<Int64> {
+        guard !terms.isEmpty else { return [] }
         let scope = store.scope
-        let inScope = { (file: Int64) -> Bool in
-            guard let scope, let path = self.filePath[file] else { return true }
-            return FolderSelection.isSearched(path, folders: scope, skipped: self.store.scopeSkipped)
+        let skipped = store.scopeSkipped
+        let filePath = self.filePath
+        let universe = Set(fileKind.keys.filter { file in
+            guard let scope, let path = filePath[file] else { return true }
+            return FolderSelection.isSearched(path, folders: scope, skipped: skipped)
+        })
+        var resolved: [String: Set<Int64>] = [:]
+        return try TagExpression.evaluate(terms, resolve: { name in
+            if let known = resolved[name] { return known }
+            let set = Set(try store.taggedIDs(name))
+            resolved[name] = set
+            return set
+        }, universe: universe)
+    }
+
+    /// The paths of a set of file ids, for filtering cached groups by a tag expression.
+    public func paths(of ids: Set<Int64>) throws -> Set<String> {
+        guard !ids.isEmpty else { return [] }
+        if !filePath.isEmpty { return Set(ids.compactMap { filePath[$0] }) }
+        var out = Set<String>()
+        try store.db.query("SELECT id, path FROM files") { row in
+            if ids.contains(row.int(0)) { out.insert(row.text(1) ?? "") }
         }
-        let ids = try store.taggedIDs(tags).filter { inScope($0) && self.fileKind[$0] != nil }
+        return out
+    }
+
+    /// An expression's files, newest first, with no query and no model. `section_totals` and `kind_totals` describe
+    /// the whole expression result, independent of the filter showing.
+    public func tagged(_ terms: [TagTerm], kinds: Set<FileKind>? = nil, section: SearchSection = .none,
+                       limit: Int = 20, offset: Int = 0) throws -> SearchPage {
+        let ids = try tagSet(terms)
+        let fileKind = self.fileKind
+        let fileLooks = self.fileLooks
+        let fileAsDocument = self.fileAsDocument
+        let fileHasOCR = self.fileHasOCR
         let sectionTotalsFor = { (wanted: SearchSection, file: Int64) -> Bool in
-            guard let kind = self.fileKind[file] else { return false }
+            guard let kind = fileKind[file] else { return false }
             switch wanted {
-            case .images: return (kind == .image || kind == .screenshot) && (self.fileLooks[file] ?? true)
-            case .ocr: return self.fileHasOCR.contains(file)
-            case .documents: return (kind == .pdf || kind == .doc) && (self.fileAsDocument[file] ?? true)
+            case .images: return (kind == .image || kind == .screenshot) && (fileLooks[file] ?? true)
+            case .ocr: return fileHasOCR.contains(file)
+            case .documents: return (kind == .pdf || kind == .doc) && (fileAsDocument[file] ?? true)
             case .none: return kinds == nil || kinds!.contains(kind)
             }
         }
@@ -222,38 +261,52 @@ public final class Searcher {
         var sectionTotals: [String: Int] = ["all": ids.count, "documents": 0, "images": 0, "ocr": 0,
                                             "video": 0, "audio": 0]
         for file in ids {
-            guard let kind = self.fileKind[file] else { continue }
+            guard let kind = fileKind[file] else { continue }
             kindTotals[kind, default: 0] += 1
             switch kind {
-            case .pdf, .doc: if self.fileAsDocument[file] ?? true { sectionTotals["documents", default: 0] += 1 }
-            case .image, .screenshot: if self.fileLooks[file] ?? true { sectionTotals["images", default: 0] += 1 }
+            case .pdf, .doc: if fileAsDocument[file] ?? true { sectionTotals["documents", default: 0] += 1 }
+            case .image, .screenshot: if fileLooks[file] ?? true { sectionTotals["images", default: 0] += 1 }
             case .video: sectionTotals["video", default: 0] += 1
             case .audio: sectionTotals["audio", default: 0] += 1
             case .code: break
             }
         }
-        sectionTotals["ocr"] = ids.filter { self.fileHasOCR.contains($0) }.count
+        sectionTotals["ocr"] = ids.filter { fileHasOCR.contains($0) }.count
         let filtered = ids.filter { sectionTotalsFor(section, $0) }
         let total = filtered.count
         let start = min(max(0, offset), total)
         let count = min(max(0, limit), total - start)
-        let slice = filtered[start ..< start + count]
+        let hitTag = terms.count == 1 && terms[0].op == .and ? terms[0].name : nil
         var hits: [SearchHit] = []
-        for file in slice {
-            var path = "", kind = FileKind.doc, modified = 0.0, size: Int64 = 0, info: [String: String] = [:]
-            try store.db.query("SELECT path, kind, mtime, size, info FROM files WHERE id = ?", [.int(file)]) {
-                path = $0.text(0) ?? ""
-                kind = FileKind(rawValue: $0.text(1) ?? "") ?? .doc
-                modified = $0.double(2)
-                size = $0.int(3)
-                if let json = $0.text(4)?.data(using: .utf8) {
+        // The order is SQL's (mtime DESC, path): a Set has none, and the temp table also keeps the id list out of
+        // an `IN (...)` with thousands of terms. The service answers one request at a time, so one temp table serves.
+        try store.db.execute("CREATE TEMP TABLE IF NOT EXISTS digup_expr_ids(id INTEGER PRIMARY KEY)")
+        defer { try? store.db.run("DELETE FROM digup_expr_ids") }
+        try store.db.run("DELETE FROM digup_expr_ids")
+        if count > 0 {
+            let sorted = Array(filtered)
+            var index = 0
+            while index < sorted.count {
+                let chunk = sorted[index ..< min(index + 500, sorted.count)]
+                try store.db.execute("INSERT INTO digup_expr_ids(id) VALUES "
+                                     + chunk.map { "(\($0))" }.joined(separator: ","))
+                index += 500
+            }
+            try store.db.query("""
+                SELECT f.path, f.kind, f.mtime, f.size, f.info FROM files f
+                JOIN digup_expr_ids e ON e.id = f.id
+                ORDER BY f.mtime DESC, f.path LIMIT ? OFFSET ?
+                """, [.int(Int64(count)), .int(Int64(start))]) { row in
+                var info: [String: String] = [:]
+                if let json = row.text(4)?.data(using: .utf8) {
                     info = (try? JSONSerialization.jsonObject(with: json) as? [String: String]) ?? [:]
                 }
+                hits.append(SearchHit(path: row.text(0) ?? "",
+                                      kind: FileKind(rawValue: row.text(1) ?? "") ?? .doc,
+                                      score: 0, z: nil, cosine: nil, keywordRank: nil, segment: .name,
+                                      segmentID: 0, loc: nil, locEnd: nil, excerpt: nil, modified: row.double(2),
+                                      size: row.int(3), info: info, focus: nil, tag: hitTag))
             }
-            hits.append(SearchHit(path: path, kind: kind, score: 0, z: nil, cosine: nil, keywordRank: nil,
-                                  segment: .name, segmentID: 0, loc: nil, locEnd: nil, excerpt: nil,
-                                  modified: modified, size: size, info: info, focus: nil,
-                                  tag: tags.count == 1 ? tags[0] : nil))
         }
         return SearchPage(hits: hits, total: total, strong: total, topScore: 0, offset: start,
                           consumed: count, kindCounts: kindTotals, kindTotals: kindTotals,
@@ -269,13 +322,11 @@ public final class Searcher {
                      limit: Int = 20, offset: Int = 0, zGate: Double = 2.0, wordWeight: Double? = nil,
                      prefixLast: Bool = false, cosineFloor: Double? = nil, cosineCeiling: Double? = nil,
                      byCosine: Bool = false, tierThresholds: [Double] = [], totalsAll: Bool = false,
-                     excluding: Int64? = nil, tag: String? = nil, tags: [String] = []) throws -> SearchPage {
+                     excluding: Int64? = nil, tag: String? = nil, tags: [String] = [],
+                     tagTerms: [TagTerm] = []) throws -> SearchPage {
 
         let wordWeight = wordWeight ?? (isCode ? Self.codeWordWeight : Self.wordWeight)
         if queryVector != nil, !vectorsLoaded { try reload() }
-        let requestedTags = ([tag].compactMap { $0 }) + tags
-        let tagged: Set<Int64>? = requestedTags.isEmpty ? nil : Set(try store.taggedIDs(requestedTags))
-        let tagOK = { (file: Int64) -> Bool in tagged?.contains(file) ?? true }
         let fileKind = self.fileKind
         let filePath = self.filePath
         let fileLooks = self.fileLooks
@@ -288,6 +339,11 @@ public final class Searcher {
             guard let scope, let path = filePath[file] else { return true }
             return FolderSelection.isSearched(path, folders: scope, skipped: self.store.scopeSkipped)
         }
+        let mergedTerms = tagTerms + (tag.map { [TagTerm(name: $0, op: .and)] } ?? [])
+            + tags.map { TagTerm(name: $0, op: .and) }
+        let tagged = mergedTerms.isEmpty ? nil : try self.tagSet(mergedTerms)
+        let tagOK = { (file: Int64) -> Bool in tagged?.contains(file) ?? true }
+        let singleTag = mergedTerms.count == 1 && mergedTerms[0].op == .and ? mergedTerms[0].name : nil
         let allowed = { (file: Int64) -> Bool in
             guard inScope(file), tagOK(file), let kind = fileKind[file] else { return false }
             switch section {
@@ -580,7 +636,7 @@ public final class Searcher {
                                   keywordRank: keyword?.0, segment: segment, segmentID: segmentID, loc: loc,
                                   locEnd: locEnd,
                                   excerpt: snippet ?? storedExcerpt, modified: modified, size: size, info: info,
-                                  focus: focus, tag: requestedTags.count == 1 ? requestedTags[0] : nil))
+                                  focus: focus, tag: singleTag))
         }
         return SearchPage(hits: hits, total: total, strong: strong, topScore: topScore, offset: start,
                           consumed: count, kindCounts: kindCounts, kindTotals: kindTotals, sectionTotals: sectionTotals,
