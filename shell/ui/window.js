@@ -138,7 +138,7 @@ let debugPending = false;
 let resultSeq = 0;   // ids for the results a screen reader follows through the field
 let refreshTagBrowser = null;   // the open tag browser's repaint, when a change comes from outside its rows
 let tagCountsPending = false;   // one tag_counts request at a time
-let dragTermIndex = null;       // the expression chip being dragged
+let exprDragMovedAt = 0;        // when a drag reordered a chip: the click that follows it is the drag, not a menu
 
 // MARK: Searching
 
@@ -1329,6 +1329,10 @@ function renderExpr() {
     const term = state.tagTerms[index];
     const chip = element("span", "expr-chip");
     chip.dataset.op = term.op;
+    chip.dataset.index = String(index);
+    const grip = element("span", "expr-grip", "\u22ee\u22ee");
+    grip.setAttribute("aria-hidden", "true");
+    grip.title = "Drag to change the order (or Alt+Left/Right)";
     const op = element("button", "expr-op" + (index === 0 && term.op === "and" ? " first-and" : ""));
     op.type = "button";
     op.innerHTML = `<span class="glyph">${TAG_OP_GLYPH[term.op]}</span>`;
@@ -1382,45 +1386,51 @@ function renderExpr() {
     remove.title = "Remove";
     remove.setAttribute("aria-label", `Remove tag ${term.name}`);
     remove.onclick = (event) => { event.stopPropagation(); removeTagTermAt(index, true); };
-    chip.append(op, name);
+    chip.append(grip, op, name);
     if (count) chip.append(count);
     chip.append(more, remove);
     if (state.tagTerms.length > 1) {
-      chip.draggable = true;
       chip.classList.add("draggable");
-      chip.addEventListener("dragstart", (event) => {
-        dragTermIndex = index;
-        if (event.dataTransfer) {
-          event.dataTransfer.effectAllowed = "move";
-          try { event.dataTransfer.setData("text/plain", String(index)); } catch {}
-        }
-        chip.classList.add("dragging");
-      });
-      chip.addEventListener("dragend", () => {
-        dragTermIndex = null;
-        for (const el of $expr.querySelectorAll(".drop-target, .dragging")) {
-          el.classList.remove("drop-target", "dragging");
-        }
-      });
-      chip.addEventListener("dragover", (event) => {
-        if (dragTermIndex == null || dragTermIndex === index) return;
-        event.preventDefault();
-        if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-        for (const el of $expr.querySelectorAll(".drop-target")) {
-          if (el !== chip) el.classList.remove("drop-target");
-        }
-        chip.classList.add("drop-target");
-      });
-      chip.addEventListener("dragleave", () => chip.classList.remove("drop-target"));
-      chip.addEventListener("drop", (event) => {
-        event.preventDefault();
-        const data = event.dataTransfer?.getData("text/plain");
-        const from = dragTermIndex ?? (data && /^\d+$/.test(data) ? Number(data) : NaN);
-        dragTermIndex = null;
-        for (const el of $expr.querySelectorAll(".drop-target, .dragging")) {
-          el.classList.remove("drop-target", "dragging");
-        }
-        moveTagTerm(from, index);
+      // Pointer drag rather than native HTML5 drag: the chip is made of buttons, and a native drag starting on one
+      // never moved the row. A short movement stays a click (operator/name/× keep working); past it the chip drags.
+      chip.addEventListener("mousedown", (event) => {
+        if (event.button !== 0) return;
+        const startX = event.clientX, startY = event.clientY;
+        let dragging = false;
+        const clear = () => {
+          for (const el of $expr.querySelectorAll(".drop-target, .dragging")) {
+            el.classList.remove("drop-target", "dragging");
+          }
+        };
+        const onMove = (move) => {
+          if (!dragging) {
+            if (Math.hypot(move.clientX - startX, move.clientY - startY) < 5) return;
+            dragging = true;
+            clear();
+            chip.classList.add("dragging");
+          }
+          move.preventDefault();
+          const target = document.elementFromPoint(move.clientX, move.clientY)?.closest?.(".expr-chip");
+          for (const el of $expr.querySelectorAll(".drop-target")) {
+            if (el !== target) el.classList.remove("drop-target");
+          }
+          if (target && target !== chip) target.classList.add("drop-target");
+        };
+        const onUp = (up) => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+          clear();
+          if (!dragging) return;
+          const stamp = performance.now();
+          exprDragMovedAt = stamp;
+          setTimeout(() => { if (exprDragMovedAt === stamp) exprDragMovedAt = 0; }, 250);
+          const target = document.elementFromPoint(up.clientX, up.clientY)?.closest?.(".expr-chip");
+          const from = Number(chip.dataset.index);
+          const to = Number(target?.dataset.index);
+          if (Number.isInteger(from) && Number.isInteger(to) && from !== to) moveTagTerm(from, to);
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
       });
     }
     $expr.append(chip);
@@ -4425,6 +4435,12 @@ function showMainMenu() {
   ]);
 }
 
+document.addEventListener("click", (event) => {
+  if (!exprDragMovedAt || performance.now() - exprDragMovedAt >= 250) return;
+  exprDragMovedAt = 0;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
 document.addEventListener("mousedown", (event) => {
   if (!$menu.hidden && !$menu.contains(event.target)) hideMenu();
 });

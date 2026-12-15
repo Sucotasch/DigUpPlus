@@ -566,9 +566,9 @@ Opt-in, отдельный индекс, префикс `code:` (CLI: `--code`).
   файла), веб-вью сама берёт оригинал только до 40 МП; большое превью повторяет запрос, если URL вытеснен из LRU.
   Правка разницы «похожих» 30–35 → 27 сохраняется в `settings.json` из `Settings::load` (без подмены при
   чтении). helper изменился (schema/движок): нужен полный zip, HELPER SHA256
-  `653b3db478d7e126ae12d8f51801b40041e42f0536a2f4e51ebd4214e76435a1` (digup.exe + ocr.exe); zip
-  `DigUpPlus-0.1.27-windows-x64.zip` 525 310 951 байт, SHA-256
-  `3645d103917b10ea26958572f99a02154de2d64aed74f6dc7de855961d3c6332`;
+  `783d7ac6648c839f2c20df7ffac45e8fbf6e7139839ebb7cd862f75d2d8645ad` (digup.exe + ocr.exe); zip
+  `DigUpPlus-0.1.27-windows-x64.zip` 525 311 030 байт, SHA-256
+  `bbad8e71580f948a2354b9ce2ed88b83e495e6995760616d3eead76d71340ec5`;
 - на 2026-12-15 (0.1.27): `python .build/swift_test.py` — 352 теста, 351 прошёл (тот же symlink-тест);
 - на 2026-12-06 (0.1.27): `python .build/swift_test.py` — 347 тестов, 346 прошли (тот же symlink-тест);
   `cargo test --locked` — 125, все прошли (прогон 2026-12-06, до этого захода с областью пропущенных папок);
