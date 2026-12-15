@@ -66,6 +66,7 @@ let groupToken = 0;
 const state = {
   query: "",
   tagTerms: [],         // the tag expression chips: [{ name, op: "and" | "or" | "not" }], left to right
+  exprExpanded: false,  // whether an expression longer than EXPR_VISIBLE chips is shown in full
   exprTotal: 0,         // section_totals["all"] of the expression: files across every kind filter
   searchKey: null,      // text, tag terms, filter and Find similar of the results on screen: a rerun keeps the ticks
   sideToken: 0,         // the side pane's tag request, so a late answer for another file is dropped
@@ -136,6 +137,8 @@ const state = {
 let debugPending = false;
 let resultSeq = 0;   // ids for the results a screen reader follows through the field
 let refreshTagBrowser = null;   // the open tag browser's repaint, when a change comes from outside its rows
+let tagCountsPending = false;   // one tag_counts request at a time
+let dragTermIndex = null;       // the expression chip being dragged
 
 // MARK: Searching
 
@@ -725,6 +728,26 @@ function cycleTagOp(index) {
   refreshTagBrowser?.();
 }
 
+/// The expression row's chip order is the expression: moving a term changes the algebra (the first `+` still becomes
+/// `∩`). Drag/drop drops the term at the target's position; Alt+←/→ moves it one chip at a time.
+function moveTagTerm(from, to, role = "expr-name") {
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from === to || from < 0 || to < 0
+      || from >= state.tagTerms.length || to >= state.tagTerms.length) return;
+  const [term] = state.tagTerms.splice(from, 1);
+  state.tagTerms.splice(to, 0, term);
+  normalizeTagTerms();
+  if (state.tagTerms.length > EXPR_VISIBLE) state.exprExpanded = true;
+  run(true);
+  refreshTagBrowser?.();
+  focusExprChip(to, role);
+}
+
+function focusExprChip(index, role = "expr-name") {
+  const chip = $expr.querySelectorAll(".expr-chip")[index];
+  const target = chip?.querySelector(`.${role}`) || chip?.querySelector(".expr-name");
+  target?.focus();
+}
+
 /// Removes one term by position; from a chip's × or Backspace the focus moves to the next chip or the field.
 function removeTagTermAt(index, moveFocus = false) {
   if (index < 0 || index >= state.tagTerms.length) return;
@@ -741,6 +764,7 @@ function removeTagTermAt(index, moveFocus = false) {
 /// "Only this tag": the expression becomes this one include term and the field is cleared, as the old tag filter did.
 function onlyTag(name) {
   state.tagTerms = [{ name, op: "and" }];
+  state.exprExpanded = false;
   state.like = null;
   state.query = "";
   $query.value = "";
@@ -756,12 +780,14 @@ function onlyTag(name) {
 function clearTag() {
   if (!state.tagTerms.length) return;
   state.tagTerms = [];
+  state.exprExpanded = false;
   run(true);
   refreshTagBrowser?.();
 }
 
 const TAG_OP_GLYPH = { and: "\u2229", or: "+", not: "\u2212" };
 const TAG_OP_WORD = { and: "Include", or: "Add", not: "Exclude" };
+const EXPR_VISIBLE = 5;   // chips shown before the row folds into "+N more"
 
 /// A file's own tag chip, a favourite, a recent or a prompt suggestion: click toggles include, Alt excludes, Shift
 /// adds (OR); double-click or the context menu's "Only this tag" shows every file with just that tag.
@@ -1286,6 +1312,8 @@ function renderExpr() {
   $expr.replaceChildren();
   $expr.hidden = !state.tagTerms.length;
   if (!state.tagTerms.length) return;
+  if (!state.tagCounts) loadTagCounts();
+  if (state.tagTerms.length <= EXPR_VISIBLE) state.exprExpanded = false;
   $expr.classList.toggle("code-ignored", isCode());
   const openMenu = (term, anchor) => {
     const index = state.tagTerms.indexOf(term);
@@ -1295,7 +1323,10 @@ function renderExpr() {
       ["Remove", () => removeTagTermAt(index, true)],
     ]);
   };
-  state.tagTerms.forEach((term, index) => {
+  const shownIndices = state.tagTerms.map((_, index) => index)
+    .slice(0, state.exprExpanded ? state.tagTerms.length : EXPR_VISIBLE);
+  for (const index of shownIndices) {
+    const term = state.tagTerms[index];
     const chip = element("span", "expr-chip");
     chip.dataset.op = term.op;
     const op = element("button", "expr-op" + (index === 0 && term.op === "and" ? " first-and" : ""));
@@ -1318,11 +1349,29 @@ function renderExpr() {
     name.setAttribute("aria-label", `${TAG_OP_WORD[term.op]} tag ${term.name}`);
     name.onclick = (event) => { event.stopPropagation(); openMenu(term, name); };
     chip.onkeydown = (event) => {
+      if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+        event.preventDefault();
+        event.stopPropagation();
+        const to = index + (event.key === "ArrowLeft" ? -1 : 1);
+        const role = event.target instanceof Element && event.target.closest(".expr-op") ? "expr-op"
+          : event.target instanceof Element && event.target.closest(".expr-remove") ? "expr-remove"
+          : event.target instanceof Element && event.target.closest(".expr-more") ? "expr-more" : "expr-name";
+        moveTagTerm(index, to, role);
+        return;
+      }
       if (event.key !== "Backspace" && event.key !== "Delete") return;
       event.preventDefault();
       event.stopPropagation();
       removeTagTermAt(index, true);
     };
+    const fileCount = tagFileCount(term.name);
+    let count = null;
+    if (fileCount != null) {
+      if (fileCount === 0) chip.classList.add("missing");
+      count = element("span", "expr-count", fileCount.toLocaleString());
+      count.title = fileCount === 0 ? "Tag no longer in the collection"
+        : `${fileCount.toLocaleString()} ${fileCount === 1 ? "file" : "files"} in the collection`;
+    }
     const more = element("button", "expr-more", "\u22EF");
     more.type = "button";
     more.title = "Only this tag or remove";
@@ -1333,9 +1382,66 @@ function renderExpr() {
     remove.title = "Remove";
     remove.setAttribute("aria-label", `Remove tag ${term.name}`);
     remove.onclick = (event) => { event.stopPropagation(); removeTagTermAt(index, true); };
-    chip.append(op, name, more, remove);
+    chip.append(op, name);
+    if (count) chip.append(count);
+    chip.append(more, remove);
+    if (state.tagTerms.length > 1) {
+      chip.draggable = true;
+      chip.classList.add("draggable");
+      chip.addEventListener("dragstart", (event) => {
+        dragTermIndex = index;
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = "move";
+          try { event.dataTransfer.setData("text/plain", String(index)); } catch {}
+        }
+        chip.classList.add("dragging");
+      });
+      chip.addEventListener("dragend", () => {
+        dragTermIndex = null;
+        for (const el of $expr.querySelectorAll(".drop-target, .dragging")) {
+          el.classList.remove("drop-target", "dragging");
+        }
+      });
+      chip.addEventListener("dragover", (event) => {
+        if (dragTermIndex == null || dragTermIndex === index) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+        for (const el of $expr.querySelectorAll(".drop-target")) {
+          if (el !== chip) el.classList.remove("drop-target");
+        }
+        chip.classList.add("drop-target");
+      });
+      chip.addEventListener("dragleave", () => chip.classList.remove("drop-target"));
+      chip.addEventListener("drop", (event) => {
+        event.preventDefault();
+        const data = event.dataTransfer?.getData("text/plain");
+        const from = dragTermIndex ?? (data && /^\d+$/.test(data) ? Number(data) : NaN);
+        dragTermIndex = null;
+        for (const el of $expr.querySelectorAll(".drop-target, .dragging")) {
+          el.classList.remove("drop-target", "dragging");
+        }
+        moveTagTerm(from, index);
+      });
+    }
     $expr.append(chip);
-  });
+  }
+  const hiddenCount = Math.max(0, state.tagTerms.length - shownIndices.length);
+  if (hiddenCount > 0) {
+    const more = element("button", "expr-expand", `+${hiddenCount} more`);
+    more.type = "button";
+    more.title = "Show the rest of the tag expression";
+    more.onclick = () => { state.exprExpanded = true; renderExpr(); $expr.querySelector(".expr-collapse")?.focus(); };
+    $expr.append(more);
+  } else if (state.tagTerms.length > EXPR_VISIBLE && state.exprExpanded) {
+    const less = element("button", "expr-collapse", "Show less");
+    less.type = "button";
+    less.onclick = () => {
+      state.exprExpanded = false;
+      renderExpr();
+      $expr.querySelector(".expr-expand")?.focus();
+    };
+    $expr.append(less);
+  }
   const total = Number(state.exprTotal || 0);
   const countText = `${total.toLocaleString()} ${total === 1 ? "file" : "files"}`;
   if (state.tagTerms[0].op === "not") {
@@ -5170,11 +5276,26 @@ function ensureTagDatalist() {
 
 function loadTagCounts(force = false) {
   if (state.tagCounts && !force) { fillTagDatalist(); return; }
+  if (tagCountsPending && !force) return;
+  tagCountsPending = true;
   ask({ op: "tag_counts" }).then((reply) => {
     state.tagCounts = reply.tags || [];
     fillTagDatalist();
+    if (state.tagTerms.length) renderExpr();
     if (tagToken() && document.activeElement === $query) showTagSuggestions(tagToken());
-  }).catch(() => {});
+  }).catch(() => {}).finally(() => { tagCountsPending = false; });
+}
+
+/// The collection count of a tag term, resolving a unique `/Name` suffix the way the backend does; null until the
+/// tag list has loaded, 0 for a tag that is no longer in the collection.
+function tagFileCount(name) {
+  if (!state.tagCounts) return null;
+  const lower = name.toLowerCase();
+  const exact = state.tagCounts.find((tag) => tag.name.toLowerCase() === lower);
+  if (exact) return exact.count;
+  const suffix = "/" + lower;
+  const matches = state.tagCounts.filter((tag) => tag.name.toLowerCase().endsWith(suffix));
+  return matches.length === 1 ? matches[0].count : 0;
 }
 
 function fillTagDatalist() {
