@@ -1140,14 +1140,19 @@ function chip(title, icon, count, selected, action, number) {
 }
 
 /// The spinner for the first results, with what the search is doing and how many seconds it has been: a bare spinner
-/// for half a minute looks like a hang. The phase comes from what the page knows (the vectors/model warming, the note
-/// `run()` sets, the shell's index activity); the seconds prove it is alive. No migration-specific states: a first
-/// start after an update is rare.
+/// for half a minute looks like a hang. The phase comes from what the page knows (the shell's index activity — checking
+/// folders, indexing — the vectors/model warming, the note `run()` sets); the seconds prove it is alive.
 function startupText() {
-  const phase = state.warming ? "Loading the meaning model"
-    : state.app.activity === "starting" ? "Starting the search"
-    : state.note ? state.note.replace(/[\s:…]+$/, "")
-    : "Searching";
+  const app = state.app || {};
+  // While the shell is checking folders or indexing, say so: a first search waiting on that work read as a hang when
+  // the spinner only said "Searching" (the footer's line is easy to miss).
+  const busy = ["starting", "syncing", "indexing", "finishing", "failed"].includes(app.activity) && app.line;
+  const parts = [];
+  if (busy) parts.push(String(app.line).replace(/[….]+$/, ""));
+  if (state.warming) parts.push("loading the meaning model");
+  else if (state.note) parts.push(state.note.replace(/[\s:…]+$/, ""));
+  else if (!busy) parts.push("Searching");
+  const phase = parts.join(" · ") || "Searching";
   const seconds = state.startupSince ? Math.max(0, Math.floor((Date.now() - state.startupSince) / 1000)) : 0;
   return `${phase}…${seconds >= 2 ? ` ${seconds} s` : ""}`;
 }
@@ -4649,7 +4654,6 @@ async function start() {
   if (info.previewWidth) setSideWidth(info.previewWidth);
   render();
   loadIndexed();
-  $query.focus();
   if (state.query) run();
   ask({ op: "prewarm" }).catch(() => {});
   if (info.debugQuery != null) debugSearch(info.debugQuery);

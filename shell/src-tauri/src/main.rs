@@ -131,6 +131,10 @@ struct Shell {
     /// The speed check is running (`measure_then_index`): indexing waits for it, so that the two don't share the
     /// processor.
     measuring: AtomicBool,
+    /// Started with a window: let the search encoder load first, then start indexing (bounded by `measure_then_index`).
+    warm_first: AtomicBool,
+    /// The search encoder finished loading (ready or unavailable): `warm_first`'s wait ends.
+    search_warm: AtomicBool,
     /// The model download was run once more after it ended without a final word (model_event).
     model_rerun: AtomicBool,
     /// Folder estimates running (setup's list): the speed check waits for them, for the same reason.
@@ -2019,8 +2023,11 @@ async fn choose_folders(app: AppHandle, window: tauri::WebviewWindow, shell: Sta
 }
 
 #[tauri::command]
-fn index_now(app: AppHandle) -> Result<(), String> {
-    start_index_now(&app)
+async fn index_now(app: AppHandle) -> Result<(), String> {
+    // Stopping a running helper takes up to two seconds; off the main thread the window keeps painting meanwhile.
+    tauri::async_runtime::spawn_blocking(move || start_index_now(&app))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -2270,6 +2277,8 @@ fn setup(app: &mut tauri::App, options: Options) -> Result<(), Box<dyn std::erro
         debug_query_sent: AtomicBool::new(false),
         quitting: AtomicBool::new(false),
         measuring: AtomicBool::new(false),
+        warm_first: AtomicBool::new(false),
+        search_warm: AtomicBool::new(false),
         model_rerun: AtomicBool::new(false),
         estimating: AtomicUsize::new(0),
         prune: AtomicBool::new(false),
@@ -2310,6 +2319,14 @@ fn setup(app: &mut tauri::App, options: Options) -> Result<(), Box<dyn std::erro
 
     // The search service starts now (the first search is then quick). The model is checked as well, but a first launch
     // waits for setup's model step before fetching anything; indexing waits for both.
+    // A window opened at start gets the search model warm before indexing takes the disk and the processor: a search
+    // made during a long catch-up sync must answer at once, not wait behind the index helper's workers.
+    let first = !shell.is_set_up();
+    let opens_window = shell.options.debug_window.is_some()
+        || (!first && !shell.options.at_login && shell.options.debug_query.is_none());
+    if opens_window {
+        shell.warm_first.store(true, Ordering::SeqCst);
+    }
     let warm = shell.clone();
     let counted = handle.clone();
     tauri::async_runtime::spawn(async move {
@@ -2326,6 +2343,9 @@ fn setup(app: &mut tauri::App, options: Options) -> Result<(), Box<dyn std::erro
                 }
             }
             changed(&counted);
+        }
+        if opens_window {
+            let _ = warm.search.ask(json!({"op": "prewarm"})).await;
         }
     });
     // A first launch chooses the model (or skips it) in setup before anything is downloaded; an install that already
@@ -2354,7 +2374,6 @@ fn setup(app: &mut tauri::App, options: Options) -> Result<(), Box<dyn std::erro
     // A first launch counts as set up from here on: it opens Settings, where the folders, the index and the model are
     // chosen, each on its own tab. There is no set-up wizard (a debug run still walks one: `--debug-setup`), and
     // nothing has to be chosen before DigUp is usable.
-    let first = !shell.is_set_up();
     if first {
         mark_set_up(&shell);
     }
@@ -4420,7 +4439,9 @@ fn set_paused(app: &AppHandle, paused: bool) {
 
 /// A problem to see in the tray's first line (the shortcut is taken…), until indexing next has news.
 fn set_status(app: &AppHandle, text: &str) {
-    if let Some(status) = app.state::<Arc<Shell>>().status_item.lock().unwrap().as_ref() {
+    // Clone out of the lock: the tray call can wait for the main thread, and the main thread may want this lock.
+    let status = app.state::<Arc<Shell>>().status_item.lock().unwrap().clone();
+    if let Some(status) = status {
         let _ = status.set_text(text);
     }
 }
@@ -4430,27 +4451,32 @@ fn changed(app: &AppHandle) {
     let shell = app.state::<Arc<Shell>>().inner().clone();
     let snapshot = shell.snapshot();
     let folders = !shell.folders().is_empty();
-    if let Some(status) = shell.status_item.lock().unwrap().as_ref() {
+    // The mutexes are released before the tray and menu calls: those can wait for the main thread, and the main thread
+    // itself calls `changed` at the end of Index Now — holding a lock across the call deadlocked the window when an
+    // index event landed at the same moment.
+    let status = shell.status_item.lock().unwrap().clone();
+    if let Some(status) = status {
         let _ = status.set_text(snapshot["line"].as_str().unwrap_or_default());
     }
-    if let Some(index) = shell.index_item.lock().unwrap().as_ref() {
+    let index = shell.index_item.lock().unwrap().clone();
+    if let Some(index) = index {
         let _ = index.set_enabled(snapshot["canIndexNow"] == true);
     }
-    if let Some(pause) = shell.pause_item.lock().unwrap().as_ref() {
+    let pause = shell.pause_item.lock().unwrap().clone();
+    if let Some(pause) = pause {
         let _ = pause.set_text(if snapshot["paused"] == true { "Resume Indexing" } else { "Pause Indexing" });
         let _ = pause.set_enabled(folders);
     }
     // The ring when it moves a step, the bars when paused.
     let look = tray_icon::Look::new(snapshot["progress"].as_f64(), snapshot["paused"] == true);
-    let mut shown = shell.tray_look.lock().unwrap();
-    if shown.is_some() && *shown != Some(look) && tray_host_present(&shell) {
+    let shown = *shell.tray_look.lock().unwrap();
+    if shown.is_some() && shown != Some(look) && tray_host_present(&shell) {
         if let Some(tray) = app.tray_by_id("digup") {
             if tray.set_icon(Some(tray_icon::image(look))).is_ok() {
-                *shown = Some(look);
+                *shell.tray_look.lock().unwrap() = Some(look);
             }
         }
     }
-    drop(shown);
     let _ = app.emit("state", snapshot);
 }
 
@@ -4490,6 +4516,13 @@ fn tray_host_present(shell: &Shell) -> bool {
 fn search_event(app: &AppHandle, event: Value) {
     if cfg!(debug_assertions) {
         println!("search: {event}");
+    }
+    // The encoder's load is what a first search waits on; its end (ready, or unavailable: no model) releases the
+    // startup wait in `measure_then_index` that keeps indexing from starving it.
+    if event["event"] == "encoder" && matches!(event["state"].as_str(), Some("ready" | "unavailable")) {
+        if let Some(shell) = app.try_state::<Arc<Shell>>() {
+            shell.search_warm.store(true, Ordering::SeqCst);
+        }
     }
     if event["event"] == "ready" {
         if let Some(index) = event["index"].as_str() {
@@ -4832,6 +4865,21 @@ fn measure_then_index(app: &AppHandle) {
     // A Mac times itself without the model (Metal, and Vision for the OCR that indexing runs there).
     if cfg!(target_os = "macos") {
         return run_index(app);
+    }
+    // The window opened at start: let the search encoder come up first (a few seconds), so a search made during the
+    // startup sync answers at once instead of waiting behind the index helper's workers. The wait is short and bounded,
+    // so a broken or unavailable model can't hold indexing.
+    if shell.warm_first.swap(false, Ordering::SeqCst) {
+        let app = app.clone();
+        let shell = shell.clone();
+        std::thread::spawn(move || {
+            let waiting = Instant::now();
+            while !shell.search_warm.load(Ordering::SeqCst) && waiting.elapsed() < Duration::from_secs(15) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            measure_then_index(&app);
+        });
+        return;
     }
     // Nothing to ask: starting the helper would only load llama.cpp's backends to be told the check stands (every
     // launch did that). The helper's own `--if-needed` stays the authority for everything this can't judge.
