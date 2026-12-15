@@ -3111,10 +3111,13 @@ function home() {
     example.onclick = () => setQuery(text);
     examples.append(example);
   }
+  const allTags = element("button", "button home-tags", "All tags\u2026");
+  allTags.title = "Browse every tag: filter, rename or delete, without a search";
+  allTags.onclick = () => tagBrowser();
   box.append(brandMark(), element("h1", "", "Describe it. Dig it up."),
              element("p", "", "Type what you remember in the search field above: what's in it, what it looks or sounds "
                      + "like, or words from it."),
-             element("div", "try", "TRY"), examples, about());
+             allTags, element("div", "try", "TRY"), examples, about());
   box.onmousedown = (event) => { if (!event.target.closest("button")) event.preventDefault(); };
   box.onclick = (event) => { if (!event.target.closest("button")) $query.focus(); };
   return box;
