@@ -1395,6 +1395,8 @@ function renderExpr() {
       // never moved the row. A short movement stays a click (operator/name/× keep working); past it the chip drags.
       chip.addEventListener("mousedown", (event) => {
         if (event.button !== 0) return;
+        // The operator, options and remove buttons are controls, not grips: clicking them must never turn into a drag.
+        if (event.target instanceof Element && event.target.closest(".expr-op, .expr-more, .expr-remove")) return;
         const startX = event.clientX, startY = event.clientY;
         let dragging = false;
         const clear = () => {

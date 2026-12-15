@@ -150,8 +150,10 @@ svg { display: block; }
 .expr.code-ignored .expr-chip, .expr.code-ignored .expr-total { opacity: 0.5; }
 .expr-chip { display: inline-flex; align-items: center; height: 24px; padding: 0 4px 0 2px; border-radius: 99px;
              background: var(--fill); font-size: 12px; font-weight: 500; }
-.expr-chip.draggable, .expr-chip.draggable button { cursor: grab; }
-.expr-chip.dragging, .expr-chip.dragging button { cursor: grabbing; }
+.expr-chip.draggable { cursor: grab; }
+.expr-chip.draggable .expr-name, .expr-chip.draggable .expr-grip, .expr-chip.draggable .expr-count { cursor: grab; }
+.expr-chip.draggable .expr-op, .expr-chip.draggable .expr-more, .expr-chip.draggable .expr-remove { cursor: pointer; }
+.expr-chip.dragging, .expr-chip.dragging * { cursor: grabbing; }
 .expr-chip.dragging { opacity: 0.45; }
 .expr-grip { font-size: 10px; line-height: 1; letter-spacing: -1px; color: var(--tertiary); padding: 0 2px 0 1px;
              user-select: none; }
