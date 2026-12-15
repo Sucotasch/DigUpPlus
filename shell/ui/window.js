@@ -3111,13 +3111,10 @@ function home() {
     example.onclick = () => setQuery(text);
     examples.append(example);
   }
-  const allTags = element("button", "button home-tags", "All tags\u2026");
-  allTags.title = "Browse every tag: filter, rename or delete, without a search";
-  allTags.onclick = () => tagBrowser();
   box.append(brandMark(), element("h1", "", "Describe it. Dig it up."),
              element("p", "", "Type what you remember in the search field above: what's in it, what it looks or sounds "
                      + "like, or words from it."),
-             allTags, element("div", "try", "TRY"), examples, about());
+             element("div", "try", "TRY"), examples, about());
   box.onmousedown = (event) => { if (!event.target.closest("button")) event.preventDefault(); };
   box.onclick = (event) => { if (!event.target.closest("button")) $query.focus(); };
   return box;
@@ -3248,25 +3245,54 @@ function centered(...children) {
 
 let playing = null;   // the audio of the selected result, while it plays
 
+function previewAvailable() {
+  return state.hasResults && !state.codePhase && Boolean(state.query.trim() || hasTagFilter()) && Boolean(selectedHit());
+}
+
+function syncTagBrowserCloseLabels() {
+  const label = previewAvailable() ? "Back to preview" : "Hide tags";
+  for (const button of $side.querySelectorAll(".tag-close")) button.textContent = label;
+}
+
+function pinAutoSide() {
+  if (state.sideMode !== "auto") return;
+  state.sideMode = "tags";
+  updatePreviewButton();
+  syncTagBrowserCloseLabels();
+}
+
 function renderSide() {
   // The tag browser owns the right column until it is closed (Esc or Back): a selection change or a page append must
   // not replace it with the preview under the person's hands.
   if (state.sideMode === "tags") {
     $side.hidden = !state.showsPreview;
     $splitter.hidden = $side.hidden;
+    syncTagBrowserCloseLabels();
     return;
+  }
+  const shown = state.hasResults && !state.codePhase && (state.query.trim() || hasTagFilter());
+  const hit = shown ? selectedHit() : null;
+  // With no preview to show (home, reset or an empty search), the side column shows the tag browser by default. As
+  // soon as a preview is available it returns; interacting with the auto-shown browser pins it as explicit ("tags").
+  if (state.sideMode === "auto") {
+    $side.hidden = !state.showsPreview;
+    $splitter.hidden = $side.hidden;
+    if (!state.showsPreview || !hit) return;
+    state.sideMode = "preview";
+    updatePreviewButton();
   }
   stopPlaying();
   // The tag field is rebuilt with the pane; a half-typed tag and its caret stay where they were.
   const active = document.activeElement;
   const typing = active?.classList?.contains("tag-input")
     ? { value: active.value, start: active.selectionStart, end: active.selectionEnd } : null;
-  const shown = state.hasResults && !state.codePhase && (state.query.trim() || hasTagFilter());
-  const hit = shown ? selectedHit() : null;
   $side.hidden = !state.showsPreview || !hit;
   $splitter.hidden = $side.hidden;
   $side.replaceChildren();
-  if (!hit) return;
+  if (!hit) {
+    if (state.showsPreview) openTagBrowser("auto");
+    return;
+  }
   $side.append(previewPicture(hit), facts(hit), tagsBlock(hit));
   // The words OCR read on the picture (or the scanned page), under the facts: open in the OCR filter, behind a
   // one-line "show" everywhere else. Nothing for a file whose folder didn't ask for them.
@@ -4601,8 +4627,10 @@ $modal.onmousedown = (event) => { if (event.target === $modal && !state.busy) cl
 
 function updatePreviewButton() {
   const button = $("toggle-preview");
+  const tagsPanel = state.sideMode === "tags" || state.sideMode === "auto" || !previewAvailable();
+  const what = tagsPanel ? "Tags" : "Preview";
   button.setAttribute("aria-pressed", String(state.showsPreview));
-  button.title = state.showsPreview ? "Hide Preview" : "Show Preview";
+  button.title = state.showsPreview ? `Hide ${what}` : `Show ${what}`;
   button.setAttribute("aria-label", button.title);
 }
 
@@ -4631,7 +4659,7 @@ document.addEventListener("keydown", (event) => {
       hideMenu();
       return;
     }
-    if (state.sideMode === "tags" && !$side.hidden) {
+    if ((state.sideMode === "tags" || state.sideMode === "auto") && !$side.hidden) {
       event.preventDefault();
       closeTagBrowser();
       return;
@@ -5425,16 +5453,31 @@ async function tagSelected(mode = "add") {
 /// Every tag in the connected collection, in the right column instead of a sheet over the results: search, tree,
 /// counts and sources, and a row that both filters and holds the edit actions. A click adds the tag to the filter (a
 /// second click takes it out); Rename and Delete live in the row's ⋯ menu.
-async function tagBrowser() {
-  if (state.sideMode === "tags" && $side.querySelector(".tag-browser")) {
-    if (!state.showsPreview) { state.showsPreview = true; updatePreviewButton(); }
+function tagBrowser() {
+  return openTagBrowser("tags");
+}
+
+/// The tag browser in the right column. "tags" is the explicit browser (Manage, More → Tags…, + Tags…): it stays
+/// until Back/Esc. "auto" is the default column when no preview exists; opening a preview returns to it, while a
+/// mousedown in the panel pins it as explicit so clicking several tags keeps it open.
+async function openTagBrowser(mode = "tags") {
+  const sideMode = mode === "auto" ? "auto" : "tags";
+  if (sideMode === "tags" && state.sideMode === "tags" && $side.querySelector(".tag-browser")) {
+    if (!state.showsPreview) state.showsPreview = true;
+    updatePreviewButton();
     $side.hidden = false;
     $splitter.hidden = false;
     $side.querySelector(".tag-input")?.focus();
     return;
   }
-  state.sideMode = "tags";
-  if (!state.showsPreview) { state.showsPreview = true; updatePreviewButton(); }
+  if (sideMode === "auto" && state.sideMode === "auto" && $side.querySelector(".tag-browser")) {
+    $side.hidden = !state.showsPreview;
+    $splitter.hidden = $side.hidden;
+    return;
+  }
+  state.sideMode = sideMode;
+  if (sideMode === "tags" && !state.showsPreview) state.showsPreview = true;
+  updatePreviewButton();
   stopPlaying();
   const token = ++state.browserToken;
   let tags = [];
@@ -5442,16 +5485,20 @@ async function tagBrowser() {
     tags = (await ask({ op: "tag_counts" })).tags || [];
   } catch (error) {
     state.sideMode = "preview";   // the preview keeps its pane if the counts can't come in
+    updatePreviewButton();
     failed(error);
     return;
   }
-  if (token !== state.browserToken || state.sideMode !== "tags") return;
+  if (token !== state.browserToken || state.sideMode !== sideMode) return;
   const box = element("div", "tag-browser");
   box.setAttribute("role", "region");
   box.setAttribute("aria-label", "All tags");
+  box.addEventListener("mousedown", pinAutoSide);
+  box.addEventListener("focusin", pinAutoSide);
   const head = element("div", "tag-browser-head");
   head.append(element("h2", "", "Tags"));
-  const back = element("button", "link", "Back to preview");
+  const backText = previewAvailable() ? "Back to preview" : "Hide tags";
+  const back = element("button", "link tag-close", backText);
   back.title = "Close the tag browser (Esc)";
   back.onclick = () => closeTagBrowser();
   head.append(back);
@@ -5698,28 +5745,33 @@ async function tagBrowser() {
       if (restoredTerms) run(true); else renderSide();
     } catch (error) { failed(error); }
   };
-  const close = element("button", "primary", "Back to preview");
+  const close = element("button", "primary tag-close", backText);
   close.onclick = () => closeTagBrowser();
   actions.append(undo, close);
   box.append(list, actions);
   $side.replaceChildren(box);
-  $side.hidden = false;
-  $splitter.hidden = false;
+  $side.hidden = !state.showsPreview;
+  $splitter.hidden = $side.hidden;
   refreshTagBrowser = fill;
   fill();
-  search.focus();
+  // The automatic panel on the start screen must not take the keyboard: typing belongs in the search field only
+  // after a click/Tab. Explicit openings (Manage, More → Tags…, + Tags…) focus the tag filter.
+  if (sideMode === "tags" && state.showsPreview) search.focus();
 }
 
-/// Back from the tag browser to the selected file's preview; Esc does the same.
+/// Back from the tag browser to the selected file's preview; Esc does the same. With no preview to go back to the
+/// side column is hidden instead (the eye/toggle button shows it again).
 function closeTagBrowser() {
-  if (state.sideMode !== "tags") return;
+  if (state.sideMode !== "tags" && state.sideMode !== "auto") return;
   state.sideMode = "preview";
   refreshTagBrowser = null;
+  if (!previewAvailable()) state.showsPreview = false;
+  updatePreviewButton();
   renderSide();
   // The panel that had the keyboard is gone: give it back to the preview's Manage link, or the search field.
   const manage = $side.querySelector(".tags-head .link");
   if (manage) manage.focus();
-  else if (!document.activeElement?.isConnected) $query.focus();
+  else $query.focus();
 }
 
 /// The tags a person uses most: favorites are chosen explicitly, recent ones move to the front when used. They are a

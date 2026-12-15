@@ -739,7 +739,6 @@ svg { display: block; }
 }
 .button.primary { background: var(--accent); color: white; border-color: transparent; }
 .button:active { filter: brightness(0.92); }
-.home-tags { margin-top: 14px; }
 
 .spinner {
   width: 18px;
