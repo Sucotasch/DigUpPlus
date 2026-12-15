@@ -1333,7 +1333,7 @@ function renderExpr() {
     const grip = element("span", "expr-grip", "\u22ee\u22ee");
     grip.setAttribute("aria-hidden", "true");
     grip.title = "Drag to change the order (or Alt+Left/Right)";
-    const op = element("button", "expr-op" + (index === 0 && term.op === "and" ? " first-and" : ""));
+    const op = element("button", "expr-op");
     op.type = "button";
     op.innerHTML = `<span class="glyph">${TAG_OP_GLYPH[term.op]}</span>`;
     op.title = index === 0 ? "Switch between include and exclude"

@@ -167,8 +167,6 @@ svg { display: block; }
 .expr-op, .expr-more, .expr-remove { border: 0; background: none; color: inherit; font: inherit; line-height: 1;
                                        padding: 0; display: grid; place-items: center; border-radius: 50%; }
 .expr-op { width: 18px; height: 18px; font-size: 12px; font-weight: 700; background: var(--fill-strong); }
-.expr-op.first-and .glyph { opacity: 0; }
-.expr-op.first-and:hover .glyph, .expr-op.first-and:focus-visible .glyph { opacity: 1; }
 .expr-op:hover, .expr-more:hover, .expr-remove:hover { background: var(--fill-strong); }
 .expr-op:focus-visible, .expr-more:focus-visible, .expr-remove:focus-visible, .expr-name:focus-visible,
 .expr-add:focus-visible, .expr-clear:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
