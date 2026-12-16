@@ -63,6 +63,9 @@ import Foundation
 ///     request). Videos use stored video fingerprints when `video_difference`/`duration_tolerance` match; `scan_videos`
 ///     starts the background scan for videos lacking a fingerprint, and `video_pending`/`video_working` report its
 ///     progress. `pictures`/`videos` limit which kinds are grouped (default true).
+///   {"op":"video_fingerprints","scan":true} → {"total":n,"fingerprinted":n,"pending":n,"working":bool,
+///     "failed":n}: counts the connected collection's videos and, with `scan`, computes missing video duplicate
+///     fingerprints in the background (drained on the next call, so no second SQLite writer is opened).
 ///   {"op":"reload"}                           → {"ok":true,"vectors":n,"code_vectors":n}: after indexing changed the index
 ///   {"op":"picture_changed","path":…,"size":n,"mtime":n,"before":{"width":n,"height":n},
 ///     "after":{"width":n,"height":n},"rotate":n,"flip":"horizontal|vertical"}
@@ -1015,6 +1018,26 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             }
             return ["groups": filterGroups(hitGroups, to: allowed), "computed": computed, "pending": pending,
                     "video_pending": videoPending, "video_working": videoWorking, "video_failed": failed]
+        case "video_fingerprints":
+            drainVideoFingerprintResults(into: store)
+            let scan = request["scan"] as? Bool == true
+            let videos = try store.videoFiles().filter {
+                FolderSelection.isSearched($0.path, folders: roots, skipped: skipped)
+            }
+            let present = Set(videos.compactMap { $0.videoFingerprint == nil ? nil : $0.path })
+            videoFingerprintLock.lock()
+            let failedIds = videoFingerprintFailed
+            let wasWorking = videoFingerprintWorking
+            videoFingerprintLock.unlock()
+            let missing = videos.filter { $0.videoFingerprint == nil && !failedIds.contains($0.id) }
+            if scan, !missing.isEmpty, !wasWorking {
+                startVideoFingerprints(missing.map { (id: $0.id, path: $0.path) })
+            }
+            videoFingerprintLock.lock()
+            let working = videoFingerprintWorking
+            videoFingerprintLock.unlock()
+            return ["total": videos.count, "fingerprinted": present.count, "pending": missing.count,
+                    "working": working, "failed": videos.filter { failedIds.contains($0.id) }.count]
         case "status":
             var reply: [String: Any] = ["encoder": encoderState, "vectors": searcher.vectorsLoaded ? searcher.vectorCount : 0,
                                         "code_vectors": codeSearcher?.vectorsLoaded == true ? codeSearcher!.vectorCount : 0,

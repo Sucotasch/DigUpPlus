@@ -141,6 +141,8 @@ struct Shell {
     estimating: AtomicUsize,
     /// A folder was taken out: the next index helper drops its files from the index (`--prune`).
     prune: AtomicBool,
+    /// One video-duplicate-fingerprint backfill loop at a time (the bottom status follows it).
+    video_scan: AtomicBool,
     logs: PathBuf,
 }
 
@@ -660,7 +662,7 @@ fn showable_folder(shell: &Shell, path: &str) -> bool {
 /// through `file_operation`, which takes `index_move` and tells the watcher its echo; `file_op` here was a second,
 /// unguarded way to move or delete rows.
 const ASK_OPS: &[&str] = &["search", "embed_ahead", "text", "render", "thumbs", "segment_thumbs", "prewarm", "status", "summaries",
-    "visual_groups", "tags", "tag_counts",
+    "visual_groups", "video_fingerprints", "tags", "tag_counts",
     // The People window's questions, named one by one: a new `faces_*` op does not become reachable by its prefix.
     "faces_status", "faces_groups", "faces_group", "faces_people", "faces_group_exclude", "faces_bans",
     "faces_clear_bans", "faces_clear_ban", "faces_assign", "faces_ungrouped", "faces_suggestions", "faces_person",
@@ -1875,6 +1877,7 @@ fn set_lookalike(app: AppHandle, shell: State<'_, Arc<Shell>>, groups: bool, eve
         lookalike_json(&settings)
     };
     let _ = app.emit("lookalike", answer.clone());
+    if answer["videos"] == true { start_video_scan(&app); }
     Ok(answer)
 }
 
@@ -2320,6 +2323,7 @@ fn setup(app: &mut tauri::App, options: Options) -> Result<(), Box<dyn std::erro
         model_rerun: AtomicBool::new(false),
         estimating: AtomicUsize::new(0),
         prune: AtomicBool::new(false),
+        video_scan: AtomicBool::new(false),
         logs,
     });
     app.manage(shell.clone());
@@ -2527,6 +2531,47 @@ fn may_index(shell: &Shell) -> bool {
 /// machine (`helper::IndexService::index_now`). It runs while paused or outside the hours too, since the person asked;
 /// the schedule and Pause apply again once this helper ends. That is `manual_indexing`, which also keeps the hours
 /// watcher from stopping the run.
+/// Reads missing video duplicate fingerprints in the background (when the video grouping setting is on), reporting
+/// progress to the bottom status line/tray. Index Now and startup/idle call it; the window's Video view also starts
+/// it through `visual_groups`, so a person never has to press a "Group the rest" link to enable grouping.
+fn start_video_scan(app: &AppHandle) {
+    let shell = app.try_state::<Arc<Shell>>().map(|state| state.inner().clone());
+    let Some(shell) = shell else { return };
+    if !shell.model_ready() || !shell.settings.lock().unwrap().lookalike_videos.unwrap_or(true) { return; }
+    if shell.video_scan.swap(true, Ordering::SeqCst) { return; }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        loop {
+            if shell.quitting.load(Ordering::SeqCst)
+                || !shell.settings.lock().unwrap().lookalike_videos.unwrap_or(true) { break; }
+            let reply = match tauri::async_runtime::block_on(
+                shell.search.ask(json!({"op": "video_fingerprints", "scan": true}))) {
+                Ok(reply) => reply,
+                Err(_) => break,
+            };
+            let total = reply["total"].as_u64().unwrap_or(0);
+            let done = reply["fingerprinted"].as_u64().unwrap_or(0);
+            let pending = reply["pending"].as_u64().unwrap_or(0);
+            let working = reply["working"].as_bool() == Some(true);
+            {
+                let mut status = shell.status.lock().unwrap();
+                status.video_fingerprints_total = total;
+                status.video_fingerprints_done = done;
+                status.video_fingerprints_working = working;
+            }
+            changed(&app);
+            if !working && pending == 0 { break; }
+            std::thread::sleep(Duration::from_millis(700));
+        }
+        {
+            let mut status = shell.status.lock().unwrap();
+            status.video_fingerprints_working = false;
+        }
+        shell.video_scan.store(false, Ordering::SeqCst);
+        changed(&app);
+    });
+}
+
 fn start_index_now(app: &AppHandle) -> Result<(), String> {
     let shell = app.state::<Arc<Shell>>().inner().clone();
     if shell.folders().is_empty() && shell.code_folders().is_empty() {
@@ -2551,6 +2596,8 @@ fn start_index_now(app: &AppHandle) -> Result<(), String> {
     let _moving = shell.index_move.lock().unwrap_or_else(|error| error.into_inner());
     shell.index.index_now(&shell.index_launch_checking_all())
         .map_err(|error| format!("Indexing couldn't start: {error}"))?;
+    // Index Now also fills the missing duplicate-video fingerprints (when that grouping setting is on).
+    start_video_scan(app);
     // A half-minute hours tick can't cancel what was just started: this run is the ask, until it ends.
     shell.manual_indexing.store(true, Ordering::SeqCst);
     {
@@ -4644,6 +4691,7 @@ fn index_event(app: &AppHandle, event: Value) {
             shell.manual_indexing.store(false, Ordering::SeqCst);
             held_now(app);
             reload(app, true);
+            start_video_scan(app);
             // A debug run through setup searches once the first index is in.
             if let Some(query) = &shell.options.debug_query {
                 if shell.options.debug_setup && !shell.debug_query_sent.swap(true, Ordering::SeqCst) {
@@ -4950,6 +4998,7 @@ fn speed_check_settled(index: &std::path::Path) -> bool {
 /// the index; estimates on Linux and Windows go by it until indexing has measured enough itself), then indexing.
 fn measure_then_index(app: &AppHandle) {
     let shell = app.state::<Arc<Shell>>().inner().clone();
+    start_video_scan(app);
     // A Mac times itself without the model (Metal, and Vision for the OCR that indexing runs there).
     if cfg!(target_os = "macos") {
         return run_index(app);
@@ -5076,6 +5125,7 @@ mod tests {
         assert!(crate::ASK_OPS.contains(&"search"));
         assert!(crate::ASK_OPS.contains(&"render"));
         assert!(crate::ASK_OPS.contains(&"visual_groups"));
+        assert!(crate::ASK_OPS.contains(&"video_fingerprints"));
     }
 
     #[test]

@@ -41,6 +41,10 @@ pub struct Status {
     pub unreadable: Vec<String>,
     /// The speed check before the first index is running.
     pub measuring: bool,
+    /// Video duplicate-fingerprint backfill in the background (Index Now / automatic), for the bottom status line.
+    pub video_fingerprints_total: u64,
+    pub video_fingerprints_done: u64,
+    pub video_fingerprints_working: bool,
     /// Indexing is paused (Pause Indexing): nothing is read until it's resumed; search goes on.
     pub paused: bool,
     /// Outside the set hours (Settings → Folders): when they begin ("01:00").
@@ -57,7 +61,8 @@ impl Default for Status {
         Status {
             activity: Activity::default(), files: 0, searchable: 0, pending: 0, unfinished: 0, missing: Vec::new(),
             left_out: Value::Null, empty_roots: Vec::new(), unreadable: Vec::new(), measuring: false, paused: false,
-            held_until: None, last_sync: None, watching: true,
+            held_until: None, last_sync: None, watching: true, video_fingerprints_total: 0,
+            video_fingerprints_done: 0, video_fingerprints_working: false,
         }
     }
 }
@@ -153,6 +158,11 @@ impl Status {
         }
         if self.measuring {
             return "Checking this computer's speed…".into();
+        }
+        if self.video_fingerprints_working && self.video_fingerprints_total > 0
+            && !matches!(self.activity, Activity::Indexing { .. } | Activity::Finishing { .. } | Activity::Scanning) {
+            return format!("Reading video fingerprints · {} of {}",
+                           number(self.video_fingerprints_done), number(self.video_fingerprints_total));
         }
         match self.activity {
             // Held or paused, no index helper runs to say it has started: what's indexed stands.
@@ -338,6 +348,9 @@ mod tests {
         assert_eq!(status.line(true, &json!({"state": "unavailable"})), "Model folder unavailable — open Settings → Storage");
         assert_eq!(status.caveat(&json!({"state": "missing"})).as_deref(),
                    Some("Matching words only: the model isn't available"));
+        let fingerprints = Status { video_fingerprints_total: 3, video_fingerprints_done: 1,
+                                   video_fingerprints_working: true, ..Status::default() };
+        assert_eq!(fingerprints.line(true, &ready), "Reading video fingerprints · 1 of 3");
         assert_eq!(status.line(true, &json!({"state": "downloading", "bytes": 432.0, "total": 865.0})),
                    "Downloading the model · 49%");
         status.apply(&json!({"event": "sync", "new": 306, "files": 306, "searchable": 0, "pending": 306}));

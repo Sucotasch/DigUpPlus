@@ -1098,12 +1098,15 @@ async function refreshGroups(scan = false) {
   const generation = state.generation;
   const before = state.groups;
   const kinds = groupRequestKinds();
+  // Video grouping is on by default: computing missing duplicate fingerprints starts in the background by itself,
+  // never behind a "Group the rest" link. Pictures keep the old manual backfill for indexes from schema 7.
+  const scanning = Boolean(scan) || kinds.videos;
   try {
     // The whole connected collection, not just the loaded page: a group whose other members the query did not rank
     // is still one result, and its extras travel with it.
     const reply = await ask({ op: "visual_groups", all: true, difference: state.groupDifference,
                               video_difference: state.groupVideoDifference, duration_tolerance: 0.05,
-                              pictures: kinds.pictures, videos: kinds.videos, scan_videos: Boolean(scan),
+                              pictures: kinds.pictures, videos: kinds.videos, scan_videos: scanning,
                               ...(state.tagTerms.length ? { tag_expression: state.tagTerms } : {}) });
     if (generation !== state.generation || token !== groupToken) return;
     rebuildRank();
@@ -1132,7 +1135,7 @@ async function refreshGroups(scan = false) {
     state.groupVideoPending = reply.video_pending ?? 0;
     state.groupVideoWorking = reply.video_working === true;
     state.groupVideoFailed = reply.video_failed ?? 0;
-    if (state.groupVideoWorking || (scan && state.groupVideoPending > 0)) {
+    if (state.groupVideoWorking || (scanning && state.groupVideoPending > 0)) {
       groupPoll = setTimeout(() => { groupPoll = null; refreshGroups(true); }, 700);
     }
   } catch {
@@ -1273,8 +1276,11 @@ function renderGroups() {
   const groups = resultGroups();
   const folded = groups.reduce((sum, group) => sum + (groupOpen(group) ? 0 : group.length - 1), 0);
   const chosen = groups.reduce((sum, group) => sum + group.filter((path) => state.selected.has(path)).length, 0);
-  const pending = state.groupingPending + state.groupVideoPending;
-  const working = state.groupVideoWorking;
+  // Video fingerprints are prepared automatically in the background and their progress lives in the bottom status
+  // line/tray; the group line shows only result counts (or that it is checking). Pictures keep the old manual
+  // "Group the rest" backfill for indexes made before schema 7.
+  const pending = video ? 0 : state.groupingPending;
+  const working = video && state.groupVideoWorking;
   const [one, many] = video ? ["video", "videos"]
     : state.filter === null ? ["file", "files"] : ["picture", "pictures"];
   const noFingerprint = `${pending.toLocaleString()} ${pending === 1 ? `${one} has` : `${many} have`} no fingerprint yet`;
@@ -1285,21 +1291,17 @@ function renderGroups() {
         + (state.onlyGroups ? " · groups only" : "")
         + (chosen ? ` · ${chosen.toLocaleString()} chosen` : "")
         + (pending ? ` · ${pending.toLocaleString()} without a fingerprint` : "")
-      : working ? `Fingerprinting ${many}…`
+      : working ? "Checking duplicate videos…"
       : pending ? noFingerprint
       : video ? "No duplicate videos grouped" : "No look-alikes grouped";
   $("groups-count").title = chosen ? (video
     ? "Alt+click a video to clear its duplicate group's selection"
     : "Alt+click a picture to clear its look-alike group's selection")
     : state.groupVideoFailed ? `${state.groupVideoFailed.toLocaleString()} ${state.groupVideoFailed === 1 ? "video" : "videos"} couldn't be read` : "";
-  // An index made before schema 7/22 has no fingerprints for some files: the button reads them and groups them now,
-  // once, instead of folding rows under the person while they browse. Video fingerprints run in the background.
-  $("groups-more").hidden = !on || (!pending && !working);
-  $("groups-more").disabled = working;
-  $("groups-more").textContent = working ? "Reading video frames…" : "Group the rest";
-  $("groups-more").title = working
-    ? `${pending.toLocaleString()} ${pending === 1 ? one : many} still without a fingerprint`
-    : `${pending.toLocaleString()} ${pending === 1 ? `${one} has` : `${many} have`} no fingerprint yet`;
+  $("groups-more").hidden = video || !on || !pending;
+  $("groups-more").disabled = false;
+  $("groups-more").textContent = "Group the rest";
+  $("groups-more").title = `${pending.toLocaleString()} ${pending === 1 ? `${one} has` : `${many} have`} no fingerprint yet`;
   $("groups-expand").hidden = !groups.length || !on;
   $("groups-expand").textContent = anyGroupOpen() ? "Collapse all" : "Expand all";
   // The controls say what the window is doing; the context names the kind, its difference and its presets.
@@ -4704,8 +4706,11 @@ $("group-only").onchange = () => {
 let groupTyping = null;   // ms after the last keystroke until the difference is applied
 $("group-difference").oninput = () => {
   const field = $("group-difference");
-  const value = Number(field.value);
-  if (field.value.trim() === "" || !Number.isFinite(value) || value < 0 || value > 50) return;
+  const entered = Number(field.value);
+  if (field.value.trim() === "" || !Number.isFinite(entered)) return;
+  // Above 50% pHash bits are effectively random (unrelated videos ~51%): clamp visibly instead of silently ignoring.
+  const value = Math.min(50, Math.max(0, entered));
+  if (value !== entered) field.value = value;
   clearTimeout(groupTyping);
   groupTyping = setTimeout(() => setDifference(value), 250);
 };
