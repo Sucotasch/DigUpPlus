@@ -32,7 +32,7 @@ reads the pictures, PDFs, documents, recordings and videos in them. Then describ
 words, and it finds the match, whatever kind of file it is.
 
 **Contents:** [This fork vs upstream](#this-fork-vs-upstream) · [What you can find](#what-you-can-find) ·
-[Private](#private) · [Install](#install) · [Using it](#using-it) · [What it reads](#what-it-reads) ·
+[Tags](#tags) · [Video](#video) · [Private](#private) · [Install](#install) · [Using it](#using-it) · [What it reads](#what-it-reads) ·
 [Code](#code) · [Agents](#agents) · [How it works](#how-it-works) · [For scripts](#for-scripts) ·
 [Build from source](#build-from-source) · [FAQ](#faq) · [Contributing](#contributing) · [Thanks](#thanks) ·
 [License](#license)
@@ -59,12 +59,21 @@ here. What this fork changes is what surrounds the engine:
   difference in percent (on the line, and in Settings) says how close two pictures must be. A normal search is unchanged.
   **Duplicate videos join the same line in the Video chip:** videos with the same sampled frames and length within 5%
   fold the same way (a trailer or short clip never joins the full film), with a 22% frame difference and a 14%
-  close-copy preset; missing video fingerprints are read in the background from the line's *Group the rest* button.
+  close-copy preset. Missing video fingerprints are computed automatically in the background (at startup, while
+  indexing is idle, and on **Index Now**), with progress in the bottom status line and tray; Difference accepts
+  0–50% and visibly clamps larger values to 50%.
+- **Folder rules that behave like a tree.** **Rules…** opens **Subfolders** first: a lazy, paged, filterable tree
+  where each folder has its own checkmark and can have its own rule; explicit choices and own rules on a folder always
+  beat the choices and rules above it. A subfolder rule opens prefilled with what it inherits, and **Use parent's
+  rule** / **use parent** returns to inheritance. A thousand sibling folders do not become one endless page.
+- **Tags with expressions.** Exact tags from your own labels, people, embedded metadata and AI prompts; a tag browser
+  with hierarchy, sources, favorites, rename/merge, delete and undo; and a filter row with `∩` include, `+` union and
+  `−` exclude, evaluated left to right. See [Tags](#tags).
 - **A large look on hover.** Rest the pointer on a picture for a moment and it comes up at close to its own size, up to
   the window, with the file's name, kind, date, size and folder along the top, without changing the selection or taking a
-  click; the pointer alone decides, and moving on puts it away. On a **folded** look-alike group the wheel over that
-  picture turns through the group's copies (`3 of 17`) without opening it; once the group is open, each copy is its own
-  card and the wheel is the list's. A PDF comes up as its page and a book as its passage, and the wheel turns through
+  click; the pointer alone decides, and moving on puts it away. On a **folded** look-alike group — pictures or duplicate
+  videos — the wheel over that card turns through the group's members (`3 of 17`) without opening it; once the group is
+  open, each copy is its own card and the wheel is the list's. A PDF comes up as its page and a book as its passage, and the wheel turns through
   them (`Page 3 of 321`, `Part 35 of 576`); a video peeks as a player at its matched moment — it starts muted, with the
   usual video controls and the sound a click away, **Pin** keeps it up while the pointer moves, and **Save frame** takes
   the frame; the table's rows peek the same way. Space shows the selected result over the whole window — on a picture it
@@ -188,6 +197,109 @@ shows the tags that matched — no decoding, no waiting.
 Rules on a folder: which kinds it holds, the **Images**/**OCR** pair for pictures and the **Documents**/**OCR
 Documents** pair for PDFs, recordings by tags or by sound, the types to skip, and whether subfolders are walked.
 
+## Tags
+
+Tags are exact, user-controlled filters inside the search window. They live in `index.sqlite`; nothing is written into
+the pictures, videos, audio files or sidecars, so removing the index removes the tags too.
+
+**Where tags come from**
+
+- **Yours.** Open a result's **Tags** block in the right column, type a name into **Add a tag** and press **Add**. With
+  several results ticked, add or remove acts on the ticked files; **Tag…** in the batch bar adds one tag to every
+  ticked file. Tags can contain spaces and `/` (for example `People/Helena`, `Places/Kyoto/Temples`).
+- **People.** Naming or confirming a person in the People window writes `People/<name>` (source: that person). Two
+  people with the same name share one tag; a person's aliases also find the tag. Removing a person's tag on a photo
+  from the Tags block means "this photo is not this person", and the person's name/rename/alias follows the tag.
+- **Embedded metadata (read-only).** XMP (`dc:subject`, `lr:hierarchicalSubject` with `|` normalised to `/`), IPTC
+  keywords and EXIF `XPKeywords` are imported with the file and marked as coming *from the file's metadata*. Removing
+  one hides it from DigUp Plus; the file itself is never edited, and a rename/delete is remembered for later scans.
+- **Generated-image prompts.** For A1111, ComfyUI, SwarmUI/NovelAI and similar files, the positive prompt terms are
+  offered under **From the prompt** as suggestions (`+` adds the tag, `×` dismisses that suggestion for that file);
+  the full prompt and negative/parameters remain under **AI prompt**. Suggestions are not tags until you add them.
+
+**Tag browser and editing**
+
+- When no preview is available (start screen, empty results) the right column shows the **Tags** browser. The eye
+  button toggles **Hide/Show Tags** or **Hide/Show Preview**; **Manage** in a file's Tags block, **More → Tags…** and
+  **+ Tags…** in the expression row open the browser explicitly. **Esc** or **Back to preview** returns.
+- The filter box narrows the list; `/` names are shown as a collapsible tree, with collection-wide counts and a source
+  line (`N yours`, `N from files`, `N people, N photos`). A star marks a favorite and recent tags move to the front
+  as you use them; favorites and recent are kept in this computer's browser preferences, not in the index.
+- Click a tag to include it (`∩`), **Alt+click** to exclude it (`−`), **Shift+click** to add it as a union (`+`).
+  Double-clicking a tag or using **Only this tag** replaces the filter with just that tag and clears the query field
+  (the current view stays). Every row also has visible `−` / `+` buttons and a `⋯` menu for the same actions without
+  modifier keys.
+- **Rename** edits inline; renaming onto an existing name asks first and merges the files. **Delete** removes the tag
+  from every file after confirmation (the files stay; metadata, faces and people are unchanged). **Undo** reverses
+  the last rename/merge or delete. A user tag, an embedded tag and a person tag on the same file are distinct rows;
+  removing one keeps the others.
+
+**Filter expressions**
+
+- Chosen tags appear as chips in a row above the kind chips, in application order, with their operators and the
+  overall count. Click an operator to cycle `∩ → + → −`, click `×` to remove a chip, drag (or Alt+←/→) to reorder;
+  after five chips the row folds into `+N more`; **Clear tags** empties only the tag expression, not the query field.
+- Evaluation is strictly left to right: `S = T1`, or `all \ T1` when the first term is `−`; each following `∩`
+  intersects, `+` unions and `−` subtracts. The `+`/`−` signs apply inside the result of the preceding terms.
+  Examples: `red ∩ black`, `red + black`, `red − black`, first `−red` = everything except red, `−red −black` =
+  everything except red or black. `a − a` is empty; a leading `+` becomes `∩`; `+ -` is not valid syntax.
+- Typing `#` opens tag autocomplete (case- and accent-insensitive; a sign before `#` sets the operator, as in `-#red`
+  or `+#red`); Enter picks the highlighted tag. `tag:Name` works for a one-word tag and becomes an expression chip on
+  a committed search (Enter, Refresh, a filter click); `-tag:Name` excludes, while `tag:-red` is the literal tag name
+  `-red`. Multi-word tags and hierarchy names are easiest through `#` suggestions or clicking a tag.
+- Words in the search field and the tag expression combine as `query ∩ expression`. A tag-only search is a flat list,
+  newest first, without the meaning model; `code:` ignores tags and adding a tag leaves code-search mode. The
+  expression is kept across later pages, hidden/weaker layers, Total Commander lists and look-alike groups.
+
+## Video
+
+**How a video is indexed**
+
+- **Full decode (accurate, default).** ffmpeg samples a frame about every 3 seconds (more often for a short clip,
+  adjusted by the frame limit), keeps a frame only when it differs from the previous kept frame (a near-identical
+  8×8 average hash within 4 bits extends the previous moment), and embeds each kept frame with its time. A search
+  therefore points at the scene where the words "zebra in a video" match. **Max frames per video** (300, 600 or
+  1200, default 1200) spreads/limits the samples over the whole duration.
+- **Keyframes only (fast).** Only the container's keyframes are decoded (`-discard nokey` or `-skip_frame nokey`,
+  chosen per container/codec); on long H.264/VP9/AV1 MP4 files this is about 7–20× faster. It falls back to full
+  decode for clips under 60 seconds, unsupported container/codec pairs, dense/all-intra keyframes and errors. If
+  there are more keyframes than the limit, keyframes evenly spaced through the clip are kept; short clips and normal
+  files keep their whole timeline covered.
+- **Read the video's soundtrack.** On by default. The audio is read in overlapping 30-second windows (25-second hop),
+  so "where they talk about sleep" opens at the matching moment. Turn it off to skip audio decoding and speed up
+  silent or music-only videos: visual search still works, spoken-word search will not find that video.
+- All three are per-folder **Rules** fields (Settings → Folders → Rules), inherited through the subfolder tree and
+  overridable on any subfolder. Defaults are full decode, 1200 frames and soundtrack on. The same values are
+  available to the CLI as `--video-scan full|keyframes`, `--video-max-frames N` and `--video-no-sound`.
+
+**Frames, moments and previews**
+
+- Search results point to the matched time in a video; Enter opens it in VLC, mpv or MPC-HC at that moment when one is
+  installed (otherwise the file opens from the start), and the preview/peek player starts at the matched moment.
+- Hovering a video result opens a muted player at the matched moment, with normal video controls, a sound button,
+  **Pin** and **Save frame**. On a folded duplicate-video group, the wheel cycles the group's videos (`1 of 3`,
+  `2 of 3`, wrapping around) without opening it; an open group is a normal list and the wheel scrolls.
+- **Save frame**/_Save Frame at …_/_Copy Frame_ take the matched frame or the current one: the result menu saves or
+  copies the matched frame, the side pane saves the matched frame before Play and the current frame after, and the big
+  preview saves the current frame. **Frames…** extracts up to 120 JPEG stills (every second or evenly, original size
+  or 1280 px) into a folder beside the video, and **Contact sheet…** builds one JPEG with up to 24 frames in a 4-column
+  sheet; existing files are never overwritten (names get `(2)` etc.).
+
+**Duplicate videos**
+
+- In the **Video** view every search shows the **Duplicate videos** line: videos whose 16 sampled frames (taken at
+  fixed fractions of the running time, 520-byte fingerprint) are within the difference threshold and whose durations
+  are within 5% fold into one card with a `+N` badge. The default is **22%**; **14%** is the close-copy preset for a
+  re-encode or small watermark, and the Difference field accepts 0–50% (larger typed values visibly clamp to 50).
+  A trailer, short clip, 4:3 crop or unrelated video of the same length does not join the full film.
+- Fingerprints are computed automatically in the background on launch, while indexing is idle and with **Index
+  Now**; progress appears as **Reading video fingerprints · X of Y** in the bottom status line/tray. The group line
+  only shows counts or **Checking duplicate videos…**. Opening a group shows its members as ordinary results; clicking
+  the badge or **G** / **Shift+G** folds or opens it, **Groups only** hides videos with no duplicate, and the group
+  supports selection, Move To/Copy To/Delete, Open and Total Commander like any other results. Video grouping settings
+  (on/off, threshold, grouping in every search) are in **Settings → Search**; fingerprints survive re-indexing when
+  the recipe is unchanged and are recomputed when a video changes.
+
 ## Private
 
 Nothing you index leaves your computer. DigUp Plus goes online only to download the model once, when you open its
@@ -275,13 +387,14 @@ Bin, DigUp lists the affected folders and offers a separate permanent delete onl
 undone — there Enter keeps the files, and only the click deletes. Moving or deleting updates the index without
 reading the files again, and a copy that lands in a folder you search is indexed like any new file.
 
-Each folder in Settings → Folders also takes its own **Rules**: which kinds it holds (pictures only, video only —
-or everything), whether subfolders are walked at all (**Scan subfolders** off = top level only), and how its
-recordings are read — by their **tags** (title, artist, album — no audio embedding) or by their sound. Changing a
-rule re-syncs that folder: files the new rule leaves out drop from the index, and they come back when the rule
-does. **Rescan** and **Re-read** re-run a folder on demand. And **Find similar** in a result's right-click menu
-searches by that file's own picture - the closest matches in the collection, with the picture itself first, and its
-look-alike copies folded under it.
+Each folder in Settings → Folders also takes its own **Rules**: what kinds it holds, its **Videos** reading (full
+decode or keyframes only, max frames, soundtrack), how recordings are read (by tags, by sound, or both), types to skip,
+and its **Subfolders** tree. **Read subfolders by default** off is “top level only”; a subfolder checked explicitly or
+given its own rule is still read and its branch is followed, and anything set on a folder beats every setting above it.
+Subfolder rules open with the inherited values already chosen, and **Use parent's rule** returns to inheritance.
+Changing a rule re-syncs that folder: files the new rule leaves out drop from the index, and they come back when the
+rule does. **Rescan** and **Re-read** re-run a folder on demand, and **Find similar** in a result's right-click menu
+searches by that file's own picture.
 
 If Total Commander is installed (or you point Settings → General → **Total Commander** at a portable copy's
 `totalcmd.exe`), the bar under the results gains **Selected to TC** and **All to TC**. The first sends the ticked
@@ -338,8 +451,11 @@ Only the folders you choose:
 - spreadsheets and presentations: xlsx, ods, pptx and odp, read for their text: each sheet's name and rows, each
   slide's text and speaker notes
 - audio of any length: the model listens to 30 seconds at a time, so DigUp takes overlapping 30-second windows and a
-  match points to its moment
-- video of any length: a frame every few seconds, one per shot, plus the soundtrack the same way as audio
+  match points to its moment. A folder can instead read recordings by their tags only (title, artist, album, genre,
+  year) with no decoding and no audio embedding
+- video of any length: full decode samples about one frame every 3 seconds and keeps one per shot, or **Keyframes
+  only** decodes just the container's keyframes for speed; at most 300/600/1200 frames are kept per video, and the
+  soundtrack is read like audio unless turned off (see [Video](#video))
 
 Outside the folders you pick for code search, it never reads code, and inside a code project (a folder with `.git`,
 `package.json` and the like) it reads only screenshots. It never reads keys, certificates, password files, hidden
@@ -440,7 +556,7 @@ $env:DIGUP_MODELS = ".\data\models"
 
 ```sh
 git clone https://github.com/Sucotasch/DigUpPlus && cd DigUpPlus
-git switch file-operations        # this fork's default branch
+git switch main                   # this fork's default branch
 scripts/fetch-vendor.sh           # SQLite, stb, miniz, PDFium (hash-pinned)
 scripts/build-llama.sh            # llama.cpp at a pinned tag, with a one-line patch (a few minutes)
 scripts/build-ffmpeg.sh           # in MSYS2's MINGW64 shell
@@ -463,10 +579,11 @@ There's also a command-line tool, `.build/release/digup`, that indexes, searches
 **How is this different from Spotlight or Windows Search?** They find files by their names, text and metadata. DigUp
 also finds them by what they show or say, and takes you to the page or moment. They work fine side by side.
 
-**What's different on Windows and Linux?** The search is the same: the same model, the same results. Two things are
-missing for now. The text inside screenshots isn't read yet, so a screenshot is found by what it shows rather than by
-an exact code typed into the search. And doc files from old Word versions, RAW photos and SVG pictures are only read
-on a Mac.
+**What's different on Windows and Linux?** The search is the same: the same model, the same results. On Windows the
+words inside screenshots and scanned PDF pages are read by Windows OCR when a folder's rule turns on **OCR** /
+**OCR Documents** (the system language and English are both tried); text inside generated images and ordinary
+pictures likewise goes through that rule. Old Word `.doc` files, RAW photos and SVG pictures are still read only on
+a Mac.
 
 **Why is the download 865 MB?** That's the model: the text part (310 MB) and the image and audio encoders (555 MB).
 The app itself is about 20 MB on a Mac. This fork's portable zip is about 470 MB, mostly the CUDA runtime the helper
@@ -478,8 +595,9 @@ a separate process that quits when it's done, and the search side only loads whi
 **Which languages?** The model knows more than 100, and DigUp searches in all of them, across languages too. The evals
 cover only English, Bengali and Arabic because those are the languages of the files DigUp was tested on, and Google
 notes that the model isn't equally strong in every language. Two limits apply to exact words, not to meaning: the
-text inside screenshots is read only on a Mac, by Apple's text recognition, which knows about 25 languages, and
-languages written without spaces, like Chinese, Japanese and Thai, aren't split into words.
+text inside screenshots and scans is read by the operating system's OCR — Apple's on a Mac (about 25 languages) and
+Windows OCR on Windows when OCR is enabled — and languages written without spaces, like Chinese, Japanese and Thai,
+aren't split into words.
 
 **How do I remove it?**
 Quit DigUp Plus from its tray menu and delete the folder you unpacked — that is everything: settings, logs, the

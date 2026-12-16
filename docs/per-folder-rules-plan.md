@@ -1,8 +1,36 @@
 # Per-folder indexing rules: top-level-only and kind filters
 
-**Дата:** 2026-11-04 (ревизия 4 — фазы 1–3 внедрены и проверены на живой сборке, идут одним релизом `0.1.6`).
+**Дата:** 2026-11-04 (ревизия 5 — 2026-12-16, актуально для `0.1.32`).
 **Статус:** фазы 1–3 сделаны; фаза 4 отложена. Предшественники: `docs/roadmap-plan.md` (контекст),
 `docs/file-operations-plan.md` (образец стиля).
+
+**Что изменилось в ревизии 5 (0.1.32, дерево подпапок и приоритет):**
+- Явная галочка или собственное правило папки теперь имеют безусловный приоритет над настройками и правилами
+  предков. Без собственной настройки папка наследует ближайшего предка; `shallow` (`Read subfolders by default` выкл.)
+  исключает детей по умолчанию, но явно выбранная ветка (свой выбор или правило) читается целиком.
+- Собственное правило хранится с флагом `RootRule.explicit` (Swift `RootRule.explicit`, Rust
+  `settings::RootRule.explicit` в `root_rules`), поэтому правило со всеми дефолтными значениями не удаляется как
+  «пустое» и может открыть ветку под ограничивающим родителем. `set_root_rule` принимает `remove: true` для явного
+  удаления; `clean_rule` по-прежнему нормализует неявные старые правила. `rules_to_arguments` передаёт явные
+  дефолтные правила в `--root-rule`.
+- Явно выбранная подпапка под исключённым/`shallow` родителем хранится как вложенный корень в `settings.folders`;
+  `Shell::folders()` (`effective_folders`) добавляет папки с `root_rules`, если только они не исключены точным
+  `skipped`; `Crawler` ищет правило по ближайшему `root_rules` (выбранные корни больше не являются границей правила),
+  `shallowStops` не останавливает ветку, начатую вложенным выбранным корнем; `IndexStore.scopeRanges` вычитает
+  пропуски из каждого корня отдельно, поэтому вложенный выбранный корень не вырезается пропуском родителя.
+- UI: в Settings → Folders → Rules и Setup раздел **Subfolders** идёт первым и содержит общее ленивое дерево
+  (`subfolderTree` в `shell/ui/rules.js`): загрузка детей при раскрытии (`list_subfolders` — async `spawn_blocking`,
+  скрытые и symlink-папки пропускаются), порция 25 строк с «Show more», фильтр по имени при >8 детях, ограниченная
+  высота, состояния загрузки/ошибки с «Try again», сохранение раскрытых узлов/фильтра. У строки видны наследованное
+  состояние, бейджи `own rule` / `excluded here` / `chosen here`, `use parent` и `Rules…`.
+- Редактор подпапки открывается со значениями **унаследованного** правила (а не дефолтами); кнопка удаления —
+  `Use parent's rule` / `Use default settings`; `Scan its subfolders` переименован в `Read subfolders by default`.
+- `set_skipped` принимает необязательный `folders` (валидирует сохранение верхних корней), возвращает обновлённые
+  `folders`/`storedFolders`; `remove_folder` удаляет и вложенные явные корни. Тесты: Swift
+  `aRuleFolderUnderATopLevelOnlyAncestorReadsItsBranch`, `aDefaultOwnRuleReopensASubfolder`,
+  `aChosenRootInsideASkippedFolderIsNotCutOutOfTheScope`; Rust `an_own_rule_folder_inside_skipped_or_shallow_is_a_search_root_but_an_exact_skip_wins`,
+  `an_explicit_default_rule_is_kept_and_sent_as_a_rule_of_its_own`; живой CDP `tree-priority-live.mjs`,
+  `setup-tree-live.mjs`; итог 377 Swift (1 известный symlink), 129 Rust.
 
 **Что изменилось в ревизии 4:** добавлены разделы «Фаза 2» и «Фаза 3» с итоговой реализацией — z-гейт едет в запросе
 `folders` (и повторяется на `ready` нового helper'а), профиль слоёв живёт в `window.js`, а вместо карты `typeRules`
