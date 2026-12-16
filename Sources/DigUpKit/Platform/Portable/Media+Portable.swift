@@ -175,11 +175,41 @@ extension AudioExtractor {
 }
 
 extension VideoExtractor {
-    /// Whether the container's packets mark keyframes sparsely enough for `-discard nokey` to help. A short ffprobe
-    /// sample avoids turning an all-intra or dense-GOP file into thousands of JPEGs; MPEG-TS ignores the option.
+    private enum KeyframeSkip {
+        case demuxer   // `-discard nokey`: skips packets before decoding (MP4/MOV)
+        case decoder   // `-skip_frame nokey`: decoder drops non-key frames (AVI/MPEG-TS/MKV/WebM, tested codecs)
+    }
+
+    /// Which skip mechanism actually omits non-key frames for this file. Measured with our ffmpeg 9.0.2:
+    /// - the mov/mp4 demuxer honours `-discard nokey` (H.264, VP9 and AV1 verified); MPEG-TS, AVI and Matroska ignore
+    ///   it and emit every frame — on a 90-minute AVI that wrote 135,102 JPEGs (2.9 GB) instead of keyframes;
+    /// - the decoder-side `-skip_frame nokey` works for H.264, MPEG-4 Part 2, MS-MPEG4 v3 and VP8, but VP9 in Matroska
+    ///   ignores it too.
+    /// Anything else uses the full decode with its bounded slot output.
+    private static func keyframeSkip(of url: URL) -> KeyframeSkip? {
+        let discardFormats: Set<String> = ["mov", "mp4", "m4a", "3gp", "3g2", "mj2"]
+        if let text = try? FFmpeg.output(FFmpeg.ffprobe, ["-v", "error", "-show_entries", "format=format_name",
+                                                           "-of", "default=nw=1:nk=1", url.path]) {
+            let formats = text.lowercased().split(separator: ",").map {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if formats.contains(where: discardFormats.contains) { return .demuxer }
+        }
+        let skipCodecs: Set<String> = ["h264", "vp8", "mpeg4", "msmpeg4v3"]
+        guard let text = try? FFmpeg.output(FFmpeg.ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries",
+                                                             "stream=codec_name", "-of", "default=nw=1:nk=1",
+                                                             url.path]),
+              let codec = text.split(whereSeparator: \.isNewline).first
+                .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }),
+              skipCodecs.contains(codec) else { return nil }
+        return .decoder
+    }
+
+    /// Whether the container's packets mark keyframes sparsely enough for a keyframe scan to help. A short ffprobe
+    /// sample avoids turning an all-intra or dense-GOP file into thousands of JPEGs; unsupported containers never
+    /// enter the fast path.
     private static func sparseKeyframes(of url: URL) -> Bool {
-        guard !Rules.isMPEGTransportStream(url),
-              let text = try? FFmpeg.output(FFmpeg.ffprobe, ["-v", "error", "-read_intervals", "%+#80",
+        guard let text = try? FFmpeg.output(FFmpeg.ffprobe, ["-v", "error", "-read_intervals", "%+#80",
                                                              "-select_streams", "v:0", "-show_entries",
                                                              "packet=pts_time,flags", "-of", "csv=p=0",
                                                              url.path]) else { return false }
@@ -206,18 +236,19 @@ extension VideoExtractor {
         }
     }
 
-    /// Decodes only the container's keyframes (`-discard nokey` before `-i`), keeping each one's exact timestamp from
-    /// `frame_pts` in milliseconds. At most `maxFrames` keyframes are kept, evenly spread in time when there are more.
-    /// Nil: nothing usable or ffmpeg failed; the caller falls back to decoding every slot.
-    private static func keyframeOnly(of url: URL, maxPixel: Int, maxFrames: Int, duration: Double, to folder: URL,
-                                     lowPriority: Bool, progress: @escaping @Sendable (Bool) -> Void)
-        -> [MediaPiece]? {
+    /// Decodes only the container's keyframes, keeping each one's exact timestamp from `frame_pts` in milliseconds. At
+    /// most `maxFrames` keyframes are kept, evenly spread in time when there are more. Nil: nothing usable or ffmpeg
+    /// failed; the caller falls back to decoding every slot.
+    private static func keyframeOnly(of url: URL, maxPixel: Int, maxFrames: Int, duration: Double, skip: KeyframeSkip,
+                                     to folder: URL, lowPriority: Bool,
+                                     progress: @escaping @Sendable (Bool) -> Void) -> [MediaPiece]? {
         let prefix = "frame-\(UUID().uuidString)-"
         let threads = lowPriority ? ["-threads", "1", "-filter_threads", "1"] : []
+        let skipArguments = skip == .demuxer ? ["-discard", "nokey"] : ["-skip_frame", "nokey"]
         var pending = Data()
         var lastOut: Int64 = -1
         do {
-            try FFmpeg.run(FFmpeg.ffmpeg, ["-v", "error", "-nostdin"] + threads + ["-discard", "nokey", "-i", url.path,
+            try FFmpeg.run(FFmpeg.ffmpeg, ["-v", "error", "-nostdin"] + threads + skipArguments + ["-i", url.path,
                                            "-an", "-vf", "scale=\(maxPixel):\(maxPixel):force_original_aspect_ratio=decrease",
                                            "-fps_mode", "passthrough", "-enc_time_base", "1/1000", "-frame_pts", "1",
                                            "-q:v", "3", "-progress", "pipe:1", "-nostats", "-f", "image2",
@@ -321,8 +352,8 @@ extension VideoExtractor {
 
     /// Samples a frame every `interval` seconds and keeps one per shot: a frame that looks like the previous kept one
     /// (8×8 average hash within 4 bits) only extends it. `scan == .keyframes` decodes only the container's keyframes
-    /// (7–20× faster on long H.264/VP9/AV1 files) and falls back to the full decode for short videos, MPEG-TS, dense
-    /// keyframes and failures.
+    /// (7–20× faster on long H.264/VP9/AV1 MP4s, and on MPEG-4 AVI through the decoder) and falls back to the full
+    /// decode for short videos, unsupported container/codec pairs, dense keyframes and failures.
     static func keyframes(of url: URL, every interval: Double, maxPixel: Int, maxFrames: Int = 1200,
                           scan: VideoScan = .full, minimumDuration: Double = 60, to folder: URL,
                           lowPriority: Bool = false, progress: @escaping @Sendable (Bool) -> Void = { _ in })
@@ -331,9 +362,10 @@ extension VideoExtractor {
         let duration = MediaInfo.duration(of: url) ?? 0
         guard duration > 0, streams.video else { return ([], duration, streams.audio) }
         let limit = min(max(maxFrames, 1), 20_000)
-        if scan == .keyframes, duration >= minimumDuration, sparseKeyframes(of: url),
-           let fast = keyframeOnly(of: url, maxPixel: maxPixel, maxFrames: limit, duration: duration, to: folder,
-                                   lowPriority: lowPriority, progress: progress) {
+        if scan == .keyframes, duration >= minimumDuration, let skip = keyframeSkip(of: url),
+           sparseKeyframes(of: url),
+           let fast = keyframeOnly(of: url, maxPixel: maxPixel, maxFrames: limit, duration: duration, skip: skip,
+                                   to: folder, lowPriority: lowPriority, progress: progress) {
             var frames = fast
             // Each kept frame stands for the stretch until the next kept frame.
             for index in frames.indices.dropLast() { frames[index].end = frames[index + 1].start }

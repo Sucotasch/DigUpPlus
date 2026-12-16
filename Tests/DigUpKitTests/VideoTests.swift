@@ -16,6 +16,18 @@ import Testing
     /// The same three shots as an MP4 (keyframes at 0, 4, 8 s) for the keyframe-only path, which MPEG-TS ignores.
     static let mp4Shots = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .appendingPathComponent("Videos/shots.mp4")
+    /// The same shots in Matroska (keyframes at 0, 4, 8 s): the demuxer ignores `-discard nokey`, but the H.264
+    /// decoder honours `-skip_frame nokey` (Windows ffmpeg path only; AVFoundation doesn't read MKV).
+    static let mkvShots = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("Videos/shots.mkv")
+    /// The same shots in an MPEG-4 Part 2 AVI, the format of the film collection: decoder-side `-skip_frame nokey`
+    /// skips the inter frames.
+    static let aviShots = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("Videos/shots.avi")
+    /// The same shots in VP9 Matroska: neither `-discard nokey` nor `-skip_frame nokey` skips VP9 here, so the
+    /// keyframe-only path must fall back to full decoding.
+    static let vp9MkvShots = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("Videos/shots-vp9.mkv")
     let folder: URL = {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpTests-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -45,18 +57,35 @@ import Testing
         #expect(frames.count == 2 && frames[0].end == frames[1].start && frames[1].end == 12)
     }
 
-    /// Keyframe-only falls back to the full decode for short clips (below its minimum duration) and for MPEG-TS,
-    /// where `-discard nokey` produced every frame rather than only keyframes.
-    @Test func keyframesOnlyFallsBackWhereTheDemuxerCannotSkip() async throws {
+    /// Containers whose demuxer ignores `-discard nokey` still get the fast path through decoder-side
+    /// `-skip_frame nokey` when the codec honours it: H.264 in MPEG-TS/MKV and MPEG-4 Part 2 in AVI.
+    @Test func keyframesOnlyUsesDecoderSkipWhereTheDemuxerIgnoresIt() async throws {
+        #if os(Windows)
+        for file in [Self.shots, Self.mkvShots, Self.aviShots] {
+            let frames = try await VideoExtractor.keyframes(of: file, every: 3, maxPixel: 320,
+                                                            scan: .keyframes, minimumDuration: 0, to: folder).frames
+            #expect(frames.map { Int($0.start.rounded()) } == [0, 4, 8])
+            let colors = try frames.map { try ImageTests.decode($0.path).quadrants[0] }
+            #expect(colors == ["R", "G", "B"])
+        }
+        #endif
+    }
+
+    /// Keyframe-only falls back to the full decode for short clips (below its minimum duration) and for a container
+    /// and codec where neither skip mechanism works (VP9 in Matroska), where it would decode every frame.
+    @Test func keyframesOnlyFallsBackWhereSkippingDoesNotWork() async throws {
         let short = try await VideoExtractor.keyframes(of: Self.mp4Shots, every: 3, maxPixel: 320,
                                                        scan: .keyframes, to: folder).frames
         let shortColors = try short.map { try ImageTests.decode($0.path).quadrants[0] }
         #expect(shortColors == ["R", "G", "B"])
         #expect(short.first?.start == 0.5)   // the full path's first slot, not the keyframe at 0
-        let transport = try await VideoExtractor.keyframes(of: Self.shots, every: 3, maxPixel: 320,
-                                                           scan: .keyframes, minimumDuration: 0, to: folder).frames
-        let transportColors = try transport.map { try ImageTests.decode($0.path).quadrants[0] }
-        #expect(transportColors == ["R", "G", "B"])
+        #if os(Windows)
+        let vp9 = try await VideoExtractor.keyframes(of: Self.vp9MkvShots, every: 3, maxPixel: 320,
+                                                     scan: .keyframes, minimumDuration: 0, to: folder).frames
+        let vp9Colors = try vp9.map { try ImageTests.decode($0.path).quadrants[0] }
+        #expect(vp9Colors == ["R", "G", "B"])
+        #expect(vp9.first?.start == 0.5)   // full path, not the keyframes at 0, 4, 8
+        #endif
     }
 
     @Test func framesAreTimedWhenShown() async throws {
