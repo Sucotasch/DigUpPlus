@@ -226,9 +226,9 @@ the pictures, videos, audio files or sidecars, so removing the index removes the
   line (`N yours`, `N from files`, `N people, N photos`). A star marks a favorite and recent tags move to the front
   as you use them; favorites and recent are kept in this computer's browser preferences, not in the index.
 - Click a tag to include it (`∩`), **Alt+click** to exclude it (`−`), **Shift+click** to add it as a union (`+`).
-  Double-clicking a tag or using **Only this tag** replaces the filter with just that tag and clears the query field
-  (the current view stays). Every row also has visible `−` / `+` buttons and a `⋯` menu for the same actions without
-  modifier keys.
+  Double-clicking a file-card tag chip, or using **Only this tag** in a chip or browser-row menu, replaces the filter
+  with just that tag and clears the query field (the current view stays). Every browser row also has visible `−` /
+  `+` buttons and a `⋯` menu for the same actions without modifier keys.
 - **Rename** edits inline; renaming onto an existing name asks first and merges the files. **Delete** removes the tag
   from every file after confirmation (the files stay; metadata, faces and people are unchanged). **Undo** reverses
   the last rename/merge or delete. A user tag, an embedded tag and a person tag on the same file are distinct rows;
