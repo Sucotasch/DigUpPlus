@@ -187,8 +187,9 @@ Documents** pair for PDFs, recordings by tags or by sound, the types to skip, an
 
 ## Private
 
-Nothing you index leaves your computer. DigUp Plus goes online only to download the model once. No update check, no
-account, no telemetry.
+Nothing you index leaves your computer. DigUp Plus goes online only to download the model once, when you open its
+releases page, or when you press **Check for Updates** for the embedding engine. No automatic update check, no account,
+no telemetry.
 
 ## Install
 

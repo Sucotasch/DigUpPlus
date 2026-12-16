@@ -40,6 +40,7 @@ let removingCode = null;     // the code folder whose removal is being confirmed
 let modelMessage = "";      // what the last model action said ("2 of 2 files verified", a failure)
 let modelProblem = false;    // …and whether it was a failure
 let modelConfirm = null;     // { run, alternate } for the model question on screen
+let engineUpdateBusy = false;
 let indexMessage = "";      // what the last index move said
 let indexProblem = false;    // …and whether it was a failure
 let indexBusy = false;       // the index is being copied to its new folder
@@ -959,6 +960,7 @@ function renderStorage() {
     ? "The speed check is running; the move waits for it to end."
     : "Move the index to another folder";
   $("model-check").disabled = busy || downloading;
+  $("engine-update-check").disabled = engineUpdateBusy;
   $("model-download").hidden = !(storage.modelRemoved || ["missing", "failed"].includes(model.state));
   $("model-delete").hidden = ["missing", "unavailable"].includes(model.state);
   $("model-transfer-row").hidden = ["idle", "done"].includes(transfer.state);
@@ -1105,6 +1107,51 @@ async function useModelFiles() {
     modelNote(String(error), true);
   }
 }
+
+async function checkEngineUpdates() {
+  if (engineUpdateBusy) return;
+  engineUpdateBusy = true;
+  const note = $("engine-update-note");
+  const link = $("engine-update-download");
+  $("engine-update-check").disabled = true;
+  link.hidden = true;
+  note.hidden = false;
+  note.className = "note";
+  note.textContent = "Checking for updates…";
+  try {
+    const result = await invoke("engine_updates");
+    const runtime = result.runtime || {};
+    const model = result.model || {};
+    const errors = result.errors || [];
+    const runtimeUpdate = runtime.updateAvailable === true;
+    const modelUpdate = model.updateAvailable === true;
+    if (runtimeUpdate || modelUpdate) {
+      const parts = [];
+      if (runtimeUpdate) parts.push(`llama.cpp ${runtime.latest} (here ${runtime.current})`);
+      if (modelUpdate) {
+        const files = (model.changedFiles || []).length ? `: ${model.changedFiles.join(", ")}` : "";
+        parts.push(`model files${files}`);
+      }
+      note.textContent = `Update available — ${parts.join("; ")}.`;
+      link.hidden = false;
+    } else if (errors.length || runtime.error || model.error) {
+      note.className = "note problem";
+      note.textContent = `Couldn't check for updates: ${errors[0] || runtime.error || model.error}`;
+    } else {
+      const revision = String(model.current || "").slice(0, 7);
+      note.textContent = `Up to date: llama.cpp ${runtime.current}, model ${revision}.`;
+    }
+  } catch (error) {
+    note.className = "note problem";
+    note.textContent = `Couldn't check for updates: ${error}`;
+  } finally {
+    engineUpdateBusy = false;
+    $("engine-update-check").disabled = false;
+  }
+}
+
+$("engine-update-check").onclick = () => checkEngineUpdates();
+$("engine-update-download").onclick = () => invoke("open_releases").catch(fail);
 
 async function checkModelFiles() {
   try {

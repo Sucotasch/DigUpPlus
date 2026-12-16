@@ -2206,7 +2206,7 @@ fn main() {
             set_lookalike,
             file_operation, cancel_file_operation, pick_destination_folder,
             pick_model_folder, pick_model_files, model_folder_plan, model_folder_apply, download_model,
-            model_check, model_import, delete_model_files, delete_old_model_files, model_manifest,
+            model_check, model_import, delete_model_files, delete_old_model_files, model_manifest, engine_updates,
             setup_model_download, setup_model_use, setup_model_skip, setup_index_use, pick_index_folder, ask_confirm,
             index_folder_plan, index_folder_use, move_index
         ])
@@ -3816,6 +3816,16 @@ fn delete_old_model_files(app: AppHandle, shell: State<'_, Arc<Shell>>) -> Resul
 #[tauri::command]
 fn model_manifest(shell: State<'_, Arc<Shell>>) -> Result<Value, String> {
     models::manifest(shell.launch(vec!["model-manifest".to_string()], "model.log"))
+}
+
+/// Settings → Storage → Check for Updates: the embedding engine's pinned ingredients (llama.cpp build and the
+/// EmbeddingGemma 2 GGUF files) against their upstream sources. Runs only when asked; it sends nothing about the files.
+#[tauri::command]
+async fn engine_updates(shell: State<'_, Arc<Shell>>) -> Result<Value, String> {
+    let launch = shell.launch(vec!["engine-updates".to_string()], "model.log");
+    tauri::async_runtime::spawn_blocking(move || models::engine_updates(launch))
+        .await
+        .map_err(|error| format!("the update check stopped: {error}"))?
 }
 
 /// A yes/no question in the system's dialog (setup asks before downloading 865 MB). True when the first button was

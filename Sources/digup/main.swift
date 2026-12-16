@@ -32,6 +32,8 @@ let usage = """
                                               5%; a trailer or short clip never groups with the full film)
       digup video-phash [--limit N]           fill in stored video fingerprints for indexed videos (the Duplicate
                                               videos window does this on demand too; reads each video with 16 seeks)
+      digup engine-updates                    check upstream llama.cpp builds and EmbeddingGemma 2 model files (only
+                                              on request; reports what is newer than this build)
       digup faces [status|group|groups|ungrouped|people|name <group> <name>|undo]
                                               people in photos: group the faces found, name a group
       digup status                            what's in the index
@@ -906,6 +908,7 @@ do {
     case "phash": exit(try phash(args))
     case "video-duplicates": exit(try videoDuplicates(args))
     case "video-phash": exit(try videoPhash(args))
+    case "engine-updates": exit(try engineUpdates(args))
     case "thumbs": exit(try thumbs(args))
     case "status": try status(args)
     case "speed": try speed(args)

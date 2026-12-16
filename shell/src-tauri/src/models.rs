@@ -456,13 +456,22 @@ impl Transfer {
 
 /// `model-manifest`: the helper's names, sizes, hashes and URLs (not duplicated in the shell).
 pub fn manifest(launch: Launch) -> Result<Value, String> {
+    helper_json(launch, "the helper didn't say what the model files are")
+}
+
+/// `engine-updates`: the upstream llama.cpp build and model-file check, one JSON object.
+pub fn engine_updates(launch: Launch) -> Result<Value, String> {
+    helper_json(launch, "the helper didn't answer the update check")
+}
+
+fn helper_json(launch: Launch, missing: &str) -> Result<Value, String> {
     let (mut child, stdin, stdout) = launch.spawn()?;
     drop(stdin);
     let mut text = String::new();
-    BufReader::new(stdout).read_to_string(&mut text).map_err(|error| format!("can't read the manifest: {error}"))?;
+    BufReader::new(stdout).read_to_string(&mut text).map_err(|error| format!("can't read the answer: {error}"))?;
     let _ = child.wait();
     text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).next_back()
-        .ok_or_else(|| "the helper didn't say what the model files are".to_string())
+        .ok_or_else(|| missing.to_string())
 }
 
 /// The storage block Settings and setup show.
