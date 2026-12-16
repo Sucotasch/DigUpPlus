@@ -30,6 +30,8 @@ public struct FileRecord: Sendable {
     public let videoKeyframes: Bool
     public let videoMaxFrames: Int
     public let videoSound: Bool
+    /// A video's compact look-alike fingerprint (16 sampled Phash256 frames), nil until computed.
+    public let videoFingerprint: VideoFingerprint?
 }
 
 /// The on-disk index: one SQLite file with files, their segments (with fp16 vectors), and an FTS5 table.
@@ -40,7 +42,7 @@ public struct FileRecord: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 21
+    static let schemaVersion: Int64 = 22
     /// The grid thumbnail recipe; a change makes every stored thumbnail stale and a new one is made on demand.
     public static let thumbnailRecipe = "jpeg-512/1"
     /// The long side of a stored grid thumbnail (and the largest request answered from it without the original).
@@ -179,6 +181,7 @@ public final class IndexStore {
         }
         guard version < Self.schemaVersion else {
             try checkPhashRecipe()
+            try checkVideoFingerprintRecipe()
             return
         }
         // The app and its helper can open the index at the same moment: one migrates while the other waits for it (up
@@ -188,6 +191,8 @@ public final class IndexStore {
         try db.transaction {
             try db.query("PRAGMA user_version") { version = $0.int(0) }
             if version == 0 { try create() }
+            // Earlier migrations call `requeue`, which clears video_fp; make sure the column exists before they run.
+            if version >= 1, version < Self.schemaVersion { try migrateVideoFingerprints() }
             if version == 1 { try migrateKeywordSearch() }
             if (1...2).contains(version) { try migrateScreenshotText() }
             if (1...3).contains(version) { try migrateVectorNames() }
@@ -208,8 +213,10 @@ public final class IndexStore {
             if (1...18).contains(version) { try migrateThumbnails() }
             if (1...19).contains(version) { try migrateSegmentThumbnails() }
             if (1...20).contains(version) { try migrateVideoReading() }
+            if (1...21).contains(version) { try migrateVideoFingerprints() }
         }
         try checkPhashRecipe()
+        try checkVideoFingerprintRecipe()
     }
 
     private func create() throws {
@@ -236,7 +243,8 @@ public final class IndexStore {
                 video_keyframes INTEGER NOT NULL DEFAULT 0, -- sample only keyframes (0: full decode)
                 video_max_frames INTEGER NOT NULL DEFAULT 1200, -- frames kept per video at most
                 video_sound INTEGER NOT NULL DEFAULT 1,   -- read the video's soundtrack (0: skip)
-                phash BLOB                                -- Phash256 of a picture: Find similar's groups
+                phash BLOB,                               -- Phash256 of a picture: Find similar's groups
+                video_fp BLOB                             -- VideoFingerprint: 16 frame hashes and duration
             );
             CREATE INDEX files_inode ON files(device, inode);
             CREATE INDEX files_state ON files(state, kind);
@@ -323,6 +331,7 @@ public final class IndexStore {
             );
             CREATE VIRTUAL TABLE fts USING fts5(\(Self.ftsColumns));
             INSERT INTO meta(key, value) VALUES('phash_recipe', '\(Phash256.recipe)');
+            INSERT INTO meta(key, value) VALUES('video_fp_recipe', '\(VideoFingerprint.recipe)');
             PRAGMA user_version = \(Self.schemaVersion);
             """)
     }
@@ -680,6 +689,27 @@ public final class IndexStore {
         try db.execute("PRAGMA user_version = 21")
     }
 
+    /// Schema 21 → 22: a compact look-alike fingerprint for videos (16 sampled frame hashes and duration), computed
+    /// on demand by `digup video-phash` or the Duplicate videos window; existing rows stay nil until scanned.
+    private func migrateVideoFingerprints() throws {
+        var has = false
+        try db.query("PRAGMA table_info(files)") { has = has || $0.text(1) == "video_fp" }
+        if !has { try db.execute("ALTER TABLE files ADD COLUMN video_fp BLOB") }
+        try db.run("INSERT OR IGNORE INTO meta(key, value) VALUES('video_fp_recipe', ?)", [.text(VideoFingerprint.recipe)])
+        try db.execute("PRAGMA user_version = 22")
+    }
+
+    /// A changed video fingerprint recipe drops stored video fingerprints (they are recomputed on demand); videos and
+    /// their vectors stay.
+    private func checkVideoFingerprintRecipe() throws {
+        guard try meta("video_fp_recipe") != VideoFingerprint.recipe else { return }
+        try db.transaction {
+            try db.execute("UPDATE files SET video_fp = NULL")
+            try db.run("INSERT OR REPLACE INTO meta(key, value) VALUES('video_fp_recipe', ?)",
+                       [.text(VideoFingerprint.recipe)])
+        }
+    }
+
     /// The fingerprint recipe changed: every stored hash was made the old way, and two recipes together would group
     /// nothing. They go, to be computed again; the pictures and their vectors are untouched.
     private func checkPhashRecipe() throws {
@@ -710,7 +740,7 @@ public final class IndexStore {
 
     // MARK: Files
 
-    static let fileColumns = "id, path, kind, size, mtime, inode, device, state, detail, tags_only, ocr_pictures, ocr_scans, looks, as_document, faces_pictures, video_keyframes, video_max_frames, video_sound"
+    static let fileColumns = "id, path, kind, size, mtime, inode, device, state, detail, tags_only, ocr_pictures, ocr_scans, looks, as_document, faces_pictures, video_keyframes, video_max_frames, video_sound, video_fp"
 
     static func record(_ row: Statement) -> FileRecord {
         FileRecord(id: row.int(0), path: row.text(1) ?? "", kind: FileKind(rawValue: row.text(2) ?? "") ?? .doc,
@@ -719,7 +749,8 @@ public final class IndexStore {
                    tagsOnly: row.int(9) != 0, ocrPictures: PictureText(rawValue: row.text(10) ?? "") ?? .screenshots,
                    looksPictures: row.int(12) != 0, asDocument: row.int(13) != 0, ocrScans: row.int(11) != 0,
                    facesPictures: row.int(14) != 0, videoKeyframes: row.int(15) != 0,
-                   videoMaxFrames: max(1, Int(row.int(16))), videoSound: row.int(17) != 0)
+                   videoMaxFrames: max(1, Int(row.int(16))), videoSound: row.int(17) != 0,
+                   videoFingerprint: row.blob(18).flatMap(VideoFingerprint.init(data:)))
     }
 
     /// The pictures a face pass would read under these roots: images, done, and allowed by their folder's Faces bit.
@@ -1356,6 +1387,43 @@ public final class IndexStore {
         try db.run("UPDATE files SET phash = ? WHERE id = ?", [.blob(hash.data), .int(file)])
     }
 
+    /// Every video row in the index, in path order (the Duplicate videos window filters by the connected folders).
+    public func videoFiles() throws -> [FileRecord] {
+        var files: [FileRecord] = []
+        try db.query("SELECT \(Self.fileColumns) FROM files WHERE kind = 'video' ORDER BY path") { files.append(Self.record($0)) }
+        return files
+    }
+
+    /// The video fingerprints of these paths, by path: rows without one (or with another recipe's bytes) are left out.
+    public func videoFingerprints(for paths: [String]) throws -> [String: VideoFingerprint] {
+        var found: [String: VideoFingerprint] = [:]
+        var start = 0
+        while start < paths.count {
+            let chunk = Array(paths[start..<min(paths.count, start + 400)])
+            start += chunk.count
+            let marks = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+            try db.query("SELECT path, video_fp FROM files WHERE path IN (\(marks))", chunk.map { .text($0) }) { row in
+                guard let data = row.blob(1), let fingerprint = VideoFingerprint(data: data) else { return }
+                found[row.text(0) ?? ""] = fingerprint
+            }
+        }
+        return found
+    }
+
+    public func setVideoFingerprint(_ fingerprint: VideoFingerprint, file: Int64) throws {
+        try db.run("UPDATE files SET video_fp = ? WHERE id = ?", [.blob(fingerprint.data), .int(file)])
+    }
+
+    /// Videos still without a fingerprint, newest first, for `digup video-phash` and the Duplicate videos scan.
+    public func filesMissingVideoFingerprint(limit: Int) throws -> [(id: Int64, path: String)] {
+        var files: [(id: Int64, path: String)] = []
+        try db.query("SELECT id, path FROM files WHERE kind = 'video' AND video_fp IS NULL ORDER BY mtime DESC LIMIT ?",
+                     [.int(Int64(limit))]) { row in
+            files.append((row.int(0), row.text(1) ?? ""))
+        }
+        return files
+    }
+
     /// Every picture in the index (Images and Screenshots), for the global look-alike groups: a group has to know
     /// its members even when the query did not rank them.
     public func pictureFiles() throws -> [(id: Int64, path: String)] {
@@ -1436,8 +1504,8 @@ public final class IndexStore {
             try db.run("""
                 UPDATE files SET kind = ?, size = ?, mtime = ?, inode = ?, device = ?, tags_only = ?,
                     ocr_pictures = ?, ocr_scans = ?, looks = ?, as_document = ?, faces_pictures = ?,
-                    video_keyframes = ?, video_max_frames = ?, video_sound = ?, state = 'pending',
-                    detail = NULL, info = NULL, indexed_at = NULL WHERE id = ?
+                    video_keyframes = ?, video_max_frames = ?, video_sound = ?, video_fp = NULL,
+                    state = 'pending', detail = NULL, info = NULL, indexed_at = NULL WHERE id = ?
                 """, [.text(file.kind.rawValue), .int(file.size), .double(file.mtime),
                       .int(Int64(bitPattern: file.inode)), .int(Int64(bitPattern: file.device)),
                       .int(file.tagsOnly ? 1 : 0), .text(file.ocrPictures.rawValue), .int(file.ocrScans ? 1 : 0),
@@ -1451,7 +1519,7 @@ public final class IndexStore {
     func requeue(_ id: Int64) throws {
         try db.transaction {
             try deleteSegments(of: id, keepingName: true)
-            try db.run("UPDATE files SET state = 'pending', detail = NULL, info = NULL, indexed_at = NULL WHERE id = ?",
+            try db.run("UPDATE files SET state = 'pending', detail = NULL, info = NULL, indexed_at = NULL, video_fp = NULL WHERE id = ?",
                        [.int(id)])
         }
     }

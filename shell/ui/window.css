@@ -136,6 +136,7 @@ svg { display: block; }
 .tool:hover { background: var(--fill); }
 .tool:active { background: var(--fill-strong); }
 .tool svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.tool.wide { width: auto; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; }
 #more svg { fill: currentColor; stroke: none; }
 .tool[aria-pressed="true"] { color: var(--accent); }
 .tool:disabled { opacity: 0.4; cursor: default; }

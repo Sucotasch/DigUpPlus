@@ -27,7 +27,7 @@ public struct VideoFingerprint: Sendable, Equatable {
     public static let sampleFractions: [Double] = (0..<sampleCount).map {
         (Double($0) + 0.5) / Double(sampleCount)
     }
-    public static let defaultMaximumDifference = 20.0
+    public static let defaultMaximumDifference = 22.0
     public static let defaultDurationTolerance = 0.05
 
     public let duration: Double
@@ -36,6 +36,31 @@ public struct VideoFingerprint: Sendable, Equatable {
     public init(duration: Double, hashes: [Phash256]) {
         self.duration = duration
         self.hashes = hashes
+    }
+
+    /// The 520 bytes an index column keeps: duration (8-byte little-endian double) and sixteen 32-byte hashes.
+    public var data: Data {
+        guard hashes.count == Self.sampleCount else { return Data() }
+        var bytes = Data(capacity: 8 + Self.sampleCount * 32)
+        var bits = duration.bitPattern.littleEndian
+        withUnsafeBytes(of: &bits) { bytes.append(contentsOf: $0) }
+        for hash in hashes { bytes.append(hash.data) }
+        return bytes
+    }
+
+    public init?(data: Data) {
+        guard data.count == 8 + Self.sampleCount * 32 else { return nil }
+        let bits = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 0, as: UInt64.self) }
+        let duration = Double(bitPattern: UInt64(littleEndian: bits))
+        guard duration.isFinite, duration > 0 else { return nil }
+        var hashes: [Phash256] = []
+        hashes.reserveCapacity(Self.sampleCount)
+        for index in 0..<Self.sampleCount {
+            let start = 8 + index * 32
+            guard let hash = Phash256(data: data.subdata(in: start..<(start + 32))) else { return nil }
+            hashes.append(hash)
+        }
+        self.init(duration: duration, hashes: hashes)
     }
 
     /// Reads sixteen frames through the platform video extractor (seeking each time, not decoding the whole film)

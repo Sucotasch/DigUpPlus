@@ -73,4 +73,15 @@ import Testing
         #expect(good.match(with: short) == nil)
         #expect(good.match(with: VideoFingerprint(duration: 0, hashes: zeros)) == nil)
     }
+
+    @Test func fingerprintBytesRoundTripAndRejectOtherLengths() throws {
+        let original = VideoFingerprint(duration: 5400.25, hashes: zeros)
+        #expect(original.data.count == 8 + VideoFingerprint.sampleCount * 32)
+        let decoded = try #require(VideoFingerprint(data: original.data))
+        #expect(decoded == original)
+        #expect(VideoFingerprint(data: Data()) == nil)
+        #expect(VideoFingerprint(data: original.data.dropLast()) == nil)
+        let short = VideoFingerprint(duration: 10, hashes: Array(zeros.prefix(4)))
+        #expect(short.data.isEmpty)
+    }
 }

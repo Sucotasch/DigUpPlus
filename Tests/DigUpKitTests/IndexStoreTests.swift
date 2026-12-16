@@ -518,6 +518,48 @@ import WinSDK
         #expect(try reopened.meta("phash_recipe") == Phash256.recipe)
     }
 
+    /// A schema 21 index gets the video fingerprint column and its recipe; existing rows have none until scanned.
+    @Test func anIndexFromSchemaTwentyOneGetsVideoFingerprintColumn() throws {
+        let index = folder.appendingPathComponent("index-video-fp-columns")
+        let clip = folder.appendingPathComponent("film.mp4")
+        try Data("x".utf8).write(to: clip)
+        do {
+            let store = try IndexStore(directory: index)
+            let id = try store.insert(Candidate(path: clip.path, kind: .video, size: 1, mtime: 1,
+                                                inode: 1, device: 1))
+            try store.finish(id, state: "done")
+            try store.db.execute("""
+                ALTER TABLE files DROP COLUMN video_fp;
+                DELETE FROM meta WHERE key = 'video_fp_recipe';
+                PRAGMA user_version = 21
+                """)
+        }
+        let reopened = try IndexStore(directory: index)
+        let row = try #require(try reopened.file(at: clip.path))
+        #expect(row.videoFingerprint == nil && row.state == "done")
+        #expect(try reopened.meta("video_fp_recipe") == VideoFingerprint.recipe)
+    }
+
+    @Test func videoFingerprintIsStoredReadBackAndClearedOnReread() throws {
+        let store = try IndexStore(directory: folder.appendingPathComponent("index-video-fp"))
+        let path = folder.appendingPathComponent("clip.mp4").path
+        let id = try store.insert(Candidate(path: path, kind: .video, size: 10, mtime: 1, inode: 1, device: 1))
+        try store.finish(id, state: "done")
+        #expect(try store.filesMissingVideoFingerprint(limit: 10).map(\.id) == [id])
+        let fingerprint = VideoFingerprint(duration: 120, hashes: [Phash256](repeating: Phash256(w0: 7),
+                                                                              count: VideoFingerprint.sampleCount))
+        try store.setVideoFingerprint(fingerprint, file: id)
+        #expect(try store.filesMissingVideoFingerprint(limit: 10).isEmpty)
+        #expect(try store.videoFingerprints(for: [path])[path] == fingerprint)
+        #expect(try store.videoFiles().first?.videoFingerprint == fingerprint)
+        // Re-reading the file drops a fingerprint that described its old bytes.
+        try store.requeue(id, as: Candidate(path: path, kind: .video, size: 10, mtime: 1, inode: 1, device: 1))
+        #expect(try store.file(id)?.videoFingerprint == nil)
+        try store.setVideoFingerprint(fingerprint, file: id)
+        try store.requeue(id)
+        #expect(try store.file(id)?.videoFingerprint == nil)
+    }
+
     /// The OCR set's partial indexes (schema 11): this query runs on every `Searcher` load, and an OR over the segments
     /// scanned the whole table (455-462 ms on 127k segments, measured 2026-11-28).
     @Test func theOCRLookupHasItsPartialIndexes() throws {
@@ -529,6 +571,23 @@ import WinSDK
         var files = Set<String>()
         try store.db.query("PRAGMA index_list(files)") { files.insert($0.text(1) ?? "") }
         #expect(files.contains("files_ocr_scans"))
+    }
+
+    @Test func newRecipeClearsOldVideoFingerprints() throws {
+        let index = folder.appendingPathComponent("index-video-fp-recipe")
+        let clip = folder.appendingPathComponent("clip.mp4")
+        try Data("x".utf8).write(to: clip)
+        do {
+            let store = try IndexStore(directory: index)
+            let id = try store.insert(Candidate(path: clip.path, kind: .video, size: 1, mtime: 1, inode: 1, device: 1))
+            let fingerprint = VideoFingerprint(duration: 10, hashes: [Phash256](repeating: Phash256(w0: 1),
+                                                                                 count: VideoFingerprint.sampleCount))
+            try store.setVideoFingerprint(fingerprint, file: id)
+            try store.db.run("UPDATE meta SET value = 'video-phash16-v0' WHERE key = 'video_fp_recipe'")
+        }
+        let reopened = try IndexStore(directory: index)
+        #expect(try reopened.file(at: clip.path)?.videoFingerprint == nil)
+        #expect(try reopened.meta("video_fp_recipe") == VideoFingerprint.recipe)
     }
 }
 

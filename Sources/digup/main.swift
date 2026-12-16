@@ -30,6 +30,8 @@ let usage = """
                                               find likely copies of the same video in another quality: 16 sampled
                                               frames are compared by pHash and durations must be within R (default
                                               5%; a trailer or short clip never groups with the full film)
+      digup video-phash [--limit N]           fill in stored video fingerprints for indexed videos (the Duplicate
+                                              videos window does this on demand too; reads each video with 16 seeks)
       digup faces [status|group|groups|ungrouped|people|name <group> <name>|undo]
                                               people in photos: group the faces found, name a group
       digup status                            what's in the index
@@ -903,6 +905,7 @@ do {
     case "forget": exit(try forget(args))
     case "phash": exit(try phash(args))
     case "video-duplicates": exit(try videoDuplicates(args))
+    case "video-phash": exit(try videoPhash(args))
     case "thumbs": exit(try thumbs(args))
     case "status": try status(args)
     case "speed": try speed(args)

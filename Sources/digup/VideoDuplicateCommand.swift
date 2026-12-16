@@ -4,6 +4,33 @@
 import DigUpKit
 import Foundation
 
+/// `digup video-phash [--limit N]`: fills stored video fingerprints for indexed videos (the Duplicate videos window
+/// computes them on demand too). Reads each video with sixteen seeks, no embedding and no file changes.
+func videoPhash(_ args: Arguments) throws -> Int32 {
+    let store = try IndexStore(directory: args.indexFolder)
+    let limit = max(1, Int(args.values["--limit"] ?? "500") ?? 500)
+    let started = Date()
+    let files = try store.filesMissingVideoFingerprint(limit: limit)
+    let scratch = FileManager.default.temporaryDirectory
+        .appendingPathComponent("DigUp-video-phash-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    var fingerprinted = 0, unreadable = 0
+    for file in files {
+        do {
+            let fingerprint = try VideoFingerprint.make(of: URL(fileURLWithPath: file.path), scratch: scratch)
+            try store.setVideoFingerprint(fingerprint, file: file.id)
+            fingerprinted += 1
+        } catch {
+            unreadable += 1
+        }
+    }
+    let left = try store.filesMissingVideoFingerprint(limit: 1).count
+    emit(["event": "video-phash", "fingerprinted": fingerprinted, "unreadable": unreadable, "left": left,
+          "ms": Int(Date().timeIntervalSince(started) * 1000)])
+    return 0
+}
+
 func videoDuplicates(_ args: Arguments) throws -> Int32 {
     let maximumDifference = Double(args.values["--difference"] ?? "") ?? VideoFingerprint.defaultMaximumDifference
     guard (0...100).contains(maximumDifference) else {

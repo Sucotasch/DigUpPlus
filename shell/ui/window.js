@@ -4560,6 +4560,8 @@ $("toggle-preview").onclick = () => {
 };
 $("people").onmousedown = (event) => event.preventDefault();
 $("people").onclick = () => invoke("open_people").catch(failed);
+$("duplicates").onmousedown = (event) => event.preventDefault();
+$("duplicates").onclick = () => invoke("open_duplicates").catch(failed);
 $("settings").onmousedown = (event) => event.preventDefault();
 $("settings").onclick = () => invoke("open_settings").catch(failed);
 $("settings").title = `Settings (${MOD},)`;

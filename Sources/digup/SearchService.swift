@@ -58,6 +58,10 @@ import Foundation
 ///     "pending":n}: Find similar's look-alike groups (Phash256; `difference` is a percentage of the 256 bits). A few
 ///     missing fingerprints are computed per call and kept; a tag expression keeps only members it selects (the cache
 ///     stays the whole collection's groups and is filtered per request).
+///   {"op":"video_duplicates","difference":22,"duration_tolerance":0.05,"scan":false} → {"groups":[{"paths":[
+///     {"path","duration","size","modified"}],"difference","durationSpread"}],"total":n,"fingerprinted":n,"failed":n,
+///     "remaining":n,"working":bool}: duplicate videos in another quality (16-frame pHash + duration check). With
+///     "scan":true, missing fingerprints are computed in the background; poll with "scan":false for progress/result.
 ///   {"op":"reload"}                           → {"ok":true,"vectors":n,"code_vectors":n}: after indexing changed the index
 ///   {"op":"picture_changed","path":…,"size":n,"mtime":n,"before":{"width":n,"height":n},
 ///     "after":{"width":n,"height":n},"rotate":n,"flip":"horizontal|vertical"}
@@ -145,6 +149,18 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
         let groups: [[[String: Any]]]
     }
     private var groupCache: GroupCache?
+    /// Video duplicate fingerprints: sixteen-seek extraction runs on its own serial queue, and results are written on
+    /// the request loop (one IndexStore thread). `failed` keeps unreadable videos from being retried forever here.
+    private struct VideoFingerprintResult: Sendable {
+        let id: Int64
+        let path: String
+        let fingerprint: VideoFingerprint?
+    }
+    private let videoFingerprintQueue = DispatchQueue(label: "digup.video-fingerprints", qos: .utility)
+    private let videoFingerprintLock = NSLock()
+    private var videoFingerprintPending: [VideoFingerprintResult] = []
+    private var videoFingerprintFailed = Set<Int64>()
+    private var videoFingerprintWorking = false
     private var rendered: [String: String] = [:]
     /// The source picture's own size for a rendered key: a page or a frame has none.
     private var renderedSize: [String: (width: Int, height: Int)] = [:]
@@ -921,6 +937,45 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             groupCache = GroupCache(difference: difference, generation: generation, pending: pending,
                                     groups: hitGroups)
             return ["groups": filterGroups(hitGroups, to: allowed), "computed": computed, "pending": pending]
+        case "video_duplicates":
+            drainVideoFingerprintResults(into: store)
+            let maximum = (request["difference"] as? NSNumber)?.doubleValue
+                ?? VideoFingerprint.defaultMaximumDifference
+            let tolerance = (request["duration_tolerance"] as? NSNumber)?.doubleValue
+                ?? VideoFingerprint.defaultDurationTolerance
+            let scan = request["scan"] as? Bool == true
+            let videos = try store.videoFiles().filter {
+                FolderSelection.isSearched($0.path, folders: roots, skipped: skipped)
+            }
+            let paths = videos.map(\.path)
+            let fingerprints = try store.videoFingerprints(for: paths)
+            videoFingerprintLock.lock()
+            let failedIds = videoFingerprintFailed
+            let working = videoFingerprintWorking
+            videoFingerprintLock.unlock()
+            let missing = videos.filter { fingerprints[$0.path] == nil && !failedIds.contains($0.id) }
+            if scan, !missing.isEmpty, !working {
+                startVideoFingerprints(missing.map { (id: $0.id, path: $0.path) })
+            }
+            let groups = VideoDuplicates.groups(paths: paths, fingerprints: fingerprints,
+                                                maximumDifference: maximum, durationTolerance: tolerance)
+            var details: [String: [String: Any]] = [:]
+            for file in videos {
+                guard let fingerprint = fingerprints[file.path] else { continue }
+                details[file.path] = ["path": file.path, "duration": fingerprint.duration, "size": file.size,
+                                      "modified": file.mtime]
+            }
+            let groupJSON: [[String: Any]] = groups.map { group in
+                ["paths": group.paths.compactMap { details[$0] }, "difference": group.difference,
+                 "durationSpread": group.durationSpread]
+            }
+            videoFingerprintLock.lock()
+            let nowWorking = videoFingerprintWorking
+            let failed = videos.filter { failedIds.contains($0.id) }.count
+            videoFingerprintLock.unlock()
+            return ["groups": groupJSON, "total": videos.count,
+                    "fingerprinted": videos.filter { fingerprints[$0.path] != nil }.count,
+                    "failed": failed, "remaining": missing.count, "working": nowWorking]
         case "status":
             var reply: [String: Any] = ["encoder": encoderState, "vectors": searcher.vectorsLoaded ? searcher.vectorCount : 0,
                                         "code_vectors": codeSearcher?.vectorsLoaded == true ? codeSearcher!.vectorCount : 0,
@@ -941,6 +996,54 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             return reply
         default:
             throw CLIError("unknown op \(op)")
+        }
+    }
+
+    /// Writes fingerprints finished on the video queue into the database. The path check guards against rows replaced
+    /// or removed while the background pass was reading them.
+    private func drainVideoFingerprintResults(into store: IndexStore) {
+        videoFingerprintLock.lock()
+        let results = videoFingerprintPending
+        videoFingerprintPending.removeAll()
+        videoFingerprintLock.unlock()
+        for result in results {
+            if let fingerprint = result.fingerprint {
+                if let row = try? store.file(result.id), row.path == result.path {
+                    try? store.setVideoFingerprint(fingerprint, file: result.id)
+                }
+            } else {
+                videoFingerprintLock.lock()
+                videoFingerprintFailed.insert(result.id)
+                videoFingerprintLock.unlock()
+            }
+        }
+    }
+
+    /// Runs the sixteen-seek video fingerprint extraction off the request loop. Results are drained and stored on the
+    /// next `video_duplicates` request, so no second SQLite writer is opened.
+    private func startVideoFingerprints(_ jobs: [(id: Int64, path: String)]) {
+        videoFingerprintLock.lock()
+        if videoFingerprintWorking {
+            videoFingerprintLock.unlock()
+            return
+        }
+        videoFingerprintWorking = true
+        videoFingerprintLock.unlock()
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DigUp-video-fingerprints-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        videoFingerprintQueue.async { [self] in
+            defer { try? FileManager.default.removeItem(at: scratch) }
+            for job in jobs {
+                let fingerprint = try? VideoFingerprint.make(of: URL(fileURLWithPath: job.path), scratch: scratch)
+                videoFingerprintLock.lock()
+                videoFingerprintPending.append(VideoFingerprintResult(id: job.id, path: job.path,
+                                                                      fingerprint: fingerprint))
+                videoFingerprintLock.unlock()
+            }
+            videoFingerprintLock.lock()
+            videoFingerprintWorking = false
+            videoFingerprintLock.unlock()
         }
     }
 
