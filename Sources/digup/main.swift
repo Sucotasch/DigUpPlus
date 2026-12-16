@@ -26,6 +26,10 @@ let usage = """
                                               a picture's look-alike fingerprint for those indexed before schema 7
                                               (Find similar's groups use them; one read each, no embedding; the
                                               threads default to the cores minus one)
+      digup video-duplicates <folder>... [--difference P] [--duration-tolerance R] [--json]
+                                              find likely copies of the same video in another quality: 16 sampled
+                                              frames are compared by pHash and durations must be within R (default
+                                              5%; a trailer or short clip never groups with the full film)
       digup faces [status|group|groups|ungrouped|people|name <group> <name>|undo]
                                               people in photos: group the faces found, name a group
       digup status                            what's in the index
@@ -93,7 +97,7 @@ struct Arguments {
     static let valued: Set<String> = ["--index", "--limit", "--kind", "-n", "--offset", "--zgate", "--word-weight", "--new-limit",
                                       "--linger", "--rest-when-idle", "--shot-tokens", "--code-stretch", "--encoder-idle",
                                       "--to", "--memory-limit", "--time-limit", "--start-limit", "--silence-limit",
-                                      "--video-scan", "--video-max-frames",
+                                      "--video-scan", "--video-max-frames", "--difference", "--duration-tolerance",
                                       "--move-limit", "--tries", "--when-quiet", "--print-config", "--stable-roots",
                                       "--from", "--threads", "--tag"]
     static let repeated: Set<String> = ["--exclude", "--exclude-ext", "--code-root", "--code-exclude", "--root-rule",
@@ -898,6 +902,7 @@ do {
     case "repick": exit(try repick(args))
     case "forget": exit(try forget(args))
     case "phash": exit(try phash(args))
+    case "video-duplicates": exit(try videoDuplicates(args))
     case "thumbs": exit(try thumbs(args))
     case "status": try status(args)
     case "speed": try speed(args)
