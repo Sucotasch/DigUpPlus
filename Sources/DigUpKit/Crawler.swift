@@ -24,10 +24,15 @@ public struct Candidate: Sendable {
     /// Find faces in this picture (`RootRule.readsFaces`): kept with the row so the face backfill skips a folder that
     /// said no, even when nothing about the file's other readings changed.
     public let facesPictures: Bool
+    /// A video's reading (`RootRule`): only keyframes, at most this many, and whether its soundtrack is read too.
+    public let videoKeyframes: Bool
+    public let videoMaxFrames: Int
+    public let videoSound: Bool
 
     public init(path: String, kind: FileKind, size: Int64, mtime: Double, inode: UInt64, device: UInt64,
                 tagsOnly: Bool = false, ocrPictures: PictureText = .off, looksPictures: Bool = true,
-                looksDocuments: Bool = true, ocrScans: Bool = false, facesPictures: Bool = true) {
+                looksDocuments: Bool = true, ocrScans: Bool = false, facesPictures: Bool = true,
+                videoKeyframes: Bool = false, videoMaxFrames: Int = 1200, videoSound: Bool = true) {
         self.path = path
         self.kind = kind
         self.size = size
@@ -40,6 +45,9 @@ public struct Candidate: Sendable {
         self.looksDocuments = looksDocuments
         self.ocrScans = ocrScans
         self.facesPictures = facesPictures
+        self.videoKeyframes = videoKeyframes
+        self.videoMaxFrames = videoMaxFrames
+        self.videoSound = videoSound
     }
 }
 
@@ -302,6 +310,9 @@ public enum Crawler {
                     var looksDocuments = true
                     var ocrScans = false
                     var facesPictures = true
+                    var videoKeyframes = false
+                    var videoMaxFrames = 1200
+                    var videoSound = true
                     if !options.code {
                         switch kind {
                         case .image, .screenshot:
@@ -333,6 +344,17 @@ public enum Crawler {
                                 return
                             }
                             looksDocuments = true
+                        case .video:
+                            videoKeyframes = options.videoScan == .keyframes
+                            videoMaxFrames = min(max(options.videoMaxFrames, 1), 20_000)
+                            videoSound = options.videoSound
+                            if let rule = rules[ruleOwner] {
+                                if let scan = rule.videoScan { videoKeyframes = scan == .keyframes }
+                                if let frames = rule.videoMaxFrames {
+                                    videoMaxFrames = min(max(frames, 1), 20_000)
+                                }
+                                if let sound = rule.videoSound { videoSound = sound }
+                            }
                         default: break
                         }
                     }
@@ -371,7 +393,8 @@ public enum Crawler {
                                            inode: info.inode, device: info.device, tagsOnly: tagsOnly,
                                            ocrPictures: ocrPictures, looksPictures: looksPictures,
                                            looksDocuments: looksDocuments, ocrScans: ocrScans,
-                                           facesPictures: facesPictures))
+                                           facesPictures: facesPictures, videoKeyframes: videoKeyframes,
+                                           videoMaxFrames: videoMaxFrames, videoSound: videoSound))
                 }
             }
 

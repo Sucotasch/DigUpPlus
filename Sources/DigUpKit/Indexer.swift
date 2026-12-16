@@ -212,10 +212,12 @@ public final class Indexer {
                     let readsWords = file.ocrPictures.readsWords(for: file.kind)
                     var wordsNeedReading = wordsChange && readsWords
                     if wordsChange, !readsWords, try store.hasPictureText(row.id) { wordsNeedReading = true }
+                    let videoChange = file.kind == .video && (row.videoKeyframes != file.videoKeyframes
+                        || row.videoMaxFrames != file.videoMaxFrames || row.videoSound != file.videoSound)
                     if row.size != file.size || abs(row.mtime - file.mtime) > 0.001 || row.kind != file.kind
                         || row.tagsOnly != file.tagsOnly || row.looksPictures != file.looksPictures
                         || row.asDocument != file.looksDocuments || row.ocrScans != file.ocrScans
-                        || wordsNeedReading {
+                        || wordsNeedReading || videoChange {
                         try store.requeue(row.id, as: file)
                         summary.changed += 1
                         summary.queued.append(row.id)
@@ -734,13 +736,17 @@ public final class Indexer {
                 prepared.payload = .audio(pieces: pieces, duration: duration)
             case .video:
                 let (interval, window, hop) = (options.frameInterval, options.audioWindow, options.audioHop)
+                let scan: VideoScan = batch[0].videoKeyframes ? .keyframes : .full
+                let maxFrames = batch[0].videoMaxFrames
+                let wantsSound = batch[0].videoSound
                 let token = reading
                 let (frames, duration, hasAudio) = try runBlocking {
-                    try await VideoExtractor.keyframes(of: url, every: interval, maxPixel: 1024, to: folder,
+                    try await VideoExtractor.keyframes(of: url, every: interval, maxPixel: 1024,
+                                                       maxFrames: maxFrames, scan: scan, to: folder,
                                                        lowPriority: lowPriority,
                                                        progress: { moved in Indexer.signalReading(token, moved: moved) })
                 }
-                let sound = hasAudio
+                let sound = hasAudio && wantsSound
                     ? try runBlocking { try await AudioExtractor.windows(of: url, window: window, hop: hop, to: folder,
                                                                         lowPriority: lowPriority,
                                                                         progress: { moved in Indexer.signalReading(token, moved: moved) }) }

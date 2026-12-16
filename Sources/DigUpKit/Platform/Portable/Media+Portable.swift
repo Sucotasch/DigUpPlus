@@ -175,15 +175,171 @@ extension AudioExtractor {
 }
 
 extension VideoExtractor {
-    /// Samples a frame every `interval` seconds through ffmpeg and keeps one per shot: a frame that looks like the
-    /// previous kept one (8×8 average hash within 4 bits) only extends it.
-    static func keyframes(of url: URL, every interval: Double, maxPixel: Int, maxFrames: Int = 1200, to folder: URL,
+    /// Whether the container's packets mark keyframes sparsely enough for `-discard nokey` to help. A short ffprobe
+    /// sample avoids turning an all-intra or dense-GOP file into thousands of JPEGs; MPEG-TS ignores the option.
+    private static func sparseKeyframes(of url: URL) -> Bool {
+        guard !Rules.isMPEGTransportStream(url),
+              let text = try? FFmpeg.output(FFmpeg.ffprobe, ["-v", "error", "-read_intervals", "%+#80",
+                                                             "-select_streams", "v:0", "-show_entries",
+                                                             "packet=pts_time,flags", "-of", "csv=p=0",
+                                                             url.path]) else { return false }
+        var keys = 0
+        var total = 0
+        var first: Double?
+        var last: Double?
+        for line in text.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: ",", omittingEmptySubsequences: false)
+            guard parts.count >= 2, let time = Double(parts[0]) else { continue }
+            total += 1
+            if first == nil { first = time }
+            last = time
+            if parts[1].contains("K") { keys += 1 }
+        }
+        guard keys >= 1, total >= 4, let start = first, let end = last, end > start else { return false }
+        return Double(keys) / (end - start) <= 1.5
+    }
+
+    private static func removeTemporary(prefix: String, in folder: URL) {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        for name in names where name.hasPrefix(prefix) {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
+    }
+
+    /// Decodes only the container's keyframes (`-discard nokey` before `-i`), keeping each one's exact timestamp from
+    /// `frame_pts` in milliseconds. At most `maxFrames` keyframes are kept, evenly spread in time when there are more.
+    /// Nil: nothing usable or ffmpeg failed; the caller falls back to decoding every slot.
+    private static func keyframeOnly(of url: URL, maxPixel: Int, maxFrames: Int, duration: Double, to folder: URL,
+                                     lowPriority: Bool, progress: @escaping @Sendable (Bool) -> Void)
+        -> [MediaPiece]? {
+        let prefix = "frame-\(UUID().uuidString)-"
+        let threads = lowPriority ? ["-threads", "1", "-filter_threads", "1"] : []
+        var pending = Data()
+        var lastOut: Int64 = -1
+        do {
+            try FFmpeg.run(FFmpeg.ffmpeg, ["-v", "error", "-nostdin"] + threads + ["-discard", "nokey", "-i", url.path,
+                                           "-an", "-vf", "scale=\(maxPixel):\(maxPixel):force_original_aspect_ratio=decrease",
+                                           "-fps_mode", "passthrough", "-enc_time_base", "1/1000", "-frame_pts", "1",
+                                           "-q:v", "3", "-progress", "pipe:1", "-nostats", "-f", "image2",
+                                           folder.appendingPathComponent(prefix + "%012d.jpg").path],
+                           lowPriority: lowPriority) { data in
+                pending.append(data)
+                while let newline = pending.firstIndex(of: 0x0A) {
+                    let line = String(decoding: pending[pending.startIndex..<newline], as: UTF8.self)
+                    pending.removeSubrange(pending.startIndex...newline)
+                    if line.hasPrefix("out_time_us="), let value = Int64(line.dropFirst("out_time_us=".count)) {
+                        if value != lastOut {
+                            lastOut = value
+                            progress(true)
+                        }
+                    } else if line.hasPrefix("progress=") {
+                        progress(false)
+                    }
+                }
+            }
+        } catch {
+            removeTemporary(prefix: prefix, in: folder)
+            return nil
+        }
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+            .filter { $0.hasPrefix(prefix) && $0.hasSuffix(".jpg") }
+        var raw: [(path: String, time: Double)] = []
+        for name in names {
+            let path = folder.appendingPathComponent(name).path
+            let digits = name.dropFirst(prefix.count).dropLast(4)
+            guard let milliseconds = Int(digits) else {
+                try? FileManager.default.removeItem(atPath: path)
+                continue
+            }
+            let time = Double(milliseconds) / 1000
+            guard time >= 0, time < duration else {
+                try? FileManager.default.removeItem(atPath: path)
+                continue
+            }
+            raw.append((path, time))
+        }
+        guard !raw.isEmpty else {
+            removeTemporary(prefix: prefix, in: folder)
+            return nil
+        }
+        raw.sort { $0.time < $1.time }
+        // More keyframes than the limit: take the ones nearest to evenly spaced target times across the whole video
+        // (not every N-th by index: keyframe gaps vary from a fraction of a second to tens of seconds).
+        let selected: [(path: String, time: Double)]
+        if raw.count > maxFrames {
+            var indices: [Int] = []
+            if maxFrames <= 1 {
+                indices = [raw.count / 2]
+            } else {
+                var used = Set<Int>()
+                for slot in 0..<maxFrames {
+                    let target = Double(slot) * duration / Double(maxFrames - 1)
+                    var best = -1
+                    var bestDistance = Double.infinity
+                    for (index, item) in raw.enumerated() where !used.contains(index) {
+                        let distance = abs(item.time - target)
+                        if distance < bestDistance {
+                            best = index
+                            bestDistance = distance
+                        }
+                    }
+                    if best >= 0 {
+                        used.insert(best)
+                        indices.append(best)
+                    }
+                }
+                indices.sort()
+            }
+            selected = indices.map { raw[$0] }
+            let keep = Set(selected.map { $0.path })
+            for item in raw where !keep.contains(item.path) {
+                try? FileManager.default.removeItem(atPath: item.path)
+            }
+        } else {
+            selected = raw
+        }
+        var frames: [MediaPiece] = []
+        var lastHash: UInt64?
+        for item in selected {
+            progress(true)
+            if let image = RGBImage.load(item.path) {
+                let hash = image.averageHash()
+                if let lastHash, (hash ^ lastHash).nonzeroBitCount <= 4 {
+                    try? FileManager.default.removeItem(atPath: item.path)
+                    continue
+                }
+                lastHash = hash
+            }
+            frames.append(MediaPiece(path: item.path, start: item.time, end: duration))
+        }
+        guard frames.count >= 2 else {
+            removeTemporary(prefix: prefix, in: folder)
+            return nil
+        }
+        return frames
+    }
+
+    /// Samples a frame every `interval` seconds and keeps one per shot: a frame that looks like the previous kept one
+    /// (8×8 average hash within 4 bits) only extends it. `scan == .keyframes` decodes only the container's keyframes
+    /// (7–20× faster on long H.264/VP9/AV1 files) and falls back to the full decode for short videos, MPEG-TS, dense
+    /// keyframes and failures.
+    static func keyframes(of url: URL, every interval: Double, maxPixel: Int, maxFrames: Int = 1200,
+                          scan: VideoScan = .full, minimumDuration: Double = 60, to folder: URL,
                           lowPriority: Bool = false, progress: @escaping @Sendable (Bool) -> Void = { _ in })
         async throws -> (frames: [MediaPiece], duration: Double, hasAudio: Bool) {
         let streams = MediaInfo.streams(of: url)
         let duration = MediaInfo.duration(of: url) ?? 0
         guard duration > 0, streams.video else { return ([], duration, streams.audio) }
-        let step = max(interval, duration / Double(maxFrames))
+        let limit = min(max(maxFrames, 1), 20_000)
+        if scan == .keyframes, duration >= minimumDuration, sparseKeyframes(of: url),
+           let fast = keyframeOnly(of: url, maxPixel: maxPixel, maxFrames: limit, duration: duration, to: folder,
+                                   lowPriority: lowPriority, progress: progress) {
+            var frames = fast
+            // Each kept frame stands for the stretch until the next kept frame.
+            for index in frames.indices.dropLast() { frames[index].end = frames[index + 1].start }
+            return (frames, duration, streams.audio)
+        }
+        let step = max(interval, duration / Double(limit))
         let first = min(0.5, duration / 2)
         let prefix = "frame-\(UUID().uuidString)-"
         // Frame n is the one shown at first + n * step: fps's slots start at `first`, and round=up gives each slot the

@@ -212,7 +212,13 @@ function ruleText(rule) {
   if (docs.documents && docs.ocrDocuments) parts.push("documents + OCR");
   else if (docs.documents) parts.push("documents");
   else if (docs.ocrDocuments) parts.push("OCR documents only");
-  if (kinds.includes("video") || (rule.looksPictures == null && kinds.length === 0)) parts.push("videos");
+  const hasVideo = kinds.includes("video") || (rule.looksPictures == null && kinds.length === 0);
+  if (hasVideo) parts.push("videos");
+  if (hasVideo && rule.videoScan === "keyframes") parts.push("video keyframes only");
+  if (hasVideo && Number(rule.videoMaxFrames) > 0 && Number(rule.videoMaxFrames) !== 1200) {
+    parts.push(`max ${rule.videoMaxFrames} frames/video`);
+  }
+  if (hasVideo && rule.videoSound === false) parts.push("no video sound");
   if (rule.facesPictures === false) parts.push("no faces");
   if (tags && content) parts.push("recordings by tags and sound");
   else if (tags) parts.push("recordings by tags only");
@@ -242,6 +248,9 @@ function rulesObject() {
                       looksPictures: pics.images, facesPictures: rule.facesPictures,
                       ocrPictures: pics.ocr ? "all" : "off",
                       looksDocuments: docs.documents, ocrScans: docs.ocrDocuments,
+                      videoScan: rule.videoScan === "keyframes" ? "keyframes" : "full",
+                      videoMaxFrames: Number(rule.videoMaxFrames) || 1200,
+                      videoSound: rule.videoSound !== false,
                       fastStart: rule.fastStart === true };
     if ((rule.skipTypes || []).length) outRule.skipTypes = rule.skipTypes;
     // The chosen root's stored spelling, or the subfolder's own path.
@@ -284,6 +293,9 @@ function rulePanel(folder) {
     input.onchange = () => { onAudio(); store(); };
   }
   controls.skip.oninput = () => store();
+  controls.videoScan.onchange = () => store();
+  controls.videoMaxFrames.onchange = () => store();
+  controls.videoSound.onchange = () => store();
   if (controls.fastStart) controls.fastStart.onchange = () => store();
   // Its subfolders, while it reads them at all (the rules and choices stay when it doesn't).
   const listSlot = element("div", "subfolders");
@@ -1104,7 +1116,11 @@ async function start() {
                                  skipTypes: rule.skipTypes || [], looksPictures: pics.images,
                                  facesPictures: rule.facesPictures,
                                  ocrPictures: pics.ocr ? "all" : "off", looksDocuments: docs.documents,
-                                 ocrScans: docs.ocrDocuments, fastStart: rule.fastStart === true });
+                                 ocrScans: docs.ocrDocuments,
+                                 videoScan: rule.videoScan === "keyframes" ? "keyframes" : "full",
+                                 videoMaxFrames: rule.videoMaxFrames ?? 1200,
+                                 videoSound: rule.videoSound !== false,
+                                 fastStart: rule.fastStart === true });
     rulePaths.set(key(path), path);
   }
   // Folders picked before this page loaded (Add Folders… opens the picker first).

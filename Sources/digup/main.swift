@@ -63,6 +63,9 @@ let usage = """
       --exclude DIR        don't index this folder (repeatable)
       --exclude-ext EXT    don't index files with this extension (repeatable, or comma-separated: "heic,txt")
       --root-rule JSON     a chosen folder's rule (repeatable): {"root":DIR,"kinds":["image"],"shallow":true}
+      --video-scan MODE    video frame scan: full (default) or keyframes (decode only keyframes)
+      --video-max-frames N frames kept per video at most (default 1200)
+      --video-no-sound     don't read the soundtrack of videos
       --tag-type EXT       read files of this extension by their tags alone, not their sound (repeatable: "mp3")
       --reindex            drop vectors and embed everything again (after changing settings or model)
       --zgate Z            how far a meaning match must stand out (default 2.0)
@@ -90,6 +93,7 @@ struct Arguments {
     static let valued: Set<String> = ["--index", "--limit", "--kind", "-n", "--offset", "--zgate", "--word-weight", "--new-limit",
                                       "--linger", "--rest-when-idle", "--shot-tokens", "--code-stretch", "--encoder-idle",
                                       "--to", "--memory-limit", "--time-limit", "--start-limit", "--silence-limit",
+                                      "--video-scan", "--video-max-frames",
                                       "--move-limit", "--tries", "--when-quiet", "--print-config", "--stable-roots",
                                       "--from", "--threads", "--tag"]
     static let repeated: Set<String> = ["--exclude", "--exclude-ext", "--code-root", "--code-exclude", "--root-rule",
@@ -122,6 +126,12 @@ struct Arguments {
             }
             rootRules.append(rule)
         }
+        if let scan = values["--video-scan"], scan != "full" && scan != "keyframes" {
+            throw CLIError("--video-scan is full or keyframes")
+        }
+        if let text = values["--video-max-frames"], (Int(text).map { $0 < 1 } ?? true) {
+            throw CLIError("--video-max-frames needs a positive number")
+        }
     }
 
     var indexFolder: URL {
@@ -145,6 +155,11 @@ struct Arguments {
         options.excludedExtensions = IndexOptions.extensions((lists["--exclude-ext"] ?? []).joined(separator: ","))
         options.tagTypes = IndexOptions.extensions((lists["--tag-type"] ?? []).joined(separator: ","))
         options.rootRules = rootRules
+        if values["--video-scan"] == "keyframes" { options.videoScan = .keyframes }
+        if let frames = values["--video-max-frames"].flatMap(Int.init) {
+            options.videoMaxFrames = min(max(frames, 1), 20_000)
+        }
+        if flags.contains("--video-no-sound") { options.videoSound = false }
         if let tokens = values["--shot-tokens"].flatMap(Int.init) { options.screenshotBudget = tokens }
         if let characters = values["--code-stretch"].flatMap(Int.init) { options.codeStretch = characters }
         // The rest gate's notion of idle, per read: while someone is at the machine a decoder gives way (below normal,

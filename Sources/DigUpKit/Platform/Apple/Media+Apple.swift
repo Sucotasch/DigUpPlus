@@ -66,7 +66,8 @@ extension VideoExtractor {
     /// (8×8 average hash within 4 bits) only extends it. Screen recordings and lectures shrink a lot.
     /// Google's Video Moments Finder also matches queries against per-frame vectors. `lowPriority` is accepted for the
     /// shared call site; this decode is in-process, so only the child-process platforms can lower it.
-    static func keyframes(of url: URL, every interval: Double, maxPixel: Int, maxFrames: Int = 1200, to folder: URL,
+    static func keyframes(of url: URL, every interval: Double, maxPixel: Int, maxFrames: Int = 1200,
+                          scan: VideoScan = .full, minimumDuration: Double = 60, to folder: URL,
                           lowPriority: Bool = false, progress: @escaping @Sendable (Bool) -> Void = { _ in })
         async throws -> (frames: [MediaPiece], duration: Double, hasAudio: Bool) {
         let asset = AVURLAsset(url: url)
@@ -75,7 +76,8 @@ extension VideoExtractor {
         guard duration.isFinite, duration > 0, !(try await asset.loadTracks(withMediaType: .video)).isEmpty
         else { return ([], duration.isFinite ? duration : 0, hasAudio) }
 
-        let step = max(interval, duration / Double(maxFrames))
+        let step = max(interval, duration / Double(max(1, maxFrames)))
+        // AVAssetImageGenerator has no demuxer discard: `keyframes` still samples evenly with the same limit.
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: maxPixel, height: maxPixel)

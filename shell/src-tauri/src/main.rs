@@ -439,6 +439,16 @@ fn clean_rule_with_fast_start(kinds: Vec<String>, shallow: bool, audio_tags: boo
                               skip_types: Vec<String>, ocr_pictures: Option<String>, looks_pictures: Option<bool>,
                               looks_documents: Option<bool>, ocr_scans: bool, faces_pictures: Option<bool>,
                               fast_start: Option<bool>) -> Option<settings::RootRule> {
+    clean_rule_with_video(kinds, shallow, audio_tags, audio_content, skip_types, ocr_pictures, looks_pictures,
+                          looks_documents, ocr_scans, faces_pictures, fast_start, None, None, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn clean_rule_with_video(kinds: Vec<String>, shallow: bool, audio_tags: bool, audio_content: bool,
+                         skip_types: Vec<String>, ocr_pictures: Option<String>, looks_pictures: Option<bool>,
+                         looks_documents: Option<bool>, ocr_scans: bool, faces_pictures: Option<bool>,
+                         fast_start: Option<bool>, video_scan: Option<String>, video_max_frames: Option<i64>,
+                         video_sound: Option<bool>) -> Option<settings::RootRule> {
     let sent = kinds;
     // A rule saved before the picture/document bits existed said whether it read them by its kinds; the new editor
     // always sends the bits. An empty kind list in an old rule meant every kind. Audio is two reading bits too.
@@ -475,8 +485,15 @@ fn clean_rule_with_fast_start(kinds: Vec<String>, shallow: bool, audio_tags: boo
     let faces = faces_pictures.unwrap_or(looks);
     let faces_pictures = (!faces).then_some(false);
     let fast_start = fast_start.filter(|on| *on);
+    // Only non-default video choices are stored: full decode, 1200 frames and sound are what an old rule says.
+    let has_video = kinds.iter().any(|kind| kind == "video");
+    let video_scan = video_scan.filter(|value| value == "keyframes").filter(|_| has_video);
+    let video_max_frames = video_max_frames.map(|frames| frames.clamp(1, 20_000))
+        .filter(|frames| *frames != 1200).filter(|_| has_video);
+    let video_sound = if video_sound == Some(false) && has_video { Some(false) } else { None };
     let plain = looks && ocr.as_deref().unwrap_or("off") == "off" && faces
-        && looks_documents.is_none() && ocr_scans.is_none() && fast_start.is_none();
+        && looks_documents.is_none() && ocr_scans.is_none() && fast_start.is_none()
+        && video_scan.is_none() && video_max_frames.is_none() && video_sound.is_none();
     let ocr_pictures = ocr.filter(|value| value == "all");
     // Every kind the main index has (the code index has kinds of its own and never gets a folder rule).
     let all_kinds = !kinds.iter().any(|kind| kind == "code") && kinds.len() == KINDS.len() - 1;
@@ -492,7 +509,7 @@ fn clean_rule_with_fast_start(kinds: Vec<String>, shallow: bool, audio_tags: boo
         Some(settings::RootRule { kinds: if all_kinds { Vec::new() } else { kinds }, shallow,
                                   audio_tags: Some(audio_tags), audio_content: Some(audio_content), skip_types,
                                   ocr_pictures, looks_pictures, looks_documents, ocr_scans, faces_pictures,
-                                  fast_start })
+                                  fast_start, video_scan, video_max_frames, video_sound })
     }
 }
 
@@ -509,9 +526,12 @@ fn rules_for(folders: &[String], sent: BTreeMap<String, settings::RootRule>) -> 
         let key = if models::same_path(Path::new(owner), Path::new(&path)) { owner.clone() } else { path };
         let (tags, content) = (rule.tags_bit(), rule.content_bit());
         let scans = rule.ocr_scans.unwrap_or(false);
-        if let Some(rule) = clean_rule_with_fast_start(rule.kinds, rule.shallow, tags, content, rule.skip_types,
+        let video_scan = rule.video_scan.clone();
+        let video_max_frames = rule.video_max_frames;
+        if let Some(rule) = clean_rule_with_video(rule.kinds, rule.shallow, tags, content, rule.skip_types,
                                        rule.ocr_pictures, rule.looks_pictures, rule.looks_documents, scans,
-                                       rule.faces_pictures, rule.fast_start) {
+                                       rule.faces_pictures, rule.fast_start, video_scan, video_max_frames,
+                                       rule.video_sound) {
             out.insert(key, rule);
         }
     }
@@ -550,8 +570,11 @@ fn rules_to_arguments(rules: &BTreeMap<String, settings::RootRule>) -> Vec<Strin
         let faces = rule.faces_pictures.unwrap_or(looks);
         let looks_documents = rule.looks_documents.unwrap_or(true);
         let scans = rule.ocr_scans.unwrap_or(false);
+        let video_scan = rule.video_scan.as_deref().filter(|value| *value == "keyframes");
+        let video_max_frames = rule.video_max_frames.filter(|frames| *frames != 1200);
+        let video_sound = rule.video_sound == Some(false);
         if kinds.is_empty() && !rule.shallow && skip_types.is_empty() && pictures.is_none() && looks && faces
-            && looks_documents && !scans {
+            && looks_documents && !scans && video_scan.is_none() && video_max_frames.is_none() && !video_sound {
             continue;
         }
         let mut payload = json!({ "root": root, "shallow": rule.shallow,
@@ -576,6 +599,15 @@ fn rules_to_arguments(rules: &BTreeMap<String, settings::RootRule>) -> Vec<Strin
         }
         if scans {
             payload["ocrScans"] = json!(true);
+        }
+        if let Some(scan) = video_scan {
+            payload["videoScan"] = json!(scan);
+        }
+        if let Some(frames) = video_max_frames {
+            payload["videoMaxFrames"] = json!(frames);
+        }
+        if video_sound {
+            payload["videoSound"] = json!(false);
         }
         args.extend(["--root-rule".to_string(), payload.to_string()]);
     }
@@ -4090,7 +4122,9 @@ fn set_skipped(app: AppHandle, shell: State<'_, Arc<Shell>>, skipped: Vec<String
 fn set_root_rule(app: AppHandle, shell: State<'_, Arc<Shell>>, folder: String, kinds: Vec<String>, shallow: bool,
                  audio_tags: bool, audio_content: bool, skip_types: Vec<String>,
                  ocr_pictures: Option<String>, looks_pictures: Option<bool>, looks_documents: Option<bool>,
-                 ocr_scans: bool, faces_pictures: Option<bool>, fast_start: Option<bool>) -> Result<(), String> {
+                 ocr_scans: bool, faces_pictures: Option<bool>, fast_start: Option<bool>,
+                 video_scan: Option<String>, video_max_frames: Option<i64>, video_sound: Option<bool>)
+    -> Result<(), String> {
     // The folders actually searched: the launch arguments' in a dev run, else the settings'.
     let searched = shell.folders();
     {
@@ -4110,9 +4144,10 @@ fn set_root_rule(app: AppHandle, shell: State<'_, Arc<Shell>>, folder: String, k
             settings.root_rules.remove(&existing);
         }
         // The engine's order, without repeats, and nothing it doesn't know.
-        if let Some(rule) = clean_rule_with_fast_start(kinds, shallow, audio_tags, audio_content, skip_types,
+        if let Some(rule) = clean_rule_with_video(kinds, shallow, audio_tags, audio_content, skip_types,
                                                        ocr_pictures, looks_pictures, looks_documents, ocr_scans,
-                                                       faces_pictures, fast_start) {
+                                                       faces_pictures, fast_start, video_scan, video_max_frames,
+                                                       video_sound) {
             settings.root_rules.insert(key, rule);
         }
         settings.save(&shell.settings_path).map_err(|error| format!("can't save the settings: {error}"))?;
@@ -5235,6 +5270,53 @@ mod tests {
     }
 
     #[test]
+    fn a_folders_video_reading_is_its_own() {
+        // Only video, the default pictures/documents off: keyframes, 300 frames, no soundtrack.
+        let rule = super::clean_rule_with_video(vec!["video".into()], false, false, false, Vec::new(),
+                                                Some("off".into()), Some(false), Some(false), false, None, None,
+                                                Some("keyframes".into()), Some(300), Some(false)).unwrap();
+        assert_eq!(rule.kinds, vec!["video"]);
+        assert_eq!(rule.video_scan.as_deref(), Some("keyframes"));
+        assert_eq!(rule.video_max_frames, Some(300));
+        assert_eq!(rule.video_sound, Some(false));
+        let mut rules = std::collections::BTreeMap::new();
+        rules.insert("C:/Films".to_string(), rule);
+        let payload: serde_json::Value = serde_json::from_str(&super::rules_to_arguments(&rules)[1]).unwrap();
+        assert_eq!(payload["videoScan"], serde_json::json!("keyframes"));
+        assert_eq!(payload["videoMaxFrames"], serde_json::json!(300));
+        assert_eq!(payload["videoSound"], serde_json::json!(false));
+        // Default video choices keep no rule and no JSON keys.
+        assert!(super::clean_rule_with_video(Vec::new(), false, true, true, Vec::new(), None, None, None, false,
+                                             None, None, Some("full".into()), Some(1200), Some(true)).is_none());
+        let plain = super::clean_rule_with_video(vec!["video".into()], false, false, false, Vec::new(),
+                                                 Some("off".into()), Some(false), Some(false), false, None, None,
+                                                 Some("full".into()), Some(1200), Some(true)).unwrap();
+        assert!(plain.video_scan.is_none() && plain.video_max_frames.is_none() && plain.video_sound.is_none());
+        let mut plain_rules = std::collections::BTreeMap::new();
+        plain_rules.insert("C:/Films".to_string(), plain);
+        let payload: serde_json::Value = serde_json::from_str(&super::rules_to_arguments(&plain_rules)[1]).unwrap();
+        assert!(payload.get("videoScan").is_none() && payload.get("videoMaxFrames").is_none()
+                && payload.get("videoSound").is_none());
+        // A folder that leaves videos out drops video choices from its rule.
+        let pictures = super::clean_rule_with_video(vec!["image".into()], false, false, false, Vec::new(),
+                                                    Some("off".into()), Some(true), Some(false), false, None, None,
+                                                    Some("keyframes".into()), Some(300), Some(false)).unwrap();
+        assert_eq!(pictures.kinds, vec!["screenshot", "image"]);
+        assert!(pictures.video_scan.is_none() && pictures.video_max_frames.is_none() && pictures.video_sound.is_none());
+        // A rule only changing a video bit is still a rule.
+        let keyframes_only = super::clean_rule_with_video(vec!["video".into()], false, false, false, Vec::new(),
+                                                          Some("off".into()), Some(false), Some(false), false, None,
+                                                          None, Some("keyframes".into()), None, None).unwrap();
+        assert_eq!(keyframes_only.video_scan.as_deref(), Some("keyframes"));
+        // Setup's Save rebuilds the rule list for the chosen trees: the video bits survive it.
+        let folders = vec!["C:\\Films".to_string()];
+        let mut sent = std::collections::BTreeMap::new();
+        sent.insert("C:\\Films".to_string(), keyframes_only);
+        let kept = super::rules_for(&folders, sent);
+        assert_eq!(kept["C:\\Films"].video_scan.as_deref(), Some("keyframes"));
+    }
+
+    #[test]
     fn a_documents_look_and_text_are_bits_of_their_own() {
         let docs = vec!["pdf".into(), "doc".into(), "video".into()];
         // Documents off, OCR Documents on: only PDFs, for their scans' text; text documents leave.
@@ -5263,6 +5345,7 @@ mod tests {
             ocr_pictures: Some("all".into()), looks_pictures: None, looks_documents: None, ocr_scans: Some(true),
             faces_pictures: None,
             fast_start: None,
+            ..RootRule::default()
         });
         let rules = super::rules_for(&folders, sent);
         let rule = rules.get("C:\\Photos\\Screenshoot").expect("the subfolder's rule is kept");

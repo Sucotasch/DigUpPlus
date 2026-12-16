@@ -13,6 +13,9 @@ import Testing
 @Suite final class VideoTests {
     static let shots = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .appendingPathComponent("Videos/shots.ts")
+    /// The same three shots as an MP4 (keyframes at 0, 4, 8 s) for the keyframe-only path, which MPEG-TS ignores.
+    static let mp4Shots = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("Videos/shots.mp4")
     let folder: URL = {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpTests-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -24,6 +27,38 @@ import Testing
     }
 
     /// A frame's time is when it's shown: each shot once, in order, each at a time inside its shot.
+    @Test func keyframesOnlyReadsKeyframesWithTheirExactTimes() async throws {
+        let frames = try await VideoExtractor.keyframes(of: Self.mp4Shots, every: 3, maxPixel: 320,
+                                                        scan: .keyframes, minimumDuration: 0, to: folder).frames
+        #expect(frames.map { Int($0.start.rounded()) } == [0, 4, 8])
+        let colors = try frames.map { try ImageTests.decode($0.path).quadrants[0] }
+        #expect(colors == ["R", "G", "B"])
+        #expect(frames.last?.end == 12)
+    }
+
+    @Test func keyframesOnlyKeepsAtMostTheFrameLimitEvenlyInTime() async throws {
+        let frames = try await VideoExtractor.keyframes(of: Self.mp4Shots, every: 3, maxPixel: 320, maxFrames: 2,
+                                                        scan: .keyframes, minimumDuration: 0, to: folder).frames
+        #expect(frames.map { Int($0.start.rounded()) } == [0, 8])
+        let colors = try frames.map { try ImageTests.decode($0.path).quadrants[0] }
+        #expect(colors == ["R", "B"])
+        #expect(frames.count == 2 && frames[0].end == frames[1].start && frames[1].end == 12)
+    }
+
+    /// Keyframe-only falls back to the full decode for short clips (below its minimum duration) and for MPEG-TS,
+    /// where `-discard nokey` produced every frame rather than only keyframes.
+    @Test func keyframesOnlyFallsBackWhereTheDemuxerCannotSkip() async throws {
+        let short = try await VideoExtractor.keyframes(of: Self.mp4Shots, every: 3, maxPixel: 320,
+                                                       scan: .keyframes, to: folder).frames
+        let shortColors = try short.map { try ImageTests.decode($0.path).quadrants[0] }
+        #expect(shortColors == ["R", "G", "B"])
+        #expect(short.first?.start == 0.5)   // the full path's first slot, not the keyframe at 0
+        let transport = try await VideoExtractor.keyframes(of: Self.shots, every: 3, maxPixel: 320,
+                                                           scan: .keyframes, minimumDuration: 0, to: folder).frames
+        let transportColors = try transport.map { try ImageTests.decode($0.path).quadrants[0] }
+        #expect(transportColors == ["R", "G", "B"])
+    }
+
     @Test func framesAreTimedWhenShown() async throws {
         let frames = try await VideoExtractor.keyframes(of: Self.shots, every: 3, maxPixel: 320, to: folder).frames
         let colors = try frames.map { try ImageTests.decode($0.path).quadrants[0] }

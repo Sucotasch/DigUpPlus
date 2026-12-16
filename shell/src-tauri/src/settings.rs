@@ -128,13 +128,23 @@ pub struct RootRule {
     /// that folder changed. None means every file is checked at every launch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fast_start: Option<bool>,
+    /// Video reading: "keyframes" decodes only the container's keyframes; absent means full decode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_scan: Option<String>,
+    /// Frames kept per video at most; absent means 1200.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_max_frames: Option<i64>,
+    /// Read the video's soundtrack too; absent (or true) means yes, only false is stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_sound: Option<bool>,
 }
 
 impl Default for RootRule {
     fn default() -> Self {
         RootRule { kinds: Vec::new(), shallow: false, audio_tags: None, audio_content: None, skip_types: Vec::new(),
                    ocr_pictures: None, looks_pictures: None, looks_documents: None, ocr_scans: None,
-                   faces_pictures: None, fast_start: None }
+                   faces_pictures: None, fast_start: None, video_scan: None, video_max_frames: None,
+                   video_sound: None }
     }
 }
 
@@ -278,6 +288,10 @@ mod tests {
                                               ..RootRule::default() });
         settings.root_rules.insert("D:\\Records".into(),
                                    RootRule { kinds: vec!["audio".into()], shallow: true, ..RootRule::default() });
+        settings.root_rules.insert("D:\\Films".into(),
+                                   RootRule { kinds: vec!["video".into()], shallow: false,
+                                              video_scan: Some("keyframes".into()), video_max_frames: Some(300),
+                                              video_sound: Some(false), ..RootRule::default() });
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).root_rules, settings.root_rules);
         // A file from before rules were a setting keeps working, with no rules.

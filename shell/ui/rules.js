@@ -72,6 +72,36 @@ function ruleControls(rule, box, allowFastStart = true) {
   const videosOn = oldRule ? (rule.kinds || []).length === 0 || rule.kinds.includes("video")
                            : rule.kinds.includes("video");
   const videos = choice("Videos", videosOn, "video");
+  // How videos are sampled: full decode (accurate) or only container keyframes (fast); frame cap; soundtrack.
+  const scanLabel = make("label", "option");
+  scanLabel.append(make("span", "text", "Video scan"));
+  const videoScan = make("select", "field");
+  for (const [value, label] of [["full", "Full decode (accurate)"], ["keyframes", "Keyframes only (fast)"]]) {
+    const option = make("option", "", label);
+    option.value = value;
+    videoScan.append(option);
+  }
+  videoScan.value = rule.videoScan === "keyframes" ? "keyframes" : "full";
+  scanLabel.append(videoScan);
+  box.append(scanLabel);
+  const framesLabel = make("label", "option");
+  framesLabel.append(make("span", "text", "Max frames per video"));
+  const videoMaxFrames = make("select", "field");
+  const frameChoices = [300, 600, 1200];
+  const currentFrames = Number(rule.videoMaxFrames);
+  if (Number.isInteger(currentFrames) && currentFrames >= 1 && !frameChoices.includes(currentFrames)) {
+    frameChoices.push(currentFrames);
+    frameChoices.sort((a, b) => a - b);
+  }
+  for (const frames of frameChoices) {
+    const option = make("option", "", String(frames));
+    option.value = String(frames);
+    videoMaxFrames.append(option);
+  }
+  videoMaxFrames.value = String(frameChoices.includes(currentFrames) ? currentFrames : 1200);
+  framesLabel.append(videoMaxFrames);
+  box.append(framesLabel);
+  const videoSound = choice("Read the video's soundtrack", rule.videoSound ?? true);
   const audioChoice = (label, checked) => choice(label, checked);
   const inKinds = (rule.kinds || []).length === 0 || (rule.kinds || []).includes("audio");
   // A rule saved before the bits existed read recordings exactly when its kinds included them.
@@ -122,8 +152,11 @@ function ruleControls(rule, box, allowFastStart = true) {
              skipTypes: skip.value.split(",").map((type) => type.trim()).filter(Boolean),
              looksPictures: images.checked, facesPictures: faces.checked, ocrPictures: ocr.checked ? "all" : "off",
              looksDocuments: documents.checked, ocrScans: ocrDocuments.checked,
+             videoScan: videoScan.value === "keyframes" ? "keyframes" : "full",
+             videoMaxFrames: Number(videoMaxFrames.value) || 1200,
+             videoSound: videoSound.checked,
              fastStart: fastStart ? fastStart.checked : false };
   };
   return { values, hint, images, faces, ocr, documents, ocrDocuments, videos, tags, content, skip, depth,
-           fastStart };
+           videoScan, videoMaxFrames, videoSound, fastStart };
 }

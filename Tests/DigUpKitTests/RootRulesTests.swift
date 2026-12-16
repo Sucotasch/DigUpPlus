@@ -246,6 +246,70 @@ import Testing
         #expect(rule.picturesText == .all && rule.readsScans)
     }
 
+    @Test func aRuleReadsVideoFieldsFromTheShellsJSON() throws {
+        let json = #"{"root":"/x","kinds":["video"],"shallow":false,"videoScan":"keyframes","videoMaxFrames":300,"videoSound":false}"#
+        let rule = try JSONDecoder().decode(RootRule.self, from: Data(json.utf8))
+        #expect(rule.readsVideoKeyframes && rule.videoFrameLimit == 300 && !rule.readsVideoSound)
+        let plain = try JSONDecoder().decode(RootRule.self, from: Data(#"{"root":"/x","shallow":false}"#.utf8))
+        #expect(!plain.readsVideoKeyframes && plain.videoFrameLimit == 1200 && plain.readsVideoSound)
+    }
+
+    @Test func aFolderSaysHowVideosAreRead() throws {
+        try write("film.mp4")
+        try write("photo.jpg")
+        let report = Crawler.crawl([folder], options: options([
+            RootRule(root: folder.path, videoScan: .keyframes, videoMaxFrames: 300, videoSound: false),
+        ]))
+        let video = report.candidates.first { $0.kind == .video }
+        #expect(video?.videoKeyframes == true && video?.videoMaxFrames == 300 && video?.videoSound == false)
+        // The video bits only concern videos: pictures keep the neutral defaults.
+        let photo = report.candidates.first { $0.kind == .image }
+        #expect(photo?.videoKeyframes == false && photo?.videoMaxFrames == 1200 && photo?.videoSound == true)
+        // A rule saved before these fields reads videos the old way.
+        let old = Crawler.crawl([folder], options: options([RootRule(root: folder.path)]))
+        let oldVideo = old.candidates.first { $0.kind == .video }
+        #expect(oldVideo?.videoKeyframes == false && oldVideo?.videoMaxFrames == 1200 && oldVideo?.videoSound == true)
+        // With no folder rule the index-wide options apply.
+        var global = options([])
+        global.videoScan = .keyframes
+        global.videoMaxFrames = 600
+        global.videoSound = false
+        let fromOptions = Crawler.crawl([folder], options: global)
+        let optionVideo = fromOptions.candidates.first { $0.kind == .video }
+        #expect(optionVideo?.videoKeyframes == true && optionVideo?.videoMaxFrames == 600
+                && optionVideo?.videoSound == false)
+    }
+
+    @Test func theVideoReadingTravelsWithTheRowAndRequeuesOnlyChangedVideos() throws {
+        let clip = try write("clip.mp4")
+        let photo = try write("photo.jpg")
+        let store = try IndexStore(directory: folder.appendingPathComponent("index-video-reading"))
+        func sync(_ rules: [RootRule]) throws -> Indexer.SyncSummary {
+            let indexer = try Indexer(store: store, options: options(rules),
+                                      makeEmbedder: { throw WorkerError.notFound("sync doesn't need a model") })
+            return try indexer.sync([folder])
+        }
+        #expect(try sync([]).added == 2)
+        for file in try store.files(under: [folder.path]) { try store.finish(file.id, state: "done") }
+        #expect(try sync([]).changed == 0)
+        let changed = try sync([RootRule(root: folder.path, videoScan: .keyframes, videoMaxFrames: 300,
+                                          videoSound: false)])
+        #expect(changed.changed == 1)
+        let videoRow = try #require(try store.file(at: clip.path))
+        #expect(videoRow.videoKeyframes && videoRow.videoMaxFrames == 300 && !videoRow.videoSound)
+        #expect(videoRow.state == "pending")
+        let photoRow = try #require(try store.file(at: photo.path))
+        #expect(!photoRow.videoKeyframes && photoRow.videoMaxFrames == 1200 && photoRow.videoSound)
+        #expect(photoRow.state == "done")
+        // Removing the rule brings the video back to the old reading and requeues only it again.
+        try store.finish(videoRow.id, state: "done")
+        let reverted = try sync([])
+        #expect(reverted.changed == 1)
+        let restored = try #require(try store.file(at: clip.path))
+        #expect(!restored.videoKeyframes && restored.videoMaxFrames == 1200 && restored.videoSound)
+        #expect(try store.file(at: photo.path)?.state == "done")
+    }
+
     @Test func aFolderSaysHowMuchTextToRead() throws {
         try write("photo.jpg")
         try write("Screenshots/shot.png")

@@ -145,7 +145,7 @@ CLI/тесты: добавлены `--video-scan full|keyframes`, `--video-max-f
 - [x] `Indexer`: `maxFrames`, отключение звука видео.
 - [x] CLI-флаги `--video-scan`, `--video-max-frames`, `--video-no-sound`.
 - [x] Тесты Swift/Rust, включая фикстуру `Tests/DigUpKitTests/Videos/shots.mp4` (3 keyframe-плана), fallback на `shots.ts` и миграцию schema 20→21.
-- [x] Документация и проверка на временном индексе (без изменения реального индекса).
+- [x] Документация и проверка на временном индексе (без изменения реального индекса): `Backdoor Loving Tonight` (H.264, 278 с) в keyframe-режиме с лимитом 3 и без звука дал 2 кадра с точными метками `0.0` и `272.17` с, 0 звуковых окон, schema 21.
 
 ## 9. Ссылки
 

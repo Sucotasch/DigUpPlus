@@ -72,6 +72,9 @@ public struct IndexOptions: Sendable {
     public var pageBudget = 280
     public var frameBudget = 70
     public var frameInterval = 3.0         // seconds between sampled video frames (near-duplicates are dropped)
+    public var videoScan: VideoScan = .full
+    public var videoMaxFrames = 1200
+    public var videoSound = true
     public var audioWindow = 30.0          // the model silently ignores audio past 30 s of one input
     public var audioHop = 25.0
     public var excludedFolders: [String] = []
@@ -116,6 +119,11 @@ public enum PictureText: String, Codable, Sendable {
     }
 }
 
+/// How a video's frames are sampled: every slot decoded (`full`), or only the container's keyframes (`keyframes`).
+public enum VideoScan: String, Codable, Sendable {
+    case full, keyframes
+}
+
 /// What a chosen folder holds: the kinds to index (nil: every kind), whether its subfolders are walked, and how its
 /// recordings are read. The crawler applies it to the nearest chosen folder of each path, so a folder chosen inside
 /// another keeps its own rule.
@@ -146,10 +154,19 @@ public struct RootRule: Codable, Sendable, Equatable {
     /// Find faces in this folder's pictures (the People layer). nil for a rule saved before this was a setting: the
     /// rule's look bit says it, since a folder that didn't look at its pictures didn't find faces in them.
     public var facesPictures: Bool?
+    /// How videos are sampled: `full` (default, every slot decoded) or `keyframes` (`-discard nokey`). nil means full.
+    public var videoScan: VideoScan?
+    /// Most frames kept per video; nil means 1200. In keyframe mode a smaller limit picks keyframes evenly in time.
+    public var videoMaxFrames: Int?
+    /// Whether a video's soundtrack is read too; nil means yes.
+    public var videoSound: Bool?
 
     /// The two bits, with the "not stored yet" default of yes.
     public var readsAudioByTags: Bool { audioTags ?? true }
     public var readsAudioByContent: Bool { audioContent ?? true }
+    public var readsVideoKeyframes: Bool { videoScan == .keyframes }
+    public var readsVideoSound: Bool { videoSound ?? true }
+    public var videoFrameLimit: Int { min(max(videoMaxFrames ?? 1200, 1), 20_000) }
     /// A rule with an explicit look bit, or any picture text choice, is from the version that separates the two; an
     /// older rule's kinds say whether it looked at pictures.
     /// Index the pictures' look. A rule saved before the bit existed looked at the pictures its kinds included.
@@ -187,7 +204,8 @@ public struct RootRule: Codable, Sendable, Equatable {
     public init(root: String, kinds: Set<FileKind>? = nil, shallow: Bool = false, audioTags: Bool? = nil,
                 audioContent: Bool? = nil, skipTypes: [String]? = nil, ocrPictures: PictureText? = nil,
                 looksPictures: Bool? = nil, looksDocuments: Bool? = nil, ocrScans: Bool? = nil,
-                facesPictures: Bool? = nil) {
+                facesPictures: Bool? = nil, videoScan: VideoScan? = nil, videoMaxFrames: Int? = nil,
+                videoSound: Bool? = nil) {
         self.root = root
         self.kinds = kinds
         self.shallow = shallow
@@ -199,6 +217,9 @@ public struct RootRule: Codable, Sendable, Equatable {
         self.looksDocuments = looksDocuments
         self.ocrScans = ocrScans
         self.facesPictures = facesPictures
+        self.videoScan = videoScan
+        self.videoMaxFrames = videoMaxFrames
+        self.videoSound = videoSound
     }
 }
 

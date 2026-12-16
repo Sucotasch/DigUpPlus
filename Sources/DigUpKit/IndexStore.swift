@@ -25,6 +25,11 @@ public struct FileRecord: Sendable {
     public let ocrScans: Bool
     /// Find faces in this picture (`Candidate.facesPictures`): the face backfill and grouping leave it out otherwise.
     public let facesPictures: Bool
+    /// A video's reading (`Candidate.videoKeyframes`/`videoMaxFrames`/`videoSound`): only keyframes, frame limit,
+    /// soundtrack. Kept on the row so a rule change re-reads exactly the videos whose reading changed.
+    public let videoKeyframes: Bool
+    public let videoMaxFrames: Int
+    public let videoSound: Bool
 }
 
 /// The on-disk index: one SQLite file with files, their segments (with fp16 vectors), and an FTS5 table.
@@ -35,7 +40,7 @@ public struct FileRecord: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 20
+    static let schemaVersion: Int64 = 21
     /// The grid thumbnail recipe; a change makes every stored thumbnail stale and a new one is made on demand.
     public static let thumbnailRecipe = "jpeg-512/1"
     /// The long side of a stored grid thumbnail (and the largest request answered from it without the original).
@@ -202,6 +207,7 @@ public final class IndexStore {
             if (1...17).contains(version) { try migrateDirMtimes() }
             if (1...18).contains(version) { try migrateThumbnails() }
             if (1...19).contains(version) { try migrateSegmentThumbnails() }
+            if (1...20).contains(version) { try migrateVideoReading() }
         }
         try checkPhashRecipe()
     }
@@ -227,6 +233,9 @@ public final class IndexStore {
                 looks INTEGER NOT NULL DEFAULT 1,         -- a picture's image vector (0: its words only)
                 as_document INTEGER NOT NULL DEFAULT 1,   -- a PDF shown as a document (0: its scanned pages' text only)
                 faces_pictures INTEGER NOT NULL DEFAULT 1, -- find faces in this picture (0: the folder says no)
+                video_keyframes INTEGER NOT NULL DEFAULT 0, -- sample only keyframes (0: full decode)
+                video_max_frames INTEGER NOT NULL DEFAULT 1200, -- frames kept per video at most
+                video_sound INTEGER NOT NULL DEFAULT 1,   -- read the video's soundtrack (0: skip)
                 phash BLOB                                -- Phash256 of a picture: Find similar's groups
             );
             CREATE INDEX files_inode ON files(device, inode);
@@ -654,6 +663,23 @@ public final class IndexStore {
             """)
     }
 
+    /// Schema 20 → 21: a folder's video rule (keyframes only, frame limit, soundtrack). The defaults keep every
+    /// existing video reading exactly as before.
+    private func migrateVideoReading() throws {
+        var columns = Set<String>()
+        try db.query("PRAGMA table_info(files)") { columns.insert($0.text(1) ?? "") }
+        if !columns.contains("video_keyframes") {
+            try db.execute("ALTER TABLE files ADD COLUMN video_keyframes INTEGER NOT NULL DEFAULT 0")
+        }
+        if !columns.contains("video_max_frames") {
+            try db.execute("ALTER TABLE files ADD COLUMN video_max_frames INTEGER NOT NULL DEFAULT 1200")
+        }
+        if !columns.contains("video_sound") {
+            try db.execute("ALTER TABLE files ADD COLUMN video_sound INTEGER NOT NULL DEFAULT 1")
+        }
+        try db.execute("PRAGMA user_version = 21")
+    }
+
     /// The fingerprint recipe changed: every stored hash was made the old way, and two recipes together would group
     /// nothing. They go, to be computed again; the pictures and their vectors are untouched.
     private func checkPhashRecipe() throws {
@@ -684,7 +710,7 @@ public final class IndexStore {
 
     // MARK: Files
 
-    static let fileColumns = "id, path, kind, size, mtime, inode, device, state, detail, tags_only, ocr_pictures, ocr_scans, looks, as_document, faces_pictures"
+    static let fileColumns = "id, path, kind, size, mtime, inode, device, state, detail, tags_only, ocr_pictures, ocr_scans, looks, as_document, faces_pictures, video_keyframes, video_max_frames, video_sound"
 
     static func record(_ row: Statement) -> FileRecord {
         FileRecord(id: row.int(0), path: row.text(1) ?? "", kind: FileKind(rawValue: row.text(2) ?? "") ?? .doc,
@@ -692,7 +718,8 @@ public final class IndexStore {
                    device: UInt64(bitPattern: row.int(6)), state: row.text(7) ?? "pending", detail: row.text(8),
                    tagsOnly: row.int(9) != 0, ocrPictures: PictureText(rawValue: row.text(10) ?? "") ?? .screenshots,
                    looksPictures: row.int(12) != 0, asDocument: row.int(13) != 0, ocrScans: row.int(11) != 0,
-                   facesPictures: row.int(14) != 0)
+                   facesPictures: row.int(14) != 0, videoKeyframes: row.int(15) != 0,
+                   videoMaxFrames: max(1, Int(row.int(16))), videoSound: row.int(17) != 0)
     }
 
     /// The pictures a face pass would read under these roots: images, done, and allowed by their folder's Faces bit.
@@ -1367,14 +1394,15 @@ public final class IndexStore {
     public func insert(_ file: Candidate) throws -> Int64 {
         try db.transaction {   // the row and its name entry together
             try db.run("""
-                INSERT INTO files(path, kind, size, mtime, inode, device, tags_only, ocr_pictures, ocr_scans, looks, as_document, faces_pictures)
-                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO files(path, kind, size, mtime, inode, device, tags_only, ocr_pictures, ocr_scans, looks, as_document, faces_pictures, video_keyframes, video_max_frames, video_sound)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                        [.text(file.path), .text(file.kind.rawValue), .int(file.size), .double(file.mtime),
                         .int(Int64(bitPattern: file.inode)), .int(Int64(bitPattern: file.device)),
                         .int(file.tagsOnly ? 1 : 0), .text(file.ocrPictures.rawValue), .int(file.ocrScans ? 1 : 0),
                         .int(file.looksPictures ? 1 : 0), .int(file.looksDocuments ? 1 : 0),
-                        .int(file.facesPictures ? 1 : 0)])
+                        .int(file.facesPictures ? 1 : 0), .int(file.videoKeyframes ? 1 : 0),
+                        .int(Int64(file.videoMaxFrames)), .int(file.videoSound ? 1 : 0)])
             let id = db.lastInsertID
             try addNameRow(file: id, path: file.path)
             return id
@@ -1407,13 +1435,15 @@ public final class IndexStore {
             try deleteSegments(of: id, keepingName: true)
             try db.run("""
                 UPDATE files SET kind = ?, size = ?, mtime = ?, inode = ?, device = ?, tags_only = ?,
-                    ocr_pictures = ?, ocr_scans = ?, looks = ?, as_document = ?, faces_pictures = ?, state = 'pending',
+                    ocr_pictures = ?, ocr_scans = ?, looks = ?, as_document = ?, faces_pictures = ?,
+                    video_keyframes = ?, video_max_frames = ?, video_sound = ?, state = 'pending',
                     detail = NULL, info = NULL, indexed_at = NULL WHERE id = ?
                 """, [.text(file.kind.rawValue), .int(file.size), .double(file.mtime),
                       .int(Int64(bitPattern: file.inode)), .int(Int64(bitPattern: file.device)),
                       .int(file.tagsOnly ? 1 : 0), .text(file.ocrPictures.rawValue), .int(file.ocrScans ? 1 : 0),
                       .int(file.looksPictures ? 1 : 0), .int(file.looksDocuments ? 1 : 0),
-                      .int(file.facesPictures ? 1 : 0), .int(id)])
+                      .int(file.facesPictures ? 1 : 0), .int(file.videoKeyframes ? 1 : 0),
+                      .int(Int64(file.videoMaxFrames)), .int(file.videoSound ? 1 : 0), .int(id)])
         }
     }
 

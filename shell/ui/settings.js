@@ -740,7 +740,13 @@ function ruleText(rule) {
   if (docs.documents && docs.ocrDocuments) parts.push("documents + OCR");
   else if (docs.documents) parts.push("documents");
   else if (docs.ocrDocuments) parts.push("OCR documents only");
-  if (kinds.includes("video") || (rule.looksPictures == null && kinds.length === 0)) parts.push("videos");
+  const hasVideo = kinds.includes("video") || (rule.looksPictures == null && kinds.length === 0);
+  if (hasVideo) parts.push("videos");
+  if (hasVideo && rule.videoScan === "keyframes") parts.push("video keyframes only");
+  if (hasVideo && Number(rule.videoMaxFrames) > 0 && Number(rule.videoMaxFrames) !== 1200) {
+    parts.push(`max ${rule.videoMaxFrames} frames/video`);
+  }
+  if (hasVideo && rule.videoSound === false) parts.push("no video sound");
   if (rule.facesPictures === false) parts.push("no faces");
   if (tags && content) parts.push("recordings by tags and sound");
   else if (tags) parts.push("recordings by tags only");
