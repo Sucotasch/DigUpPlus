@@ -10,8 +10,8 @@
 # leaves DLLs with their import libraries.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-TAG=b12540   # EmbeddingGemma 2 support came in b11452+; this also carries the upstream pooled-embedding graph work
-COMMIT=95b09b62beb95c40fc6b317a0c1473c27b5f27fa   # TAG's commit: a tag can be moved, a commit can't
+TAG=b13368   # EmbeddingGemma 2 support came in b11452+; this also carries the upstream pooled-embedding graph work
+COMMIT=7b923e60af99239b876f33c192b736623ab573cf   # TAG's commit: a tag can be moved, a commit can't
 # A new TAG ships only if `swift test` passes: ReferenceVectorTests checks it makes the same vectors, so every index is
 # kept. If it fails, keep this TAG, or bump LlamaEmbedder.vectorVersion and write the reference vectors again
 # (DIGUP_WRITE_REFERENCE=1 swift test --filter ReferenceVectorTests): every index then embeds again.

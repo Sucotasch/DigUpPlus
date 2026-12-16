@@ -29,7 +29,7 @@
 
 - `Sources/DigUpKit/ModelFiles.swift` — единственный источник имён, размеров, SHA-256, репозитория и ревизии. Сейчас два файла:
   - `embeddinggemma-2-Q8_0.gguf` — 309 855 456 байт;
-  - `mmproj-embeddinggemma-2-Q8_0.gguf` — 554 821 024 байта.
+  - `mmproj-embeddinggemma-2-Q8_0.gguf` — 554 821 056 байта.
 - `Sources/LlamaRuntime/LlamaModels.swift`:
   - `DIGUP_MODELS` задан → helper смотрит **только** в эту папку;
   - переменная не задана → `ModelFiles.installed` (Application Support), затем Hugging Face cache;
@@ -199,7 +199,7 @@ pub fn folder_state(folder: &Path, expected_volume: Option<u64>) -> FolderState;
 {"state":"missing","message":"Model files are not installed"}
 {"state":"unavailable","message":"The model folder is unavailable: G:\\Ai\\DigUp\\Models"}
 {"state":"verifying","folder":"...","checked":1,"total":2}
-{"state":"downloading","folder":"...","bytes":0,"total":864676480}
+{"state":"downloading","folder":"...","bytes":0,"total":864676512}
 {"state":"ready","folder":"..."}
 {"state":"failed","message":"..."}
 ```

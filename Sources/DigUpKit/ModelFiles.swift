@@ -11,7 +11,7 @@ import Foundation
 /// both agree on.
 public enum ModelFiles {
     public static let repository = "ggml-org/embeddinggemma-2-GGUF"
-    public static let revision = "bfcd298762cc34d0357ece5ebdd31791a3a374d8"
+    public static let revision = "6ea3e3a309d12a4779cfda98b8c19800d2d5da71"
 
     public struct File: Sendable, Equatable {
         public let name: String
@@ -47,8 +47,8 @@ public enum ModelFiles {
     public static let text = File(name: "embeddinggemma-2-Q8_0.gguf", bytes: 309_855_456,
                                   sha256: "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135")
     /// The image and audio encoders (555 MB).
-    public static let media = File(name: "mmproj-embeddinggemma-2-Q8_0.gguf", bytes: 554_821_024,
-                                   sha256: "c4a8a52691ecef40618438928bdf9e68379b854e24166f292592353db0aab64f")
+    public static let media = File(name: "mmproj-embeddinggemma-2-Q8_0.gguf", bytes: 554_821_056,
+                                   sha256: "0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8")
     /// In download order.
     public static let all = [text, media]
     public static let totalBytes = all.reduce(0) { $0 + $1.bytes }

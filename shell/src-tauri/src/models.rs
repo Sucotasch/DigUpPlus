@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 pub const MODEL_FILES: [&str; 2] = ["embeddinggemma-2-Q8_0.gguf", "mmproj-embeddinggemma-2-Q8_0.gguf"];
-pub const MODEL_BYTES: [u64; 2] = [309_855_456, 554_821_024];
+pub const MODEL_BYTES: [u64; 2] = [309_855_456, 554_821_056];
 pub const TOTAL_BYTES: u64 = MODEL_BYTES[0] + MODEL_BYTES[1];
 pub const PROFILE_ID: &str = "embeddinggemma-2";
 /// Room to download next to files that are still there, and for the drive not to fill to the last byte.
