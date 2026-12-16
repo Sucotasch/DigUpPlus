@@ -54,14 +54,15 @@ import Foundation
 ///                                               sequence of `0001.jpg…` into `out`, or one contact sheet there.
 ///                                               "second" stops after the count; "evenly" spans the clip (reads it
 ///                                               all). Formats the web view can't play are fine — ffmpeg reads.
-///   {"op":"visual_groups","paths":[…],"difference":6,"tag_expression":[…]} → {"groups":[[path…],…],"computed":n,
-///     "pending":n}: Find similar's look-alike groups (Phash256; `difference` is a percentage of the 256 bits). A few
-///     missing fingerprints are computed per call and kept; a tag expression keeps only members it selects (the cache
-///     stays the whole collection's groups and is filtered per request).
-///   {"op":"video_duplicates","difference":22,"duration_tolerance":0.05,"scan":false} → {"groups":[{"paths":[
-///     {"path","duration","size","modified"}],"difference","durationSpread"}],"total":n,"fingerprinted":n,"failed":n,
-///     "remaining":n,"working":bool}: duplicate videos in another quality (16-frame pHash + duration check). With
-///     "scan":true, missing fingerprints are computed in the background; poll with "scan":false for progress/result.
+///   {"op":"visual_groups","paths":[…],"difference":6,"video_difference":22,"duration_tolerance":0.05,
+///     "pictures":true,"videos":true,"scan_videos":false,"tag_expression":[…]}
+///     → {"groups":[[{path, kind, segment, info, …}, …], …],"computed":n,"pending":n,"video_pending":n,
+///     "video_working":bool,"video_failed":n}: the window's look-alike groups (Pictures use Phash256; `difference` is
+///     a percentage of the 256 bits. A few missing picture fingerprints are computed per call and kept; a tag
+///     expression keeps only members it selects (the cache stays the whole collection's groups and is filtered per
+///     request). Videos use stored video fingerprints when `video_difference`/`duration_tolerance` match; `scan_videos`
+///     starts the background scan for videos lacking a fingerprint, and `video_pending`/`video_working` report its
+///     progress. `pictures`/`videos` limit which kinds are grouped (default true).
 ///   {"op":"reload"}                           → {"ok":true,"vectors":n,"code_vectors":n}: after indexing changed the index
 ///   {"op":"picture_changed","path":…,"size":n,"mtime":n,"before":{"width":n,"height":n},
 ///     "after":{"width":n,"height":n},"rotate":n,"flip":"horizontal|vertical"}
@@ -144,6 +145,10 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
     /// search asks for the same groups, and regrouping 4,208 pictures per query would be wasted work.
     private struct GroupCache {
         let difference: Double
+        let videoDifference: Double
+        let durationTolerance: Double
+        let pictures: Bool
+        let videos: Bool
         let generation: Int
         let pending: Int
         let groups: [[[String: Any]]]
@@ -873,21 +878,37 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             startLoadingVectors()
             return ["ok": true, "encoder": encoderState, "vectors": searcher.vectorsLoaded ? searcher.vectorCount : 0]
         case "visual_groups":
-            // The window's Find similar. With `all`, the groups are the whole connected collection's, so a result
-            // that contains one member can show the whole available group; the window puts the best-ranked member
-            // on screen as the head. Otherwise the paths come in ranking order (the page it has loaded). An optional
-            // tag expression keeps only members of its result set; the cache stays the whole collection's groups.
+            // The window's look-alike line (Find similar, the Images/Video chips, and All files). With `all`, the
+            // groups are the whole connected collection's, so a result that contains one member can show the whole
+            // available group; the window puts the best-ranked member on screen as the head. `pictures`/`videos`
+            // (default true) pick which kinds take part: pictures use Phash256 and `difference`, videos use
+            // `video_fingerprint` (sampled frame pHash + duration guard) and `video_difference`/`duration_tolerance`.
+            // Missing video fingerprints are computed in the background only when `scan_videos` asks; the window
+            // polls while it runs.
             let difference = request["difference"] as? Double ?? 6
+            let videoDifference = (request["video_difference"] as? NSNumber)?.doubleValue
+                ?? VideoFingerprint.defaultMaximumDifference
+            let durationTolerance = (request["duration_tolerance"] as? NSNumber)?.doubleValue
+                ?? VideoFingerprint.defaultDurationTolerance
+            let pictures = request["pictures"] as? Bool ?? true
+            let videos = request["videos"] as? Bool ?? true
+            let scanVideos = request["scan_videos"] as? Bool == true
             let wholeCollection = request["all"] as? Bool == true
+            drainVideoFingerprintResults(into: store)
             let filterTerms = try tagExpressionTerms(request) + legacyTagTerms(request)
             let allowed = filterTerms.isEmpty ? nil
                 : try searcher.paths(of: try searcher.tagSet(filterTerms))
             if wholeCollection, let cached = groupCache, cached.difference == difference,
+               cached.videoDifference == videoDifference, cached.durationTolerance == durationTolerance,
+               cached.pictures == pictures, cached.videos == videos,
                cached.generation == generation, cached.pending == 0 {
-                return ["groups": filterGroups(cached.groups, to: allowed), "computed": 0, "pending": 0]
+                return ["groups": filterGroups(cached.groups, to: allowed), "computed": 0, "pending": 0,
+                        "video_pending": 0, "video_working": false, "video_failed": 0]
             }
             let paths: [String]
-            if wholeCollection {
+            if !pictures {
+                paths = []
+            } else if wholeCollection {
                 // Only the connected folders: a missing root is not part of the active collection. Existence is not
                 // checked here (11k `fileExists` calls on the HDD took seconds); a file deleted since indexing shows
                 // its kind's icon if its group is opened, and the result page's own filter still drops it.
@@ -898,7 +919,7 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                 paths = (request["paths"] as? [String] ?? []).filter { allowed?.contains($0) ?? true }
             }
             var hashes = try store.phashes(for: paths)
-            // Missing fingerprints: a fixed number a call, on a few threads (about a second), kept for next time.
+            // Missing picture fingerprints: a fixed number a call, on a few threads (about a second), kept for next time.
             var wanted: [(id: Int64, path: String)] = []
             for path in paths where hashes[path] == nil {
                 guard let file = try store.file(at: path), file.kind == .image || file.kind == .screenshot
@@ -918,11 +939,51 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             // are some.
             let pending = computed > 0 ? paths.filter { hashes[$0] == nil }.count : 0
             let grouped = LookalikeGroups.group(paths: paths, hashes: hashes, difference: difference)
+
+            // Videos: only indexed rows with a stored video fingerprint can be grouped now; missing ones wait for the
+            // background scan (`scan_videos`), so a search request never blocks on sixteen seeks per video.
+            let videoFiles: [FileRecord]
+            if !videos {
+                videoFiles = []
+            } else if wholeCollection {
+                videoFiles = try store.videoFiles().filter {
+                    FolderSelection.isSearched($0.path, folders: roots, skipped: skipped)
+                }
+            } else {
+                videoFiles = (request["paths"] as? [String] ?? []).compactMap { path in
+                    guard let file = try? store.file(at: path), file.kind == .video,
+                          allowed?.contains(path) ?? true else { return nil }
+                    return file
+                }
+            }
+            var videoHashes: [String: VideoFingerprint] = [:]
+            for file in videoFiles { if let fingerprint = file.videoFingerprint { videoHashes[file.path] = fingerprint } }
+            videoFingerprintLock.lock()
+            let failedIds = videoFingerprintFailed
+            let wasWorking = videoFingerprintWorking
+            videoFingerprintLock.unlock()
+            let missingVideos = videoFiles.filter {
+                videoHashes[$0.path] == nil && !failedIds.contains($0.id)
+            }
+            if scanVideos, !missingVideos.isEmpty, !wasWorking {
+                startVideoFingerprints(missingVideos.map { (id: $0.id, path: $0.path) })
+            }
+            let videoGroups = VideoDuplicates.groups(paths: videoFiles.map(\.path), fingerprints: videoHashes,
+                                                      maximumDifference: videoDifference,
+                                                      durationTolerance: durationTolerance)
+            videoFingerprintLock.lock()
+            let videoWorking = videoFingerprintWorking
+            let failed = videoFiles.filter { failedIds.contains($0.id) }.count
+            videoFingerprintLock.unlock()
+            let videoPending = missingVideos.count
             guard wholeCollection else {
-                return ["groups": grouped, "computed": computed, "pending": pending]
+                let allGroups: [[String]] = grouped + videoGroups.map(\.paths)
+                return ["groups": allGroups, "computed": computed, "pending": pending,
+                        "video_pending": videoPending, "video_working": videoWorking, "video_failed": failed]
             }
             // The whole group's rows, not only the paths: a member the query did not rank is still part of the group
-            // it opens, and the window needs its kind, size, date and picture facts.
+            // it opens, and the window needs its kind, size, date and picture facts. Videos carry their own kind and
+            // a frame segment so the normal cells, preview and file operations treat them as videos.
             var hits: [String: [String: Any]] = [:]
             for group in grouped {
                 for path in group where hits[path] == nil {
@@ -933,49 +994,27 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                     hits[path] = hit
                 }
             }
+            let videoByPath = Dictionary(uniqueKeysWithValues: videoFiles.map { ($0.path, $0) })
+            for group in videoGroups {
+                for path in group.paths where hits[path] == nil {
+                    guard let file = videoByPath[path] else { continue }
+                    var hit: [String: Any] = ["path": path, "kind": "video", "segment": "frame",
+                                              "modified": file.mtime, "size": file.size]
+                    if let info = try? store.info(of: file.id) { hit["info"] = info }
+                    hits[path] = hit
+                }
+            }
             let hitGroups = grouped.map { $0.compactMap { hits[$0] } }
-            groupCache = GroupCache(difference: difference, generation: generation, pending: pending,
-                                    groups: hitGroups)
-            return ["groups": filterGroups(hitGroups, to: allowed), "computed": computed, "pending": pending]
-        case "video_duplicates":
-            drainVideoFingerprintResults(into: store)
-            let maximum = (request["difference"] as? NSNumber)?.doubleValue
-                ?? VideoFingerprint.defaultMaximumDifference
-            let tolerance = (request["duration_tolerance"] as? NSNumber)?.doubleValue
-                ?? VideoFingerprint.defaultDurationTolerance
-            let scan = request["scan"] as? Bool == true
-            let videos = try store.videoFiles().filter {
-                FolderSelection.isSearched($0.path, folders: roots, skipped: skipped)
+                + videoGroups.map { group in group.paths.compactMap { hits[$0] } }
+            if pending == 0, videoPending == 0, !videoWorking {
+                groupCache = GroupCache(difference: difference, videoDifference: videoDifference,
+                                        durationTolerance: durationTolerance, pictures: pictures, videos: videos,
+                                        generation: generation, pending: 0, groups: hitGroups)
+            } else {
+                groupCache = nil
             }
-            let paths = videos.map(\.path)
-            let fingerprints = try store.videoFingerprints(for: paths)
-            videoFingerprintLock.lock()
-            let failedIds = videoFingerprintFailed
-            let working = videoFingerprintWorking
-            videoFingerprintLock.unlock()
-            let missing = videos.filter { fingerprints[$0.path] == nil && !failedIds.contains($0.id) }
-            if scan, !missing.isEmpty, !working {
-                startVideoFingerprints(missing.map { (id: $0.id, path: $0.path) })
-            }
-            let groups = VideoDuplicates.groups(paths: paths, fingerprints: fingerprints,
-                                                maximumDifference: maximum, durationTolerance: tolerance)
-            var details: [String: [String: Any]] = [:]
-            for file in videos {
-                guard let fingerprint = fingerprints[file.path] else { continue }
-                details[file.path] = ["path": file.path, "duration": fingerprint.duration, "size": file.size,
-                                      "modified": file.mtime]
-            }
-            let groupJSON: [[String: Any]] = groups.map { group in
-                ["paths": group.paths.compactMap { details[$0] }, "difference": group.difference,
-                 "durationSpread": group.durationSpread]
-            }
-            videoFingerprintLock.lock()
-            let nowWorking = videoFingerprintWorking
-            let failed = videos.filter { failedIds.contains($0.id) }.count
-            videoFingerprintLock.unlock()
-            return ["groups": groupJSON, "total": videos.count,
-                    "fingerprinted": videos.filter { fingerprints[$0.path] != nil }.count,
-                    "failed": failed, "remaining": missing.count, "working": nowWorking]
+            return ["groups": filterGroups(hitGroups, to: allowed), "computed": computed, "pending": pending,
+                    "video_pending": videoPending, "video_working": videoWorking, "video_failed": failed]
         case "status":
             var reply: [String: Any] = ["encoder": encoderState, "vectors": searcher.vectorsLoaded ? searcher.vectorCount : 0,
                                         "code_vectors": codeSearcher?.vectorsLoaded == true ? codeSearcher!.vectorCount : 0,
@@ -1010,6 +1049,7 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             if let fingerprint = result.fingerprint {
                 if let row = try? store.file(result.id), row.path == result.path {
                     try? store.setVideoFingerprint(fingerprint, file: result.id)
+                    groupCache = nil   // the video's duplicate group changed
                 }
             } else {
                 videoFingerprintLock.lock()
@@ -1020,7 +1060,7 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
     }
 
     /// Runs the sixteen-seek video fingerprint extraction off the request loop. Results are drained and stored on the
-    /// next `video_duplicates` request, so no second SQLite writer is opened.
+    /// next `visual_groups` request, so no second SQLite writer is opened.
     private func startVideoFingerprints(_ jobs: [(id: Int64, path: String)]) {
         videoFingerprintLock.lock()
         if videoFingerprintWorking {

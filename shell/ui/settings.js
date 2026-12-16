@@ -69,6 +69,10 @@ function renderSearch() {
   if (document.activeElement !== $("lookalike-difference")) {
     $("lookalike-difference").value = info.lookalike?.difference ?? 6;
   }
+  $("lookalike-videos").checked = info.lookalike?.videos !== false;
+  if (document.activeElement !== $("lookalike-video-difference")) {
+    $("lookalike-video-difference").value = info.lookalike?.videoDifference ?? 22;
+  }
   $("search-note").hidden = true;
 }
 
@@ -107,10 +111,17 @@ let lookalikeSaving = null;
 function saveLookalike() {
   const field = $("lookalike-difference");
   const difference = Number(field.value);
+  const videoField = $("lookalike-video-difference");
+  const videoDifference = Number(videoField.value);
   const note = $("lookalike-note");
   if (field.value.trim() === "" || !Number.isFinite(difference) || difference < 0 || difference > 50) {
     note.hidden = false;
     note.textContent = "The difference is a number, 0 to 50.";
+    return;
+  }
+  if (videoField.value.trim() === "" || !Number.isFinite(videoDifference) || videoDifference < 0 || videoDifference > 50) {
+    note.hidden = false;
+    note.textContent = "The video difference is a number, 0 to 50.";
     return;
   }
   note.hidden = true;
@@ -121,9 +132,12 @@ function saveLookalike() {
         groups: $("lookalike-groups").checked,
         everywhere: $("lookalike-everywhere").checked,
         difference,
+        videos: $("lookalike-videos").checked,
+        videoDifference,
       });
       info.lookalike = saved;
       if (document.activeElement !== field) field.value = saved.difference;
+      if (document.activeElement !== videoField) videoField.value = saved.videoDifference;
     } catch (error) {
       fail(error);
     }
@@ -133,6 +147,9 @@ $("lookalike-groups").addEventListener("change", saveLookalike);
 $("lookalike-everywhere").addEventListener("change", saveLookalike);
 $("lookalike-difference").addEventListener("input", saveLookalike);
 $("lookalike-difference").addEventListener("change", saveLookalike);
+$("lookalike-videos").addEventListener("change", saveLookalike);
+$("lookalike-video-difference").addEventListener("input", saveLookalike);
+$("lookalike-video-difference").addEventListener("change", saveLookalike);
 
 // Changed in the window's own controls: the Settings tab follows.
 tauri.event.listen("lookalike", ({ payload }) => {

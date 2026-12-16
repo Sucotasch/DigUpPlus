@@ -217,11 +217,11 @@
       <label class="option">
         <input type="checkbox" id="lookalike-everywhere">
         <span class="text">
-          <span class="name">Group look-alikes in every search that shows pictures</span>
-          <span class="info">Off: a normal search ranks its pictures as they are, and groups belong to Find similar
-            alone. On: copies fold under their best-ranked match in every picture search, with the look-alike line above
-            the results (its switch turns it off for the current one). Documents and recordings have no look-alikes, so
-            the line stays out of those categories.</span>
+          <span class="name">Group look-alikes and duplicate videos in every search</span>
+          <span class="info">Off: a normal search ranks its pictures and videos as they are; groups belong to Find
+            similar and the Video chip alone. On: copies fold under their best-ranked match in every picture or video
+            search, with the group line above the results (its switch turns it off for the current one). Documents and
+            recordings have no look-alikes, so the line stays out of those categories.</span>
         </span>
       </label>
       <label class="option">
@@ -233,6 +233,28 @@
         </span>
         <input id="lookalike-difference" type="number" min="0" max="50" step="0.5" value="6"
                aria-label="Look-alike difference, percent">
+      </label>
+
+      <h3>Duplicate videos</h3>
+      <label class="option">
+        <input type="checkbox" id="lookalike-videos">
+        <span class="text">
+          <span class="name">Group duplicate videos in Video searches</span>
+          <span class="info">Videos with the same sampled frames and within 5% of the same length fold into one cell
+            in the Video chip, with a badge showing how many others it holds. The same group controls, selection and
+            file operations work on them; a trailer or short clip never joins the full film's group. Before a video is
+            grouped the first time, the line's Group the rest button reads its frames in the background.</span>
+        </span>
+      </label>
+      <label class="option">
+        <span class="text">
+          <span class="name">How different two videos' frames may be</span>
+          <span class="info">A percentage of the 256 bits over sixteen sampled frames. Measured on a real collection:
+            another size or quality stays under 22% (a 360p/720p copy 5–7%, heavy re-compression 9%, a small
+            watermark 14%, a 5% border crop 18%); unrelated videos of the same length differ by about 51%.</span>
+        </span>
+        <input id="lookalike-video-difference" type="number" min="0" max="50" step="0.5" value="22"
+               aria-label="Video frame difference, percent">
       </label>
       <p class="note" id="lookalike-note" hidden></p>
       <p class="note" id="search-note" hidden></p>

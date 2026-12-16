@@ -57,6 +57,9 @@ here. What this fork changes is what surrounds the engine:
   (`G` opens or folds the one under the cursor, `Shift+G` all of them), ticking the best match takes the whole group, and
   **Groups only** leaves the lone pictures out. The same can be turned on for every search in Settings → Search. A
   difference in percent (on the line, and in Settings) says how close two pictures must be. A normal search is unchanged.
+  **Duplicate videos join the same line in the Video chip:** videos with the same sampled frames and length within 5%
+  fold the same way (a trailer or short clip never joins the full film), with a 22% frame difference and a 14%
+  close-copy preset; missing video fingerprints are read in the background from the line's *Group the rest* button.
 - **A large look on hover.** Rest the pointer on a picture for a moment and it comes up at close to its own size, up to
   the window, with the file's name, kind, date, size and folder along the top, without changing the selection or taking a
   click; the pointer alone decides, and moving on puts it away. On a **folded** look-alike group the wheel over that

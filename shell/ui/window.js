@@ -62,6 +62,8 @@ let painted = null;
 /// The latest grouping request: a reply from an older one must not redraw the list after a newer page or a newer
 /// search has already asked (two replies in flight made the window jump twice).
 let groupToken = 0;
+/// The look-alike line's poll while video fingerprints are read in the background.
+let groupPoll = null;
 
 const state = {
   query: "",
@@ -110,7 +112,12 @@ const state = {
   groupingEverywhere: false,   // Settings: group look-alikes in every search, not only Find similar
   onlyGroups: false,     // Find similar: leave the pictures that look like nothing else out of the list
   groupDifference: 6,
-  groupingPending: 0,
+  videoGrouping: true,   // Settings: group duplicate videos in the Video chip's searches
+  groupVideoDifference: 22,   // percent of the sampled-frame fingerprint: the measured default
+  groupingPending: 0,    // pictures without a fingerprint
+  groupVideoPending: 0,  // videos without a fingerprint
+  groupVideoWorking: false,
+  groupVideoFailed: 0,
   tiered: false,        // the list is the Images filter's cosine layers (visible / weaker / hidden)
   tierCutoffs: null,    // {visible, weak} the layers are cut on (the defaults, or lowered for a low-scale query)
   hidden: [],           // images under the weak cutoff: shown only when their fold is opened
@@ -900,15 +907,51 @@ function chooseTag(name) {
 /// Whether the window groups its results now. Find similar has its own switch (on unless turned off); a normal search
 /// groups only when Settings → Search asks for it, so the main list stays as it was. The view doesn't matter: the table
 /// folds the same way (a swipe through the views must not lose the groups).
-/// Whether this search can hold pictures at all: look-alike groups are fingerprints of pictures, and documents,
-/// recordings and videos have none, so the line and the work behind it stay out of those categories.
+/// Whether this search can hold pictures at all: their look-alike groups are fingerprints of pictures, and
+/// documents and recordings have none, so the line and the work behind it stay out of those categories.
 function picturesPossible() {
   return state.filter === null || state.filter === "images";
 }
 
+/// The Video chip's own search: videos have no Find similar, so the line lives there (and folds duplicate or similar
+/// videos by their sampled-frame fingerprints and duration).
+function videoGroupView() {
+  return !state.like && state.filter === "video";
+}
+
+/// Whether the look-alike line shows: Find similar and the Video chip always show it (that is where their switches
+/// live); an ordinary search shows it only while Settings → Search asks to group everywhere.
+function groupLineActive() {
+  if (isCode() || !state.hasResults) return false;
+  if (state.like) return picturesPossible();
+  if (state.filter === "video") return true;
+  return picturesPossible() && state.groupingEverywhere;
+}
+
+/// The line's switch for the mode it is showing.
+function groupOnState() {
+  if (state.like) return state.grouping;
+  if (videoGroupView()) return state.videoGrouping;
+  return state.groupingEverywhere;
+}
+
+/// Whether the window groups its results now: Find similar has its own switch, the Video chip its own, and the other
+/// searches group pictures and videos only when "group in every search" is on.
 function groupingActive() {
-  if (isCode() || !picturesPossible()) return false;
-  return state.like ? state.grouping : state.groupingEverywhere;
+  if (isCode()) return false;
+  if (state.like) return picturesPossible() && state.grouping;
+  if (state.filter === "video") return state.videoGrouping;
+  if (!picturesPossible()) return false;
+  return state.groupingEverywhere;
+}
+
+/// Which kinds the helper should group for the current search: Find similar ranks pictures, the Video chip videos,
+/// and All files follows the switches (videos only alongside pictures when the everywhere setting is on).
+function groupRequestKinds() {
+  if (state.like) return { pictures: true, videos: false };
+  if (state.filter === "video") return { pictures: false, videos: true };
+  if (state.filter === null) return { pictures: true, videos: state.videoGrouping };
+  return { pictures: true, videos: false };
 }
 
 /// The badge a group's representative carries: "+N" while folded, "−N" while open. The grid puts it on the picture, the
@@ -930,8 +973,10 @@ function groupBadge(hit) {
 /// Says how many of the group's files are chosen, so a folded group with hidden copies shows it at a glance.
 function decorateGroupBadge(badge, group) {
   const chosen = group.filter((path) => state.selected.has(path)).length;
+  const video = state.groupHits?.get(badge.dataset.group)?.kind === "video";
   badge.classList.toggle("chosen", chosen > 0);
-  badge.title = (groupOpen(group) ? "Fold these look-alikes (G)" : `${group.length - 1} more like this (G)`)
+  badge.title = (groupOpen(group) ? `Fold these ${video ? "duplicate videos" : "look-alikes"} (G)`
+                                  : `${group.length - 1} more like this (G)`)
     + (chosen ? ` · ${chosen} of ${group.length} chosen` : "");
 }
 
@@ -1019,11 +1064,16 @@ function resultGroups() {
 /// as it always did.
 function clearGroups() {
   groupToken += 1;
+  clearTimeout(groupPoll);
+  groupPoll = null;
   state.groups = null;
   state.groupsByPath = null;
   state.groupHits = null;
   state.rank = new Map();
   state.groupingPending = 0;
+  state.groupVideoPending = 0;
+  state.groupVideoWorking = false;
+  state.groupVideoFailed = 0;
   state.groupOpen.clear();
   state.expandAll = false;
 }
@@ -1031,11 +1081,13 @@ function clearGroups() {
 /// The helper's look-alike groups for what the list shows, then a redraw only if the folds changed. Grouping belongs to
 /// the search that started it: a later page, or fingerprints still being read in the background, never regroupes the
 /// list under the person (that is what made it jump while they were scrolling). The line's button finishes an old
-/// index's fingerprints when asked.
-async function refreshGroups() {
+/// index's fingerprints when asked; video fingerprints run in the background and the line polls while they do.
+async function refreshGroups(scan = false) {
   const token = ++groupToken;
+  clearTimeout(groupPoll);
+  groupPoll = null;
   if (!groupingActive() || !state.hasResults) {
-    if (state.groups) {
+    if (state.groups || state.groupingPending || state.groupVideoPending || state.groupVideoWorking) {
       clearGroups();
       renderContent();
       renderGroups();
@@ -1045,10 +1097,13 @@ async function refreshGroups() {
   }
   const generation = state.generation;
   const before = state.groups;
+  const kinds = groupRequestKinds();
   try {
-    // The whole connected collection, not just the loaded page: a group whose other pictures the query did not rank
+    // The whole connected collection, not just the loaded page: a group whose other members the query did not rank
     // is still one result, and its extras travel with it.
     const reply = await ask({ op: "visual_groups", all: true, difference: state.groupDifference,
+                              video_difference: state.groupVideoDifference, duration_tolerance: 0.05,
+                              pictures: kinds.pictures, videos: kinds.videos, scan_videos: Boolean(scan),
                               ...(state.tagTerms.length ? { tag_expression: state.tagTerms } : {}) });
     if (generation !== state.generation || token !== groupToken) return;
     rebuildRank();
@@ -1074,6 +1129,12 @@ async function refreshGroups() {
       if (state.selection && group.includes(state.selection) && state.selection !== head) state.selection = head;
     }
     state.groupingPending = reply.pending ?? 0;
+    state.groupVideoPending = reply.video_pending ?? 0;
+    state.groupVideoWorking = reply.video_working === true;
+    state.groupVideoFailed = reply.video_failed ?? 0;
+    if (state.groupVideoWorking || (scan && state.groupVideoPending > 0)) {
+      groupPoll = setTimeout(() => { groupPoll = null; refreshGroups(true); }, 700);
+    }
   } catch {
     if (generation !== state.generation || token !== groupToken) return;
     clearGroups();
@@ -1187,55 +1248,87 @@ function applyGrouping() {
 let lookalikeSave = Promise.resolve();
 function saveLookalike() {
   const value = { groups: state.grouping, everywhere: state.groupingEverywhere,
-                  difference: state.groupDifference };
+                  difference: state.groupDifference, videos: state.videoGrouping,
+                  videoDifference: state.groupVideoDifference };
   lookalikeSave = lookalikeSave
     .then(() => invoke("set_lookalike", value))
     .then((saved) => {
       state.groupDifference = Number(saved.difference ?? state.groupDifference);
+      state.groupVideoDifference = Number(saved.videoDifference ?? state.groupVideoDifference);
       renderGroups();
     })
     .catch(failed);
 }
 
-/// The line under the kind chips, only in Find similar: how many groups and folded pictures, all/none, and the
-/// difference. It is the only new control in the window, and a normal search never sees it.
+/// The line under the kind chips: how many groups and folded files, all/none, the switch for this mode, Groups only
+/// and the difference with its presets. Find similar and the Video chip always show it (their switch lives there);
+/// an ordinary search shows it only while Settings → Search groups everything.
 function renderGroups() {
   const line = $("groups");
-  // Find similar always shows its line (that is where the switch lives); a normal search shows it only while it groups,
-  // and only where pictures can be: a documents or recordings search has nothing to fold.
-  const on = state.like ? state.grouping : state.groupingEverywhere;
-  const active = !isCode() && picturesPossible() && state.hasResults
-    && (Boolean(state.like) || state.groupingEverywhere);
+  const active = groupLineActive();
   line.hidden = !active;
   if (!active) return;
+  const video = videoGroupView();
+  const on = groupOnState();
   const groups = resultGroups();
   const folded = groups.reduce((sum, group) => sum + (groupOpen(group) ? 0 : group.length - 1), 0);
   const chosen = groups.reduce((sum, group) => sum + group.filter((path) => state.selected.has(path)).length, 0);
-  const pending = state.groupingPending;
-  $("groups-count").textContent = !on ? "Look-alike groups are off"
+  const pending = state.groupingPending + state.groupVideoPending;
+  const working = state.groupVideoWorking;
+  const [one, many] = video ? ["video", "videos"]
+    : state.filter === null ? ["file", "files"] : ["picture", "pictures"];
+  const noFingerprint = `${pending.toLocaleString()} ${pending === 1 ? `${one} has` : `${many} have`} no fingerprint yet`;
+  $("groups-count").textContent = !on ? (video ? "Duplicate video grouping is off" : "Look-alike groups are off")
     : groups.length
       ? `${groups.length.toLocaleString()} ${groups.length === 1 ? "group" : "groups"}`
         + (folded ? ` · ${folded.toLocaleString()} folded` : " · all shown")
         + (state.onlyGroups ? " · groups only" : "")
         + (chosen ? ` · ${chosen.toLocaleString()} chosen` : "")
         + (pending ? ` · ${pending.toLocaleString()} without a fingerprint` : "")
-      : pending ? `${pending.toLocaleString()} pictures have no fingerprint yet`
-      : "No look-alikes grouped";
-  $("groups-count").title = chosen ? "Alt+click a picture to clear its look-alike group's selection" : "";
-  // An index made before schema 7 has no fingerprints for some pictures: the button reads them and groups them now,
-  // once, instead of folding rows under the person while they browse.
-  $("groups-more").hidden = !on || !pending;
-  $("groups-more").textContent = "Group the rest";
-  $("groups-more").title = `${pending.toLocaleString()} ${pending === 1 ? "picture has" : "pictures have"} no fingerprint yet`;
+      : working ? `Fingerprinting ${many}…`
+      : pending ? noFingerprint
+      : video ? "No duplicate videos grouped" : "No look-alikes grouped";
+  $("groups-count").title = chosen ? (video
+    ? "Alt+click a video to clear its duplicate group's selection"
+    : "Alt+click a picture to clear its look-alike group's selection")
+    : state.groupVideoFailed ? `${state.groupVideoFailed.toLocaleString()} ${state.groupVideoFailed === 1 ? "video" : "videos"} couldn't be read` : "";
+  // An index made before schema 7/22 has no fingerprints for some files: the button reads them and groups them now,
+  // once, instead of folding rows under the person while they browse. Video fingerprints run in the background.
+  $("groups-more").hidden = !on || (!pending && !working);
+  $("groups-more").disabled = working;
+  $("groups-more").textContent = working ? "Reading video frames…" : "Group the rest";
+  $("groups-more").title = working
+    ? `${pending.toLocaleString()} ${pending === 1 ? one : many} still without a fingerprint`
+    : `${pending.toLocaleString()} ${pending === 1 ? `${one} has` : `${many} have`} no fingerprint yet`;
   $("groups-expand").hidden = !groups.length || !on;
   $("groups-expand").textContent = anyGroupOpen() ? "Collapse all" : "Expand all";
-  // The controls say what the window is doing; the number field keeps what is being typed into it.
+  // The controls say what the window is doing; the context names the kind, its difference and its presets.
   $("group-on").checked = on;
   $("group-only").checked = state.onlyGroups;
+  $("group-on-text").textContent = video ? "Duplicate videos" : "Look-alikes";
+  $("group-on-label").title = video ? "Fold duplicate and similar videos together"
+    : "Group the pictures that look alike";
+  $("group-only-label").title = video ? "Leave the videos that have no duplicate out of the list"
+    : "Leave the pictures that look like nothing else out of the list";
+  $("group-difference-label").title = video
+    ? "How close two videos' sixteen sampled frames must be, in percent of the fingerprint"
+    : "How close two pictures must be, in percent of the fingerprint";
   for (const id of ["group-only", "group-difference", "group-preset-6", "group-preset-27"]) {
     $(id).disabled = !on;
   }
-  if (document.activeElement !== $("group-difference")) $("group-difference").value = state.groupDifference;
+  const difference = video ? state.groupVideoDifference : state.groupDifference;
+  if (document.activeElement !== $("group-difference")) $("group-difference").value = difference;
+  const presets = video
+    ? [["22%", "Copies: the same film in another size or quality", 22],
+       ["14%", "Close copies: a re-encode or a small watermark", 14]]
+    : [["6%", "Copies: a resize, a re-compression, a monochrome save", 6],
+       ["27%", "A series: the same picture with small changes, an edit, a crop or added text", 27]];
+  for (const [index, id] of ["group-preset-6", "group-preset-27"].entries()) {
+    const [label, title, value] = presets[index];
+    $(id).textContent = label;
+    $(id).title = title;
+    $(id).dataset.difference = String(value);
+  }
 }
 
 /// Every loaded result, folded or not: the person's cursor and ticks may point into a fold, and hiding rows must not
@@ -1549,7 +1642,8 @@ function renderContent() {
   else if (state.warming) $content.append(spinnerWithNote());
   else if (!state.ranked.length && !state.weaker.length && !state.hiddenTotal) $content.append(nothingFound());
   else if (groupingActive() && state.onlyGroups && !state.groups?.length) {
-    $content.append(centered(element("div", "tier-note", "No look-alikes at this difference.")));
+    $content.append(centered(element("div", "tier-note",
+      videoGroupView() ? "No duplicate videos at this difference." : "No look-alikes at this difference.")));
   }
   else if (isCode()) $content.append(codeList());
   else if (state.view === "table") $content.append(resultsTable());
@@ -1690,7 +1784,7 @@ function tableRow(hit) {
   const place = placeOf(hit);
   if (place) name.append(element("span", "place", place));
   const group = groupingActive() ? groupOf(hit.path) : null;
-  if (group && hit.path === group[0]) name.append(groupBadge(hit));
+  if (group && hit.path === groupHead(group)) name.append(groupBadge(hit));
   else if (group) row.classList.add("group-member");
   nameCell.append(name);
   const type = typeOf(hit), date = dateOf(hit.modified), properties = propertiesOf(hit);
@@ -4560,8 +4654,6 @@ $("toggle-preview").onclick = () => {
 };
 $("people").onmousedown = (event) => event.preventDefault();
 $("people").onclick = () => invoke("open_people").catch(failed);
-$("duplicates").onmousedown = (event) => event.preventDefault();
-$("duplicates").onclick = () => invoke("open_duplicates").catch(failed);
 $("settings").onmousedown = (event) => event.preventDefault();
 $("settings").onclick = () => invoke("open_settings").catch(failed);
 $("settings").title = `Settings (${MOD},)`;
@@ -4592,18 +4684,19 @@ $("batch-untag").onclick = () => tagSelected("remove");
 $("batch-tc").onclick = () => toTotalCommander(false);
 $("batch-tc-all").onclick = () => toTotalCommander(true);
 
-// Find similar's look-alike line: everything it does sits on it, in plain sight.
-$("groups-more").onclick = () => refreshGroups();
+// The look-alike line: everything it does sits on it, in plain sight.
+$("groups-more").onclick = () => refreshGroups(true);
 $("groups-expand").onclick = toggleAllGroups;
 $("group-on").onchange = () => {
-  // The line's switch belongs to the mode: Find similar's own, or the "every search" one from Settings.
+  // The line's switch belongs to the mode: Find similar's own, the Video chip's, or the "every search" one from Settings.
   if (state.like) state.grouping = $("group-on").checked;
+  else if (videoGroupView()) state.videoGrouping = $("group-on").checked;
   else state.groupingEverywhere = $("group-on").checked;
   saveLookalike();
   applyGrouping();
 };
-// "Groups only" is a view of the list, not a setting: it leaves the pictures that look like nothing else out, so a
-// series can be worked through without the singles in between.
+// "Groups only" is a view of the list, not a setting: it leaves the files that look like nothing else out, so a
+// series or duplicate collection can be worked through without the singles in between.
 $("group-only").onchange = () => {
   state.onlyGroups = $("group-only").checked;
   redrawGroups();
@@ -4616,17 +4709,18 @@ $("group-difference").oninput = () => {
   clearTimeout(groupTyping);
   groupTyping = setTimeout(() => setDifference(value), 250);
 };
-/// The line's presets, as measured on a real collection: 6% folds copies (a resize, a re-compression, a monochrome
-/// save) and 27% a whole series or edit of one picture; 30% starts mixing silhouettes and 33% made a 168-picture
-/// group on the real 11k index.
+/// The line's presets, as measured on real collections: pictures 6% folds copies and 27% a whole series or edit;
+/// videos 22% folds another size/quality and 14% only close copies (re-encodes, small watermarks).
 function setDifference(value) {
-  state.groupDifference = value;
+  if (videoGroupView()) state.groupVideoDifference = value;
+  else state.groupDifference = value;
   $("group-difference").value = value;
   saveLookalike();
   refreshGroups();
 }
-$("group-preset-6").onclick = () => setDifference(6);
-$("group-preset-27").onclick = () => setDifference(27);
+for (const id of ["group-preset-6", "group-preset-27"]) {
+  $(id).onclick = () => setDifference(Number($(id).dataset.difference));
+}
 // A click beside a confirmation puts it away; an operation under way has its own Cancel.
 $modal.onmousedown = (event) => { if (event.target === $modal && !state.busy) closeModal(); };
 
@@ -4941,12 +5035,19 @@ tauri.event.listen("lookalike", ({ payload }) => {
   const groups = payload?.groups !== false;
   const everywhere = payload?.everywhere === true;
   const difference = Number(payload?.difference ?? 6);
+  const videos = payload?.videos !== false;
+  const videoDifference = Number(payload?.videoDifference ?? 22);
   if (groups === state.grouping && everywhere === state.groupingEverywhere
-      && difference === state.groupDifference) return;
+      && difference === state.groupDifference && videos === state.videoGrouping
+      && videoDifference === state.groupVideoDifference) return;
   state.grouping = groups;
   state.groupingEverywhere = everywhere;
   state.groupDifference = difference;
-  if (document.activeElement !== $("group-difference")) $("group-difference").value = difference;
+  state.videoGrouping = videos;
+  state.groupVideoDifference = videoDifference;
+  if (document.activeElement !== $("group-difference")) {
+    $("group-difference").value = videoGroupView() ? videoDifference : difference;
+  }
   applyGrouping();
 });
 
@@ -5070,6 +5171,8 @@ async function start() {
   state.grouping = info.lookalike?.groups !== false;
   state.groupingEverywhere = info.lookalike?.everywhere === true;
   state.groupDifference = Number(info.lookalike?.difference ?? 6);
+  state.videoGrouping = info.lookalike?.videos !== false;
+  state.groupVideoDifference = Number(info.lookalike?.videoDifference ?? 22);
   // The index's age grows between events: the status bar's "synced 2 min ago" is redrawn without one.
   setInterval(renderStatus, 30000);
   if (info.search) {

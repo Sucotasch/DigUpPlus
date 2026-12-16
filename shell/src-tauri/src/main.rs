@@ -660,7 +660,7 @@ fn showable_folder(shell: &Shell, path: &str) -> bool {
 /// through `file_operation`, which takes `index_move` and tells the watcher its echo; `file_op` here was a second,
 /// unguarded way to move or delete rows.
 const ASK_OPS: &[&str] = &["search", "embed_ahead", "text", "render", "thumbs", "segment_thumbs", "prewarm", "status", "summaries",
-    "visual_groups", "video_duplicates", "tags", "tag_counts",
+    "visual_groups", "tags", "tag_counts",
     // The People window's questions, named one by one: a new `faces_*` op does not become reachable by its prefix.
     "faces_status", "faces_groups", "faces_group", "faces_people", "faces_group_exclude", "faces_bans",
     "faces_clear_bans", "faces_clear_ban", "faces_assign", "faces_ungrouped", "faces_suggestions", "faces_person",
@@ -1850,21 +1850,27 @@ fn lookalike_json(settings: &Settings) -> Value {
         "groups": settings.lookalike_groups.unwrap_or(true),
         "everywhere": settings.lookalike_everywhere.unwrap_or(false),
         "difference": settings.lookalike_difference.unwrap_or(6.0).clamp(0.0, 50.0),
+        "videos": settings.lookalike_videos.unwrap_or(true),
+        "videoDifference": settings.lookalike_video_difference.unwrap_or(22.0).clamp(0.0, 50.0),
     })
 }
 
-/// Settings → Search → look-alike groups: on or off for Find similar, whether every search groups too, and how
-/// different two pictures may be to share a group (a percentage of the 256 fingerprint bits). The window regroups at
-/// once (`lookalike`); the index isn't touched and no picture is read again.
+/// Settings → Search → look-alike groups: pictures on/off for Find similar, whether every search groups too, the
+/// picture and video differences (percentages of the fingerprint bits), and duplicate videos on/off for the Video
+/// chip. The window regroups at once (`lookalike`); the index isn't touched and no file is read again.
 #[tauri::command]
-fn set_lookalike(app: AppHandle, shell: State<'_, Arc<Shell>>, groups: bool, everywhere: bool, difference: f64)
-    -> Result<Value, String> {
+fn set_lookalike(app: AppHandle, shell: State<'_, Arc<Shell>>, groups: bool, everywhere: bool, difference: f64,
+                 videos: Option<bool>, video_difference: Option<f64>) -> Result<Value, String> {
     let difference = (difference.clamp(0.0, 50.0) * 10.0).round() / 10.0;
     let answer = {
         let mut settings = shell.settings.lock().unwrap();
         settings.lookalike_groups = Some(groups);
         settings.lookalike_everywhere = Some(everywhere);
         settings.lookalike_difference = Some(difference);
+        if let Some(videos) = videos { settings.lookalike_videos = Some(videos); }
+        if let Some(video_difference) = video_difference {
+            settings.lookalike_video_difference = Some((video_difference.clamp(0.0, 50.0) * 10.0).round() / 10.0);
+        }
         settings.save(&shell.settings_path).map_err(|error| format!("can't save the settings: {error}"))?;
         lookalike_json(&settings)
     };
@@ -1992,30 +1998,6 @@ fn open_people(app: AppHandle) {
     later(&app, |app| {
         let _ = show_people(app);
     });
-}
-
-/// The Duplicate videos window: stored fingerprints grouped by look-alike frames and duration.
-#[tauri::command]
-fn open_duplicates(app: AppHandle) {
-    later(&app, |app| {
-        let _ = show_duplicates(app);
-    });
-}
-
-fn show_duplicates(app: &AppHandle) -> tauri::Result<()> {
-    if let Some(window) = app.get_webview_window("duplicates") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-        return Ok(());
-    }
-    let _ = WebviewWindowBuilder::new(app, "duplicates", WebviewUrl::App("duplicates.html".into()))
-        .title("DigUp Plus Duplicate videos")
-        .inner_size(840.0, 640.0)
-        .min_inner_size(600.0, 420.0)
-        .center()
-        .build()?;
-    Ok(())
 }
 
 /// Finding faces on or off. Turning it off keeps what was found and the names; "Delete face data" removes it.
@@ -2195,7 +2177,7 @@ fn main() {
             ask, estimate, setup_info, pick_folders, apply_setup_folders, finish_setup, open_path, open_code, reveal, hide_panel, panel_height,
             panel_area, settings_info, set_open_at_login, set_center_panel, set_processor_only, set_confirm_move_copy,
             set_confirm_delete, set_include_datasets, hide_window, debug_query, debug_report, window_info, destination_conflicts, operation_confirmations,
-            app_state, open_window, open_settings, open_people, open_duplicates, set_faces, delete_face_data, choose_folders, index_now, quit_app, close_window, pause_indexing,
+            app_state, open_window, open_settings, open_people, set_faces, delete_face_data, choose_folders, index_now, quit_app, close_window, pause_indexing,
             remove_folder, set_skipped, set_skip_types, set_tag_types, set_root_rule, list_subfolders, set_search_settings, rescan_folder, reread_folder, repick_preview, repick_apply, forget_folder, set_index_hours, mcp_config, code_setup_info, set_code_folders, choose_code_folders,
             remove_code_folder, turn_off_code, set_code_editor, window_resized, people_resized, preview_resized, copy_file, copy_text,
             save_frame,
@@ -5056,7 +5038,7 @@ mod tests {
         assert!(!crate::ASK_OPS.contains(&"file_op"));
         assert!(crate::ASK_OPS.contains(&"search"));
         assert!(crate::ASK_OPS.contains(&"render"));
-        assert!(crate::ASK_OPS.contains(&"video_duplicates"));
+        assert!(crate::ASK_OPS.contains(&"visual_groups"));
     }
 
     #[test]

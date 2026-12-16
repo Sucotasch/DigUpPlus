@@ -128,7 +128,7 @@ function matchedMeaning(hit) {
 /// Why it's here, in a few words: "Matches the picture", "Matches the frame at 0:06".
 function reasonOf(hit) {
   if (hit.tag) return `Has the tag “${hit.tag}”`;
-  if (hit.group_extra) return "Looks like another result";
+  if (hit.group_extra) return hit.kind === "video" ? "Looks like another result (video)" : "Looks like another result";
   const words = hit.keyword_rank != null;
   if (!matchedMeaning(hit)) return words ? "Has your words" : "Matches its name";
   const at = hit.loc != null ? clock(hit.loc) : "";

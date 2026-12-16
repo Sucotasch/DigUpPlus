@@ -39,6 +39,10 @@ pub struct Settings {
     pub lookalike_everywhere: Option<bool>,
     /// How different two pictures may be to share a group: a percentage of Phash256's 256 bits, 0...50. None: 6.
     pub lookalike_difference: Option<f64>,
+    /// Group duplicate videos in the Video chip's searches (Settings → Search). None: on.
+    pub lookalike_videos: Option<bool>,
+    /// How different two videos' sixteen sampled frames may be: a percentage of the 256 bits, 0...50. None: 22.
+    pub lookalike_video_difference: Option<f64>,
     /// The panel's hotkey (Tauri's accelerator form); empty: the default.
     pub hotkey: String,
     /// Onboarding is done: the shell starts in the tray.
