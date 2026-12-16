@@ -16,11 +16,11 @@ swift build -c release --product digup
 bin=$(swift build -c release --show-bin-path)
 
 # What the installer puts beside DigUp.exe, in helper\ ("DigUp.exe" and "digup.exe" can't share a folder): the helper
-# finds the DLLs, llama.cpp's backends and ffmpeg in its own folder. The C++ runtime goes with them, so nothing needs
-# installing first; the shell itself links its C runtime statically (.cargo/config.toml).
+# finds the DLLs, llama.cpp's backends and ffmpeg in its own folder. The C++ runtime comes with the Swift runtime's own
+# DLLs (a matched set: msvcp140, vcruntime140, concrt140 …), so nothing needs installing first; the shell itself links
+# its C runtime statically (.cargo/config.toml).
 swift_root=$(cd "$(dirname "$(command -v swift)")/../../../.." && pwd)   # …/Swift from …/Swift/Toolchains/*/usr/bin
 swift_runtime=$(ls -d "$swift_root"/Runtimes/*/usr/bin | tail -1)
-crt=$(ls -d "$(cygpath "$VCToolsRedistDir")"x64/Microsoft.VC*.CRT | tail -1)   # set by the developer environment
 [[ -f Vendor/faces-build/release/digup-faces.exe ]] || { echo "run scripts/build-faces-rs.sh first" >&2; exit 1; }
 [[ -f Vendor/faces-models/sface.onnx ]] || { echo "run scripts/fetch-face-models.sh first" >&2; exit 1; }
 helper=shell/src-tauri/helper
@@ -38,8 +38,7 @@ cuda_root=$(cygpath "${CUDA_PATH:-C:/Program Files/NVIDIA GPU Computing Toolkit/
 cuda=$(ls -d "$cuda_root"/bin/x64 2>/dev/null || ls -d "$cuda_root"/*/bin/x64 2>/dev/null | sort -V | tail -1 || true)
 [[ -n "$cuda" ]] || { echo "no CUDA runtime in $cuda_root/bin/x64: set CUDA_PATH (the helper would run on the processor)" >&2; exit 1; }
 cp "$cuda"/cublas64_*.dll "$cuda"/cublasLt64_*.dll "$cuda"/cudart64_*.dll "$helper/"
-cp "$swift_runtime"/*.dll "$helper/"
-cp "$crt"/*.dll "$helper/"   # over the Swift runtime's copies of the same: the newer C++ runtime
+cp "$swift_runtime"/*.dll "$helper/"   # the whole Swift runtime, including its own matched C++ runtime (CRT)
 cp Vendor/ffmpeg/bin/ffmpeg.exe Vendor/ffmpeg/bin/ffprobe.exe "$helper/"   # the small static build, no DLLs
 # Windows OCR: the C++/WinRT shim the Swift engine spawns, built from Sources/OcrShim.
 bash scripts/build-ocr.sh "$helper"

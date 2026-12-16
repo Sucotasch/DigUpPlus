@@ -169,6 +169,13 @@ struct Arguments {
         // A share's leading `//` is lost by standardization (`\\srv\share` became `/srv/share`, a path on C:), so a UNC
         // path is used as it is; the engine keeps the prefix from there (upstream #181).
         if expanded.hasPrefix("\\\\") || expanded.hasPrefix("//") { return URL(fileURLWithPath: expanded) }
+        #if os(Windows)
+        // A drive root "G:\" / "G:/" standardizes to a path under the working directory; append "./" so Foundation
+        // keeps it as the drive root.
+        if let root = FolderSelection.driveRoot(expanded) {
+            return URL(fileURLWithPath: root + "./").standardizedFileURL
+        }
+        #endif
         return URL(fileURLWithPath: expanded).standardizedFileURL
     }
 

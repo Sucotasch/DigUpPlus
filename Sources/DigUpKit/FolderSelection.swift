@@ -114,9 +114,23 @@ public struct FolderSelection: Equatable, Sendable {
         (path as NSString).deletingLastPathComponent
     }
 
+    #if os(Windows)
+    /// A drive root as "X:/": Foundation's `standardizedFileURL` turns a bare root ("G:\" / "G:/") into a path
+    /// under the current directory ("…/G:"), so a mapped drive or a chosen drive root can't be opened. Nil for every
+    /// other path.
+    public static func driveRoot(_ path: String) -> String? {
+        guard path.count >= 3, let first = path.first, first.isLetter,
+              path[path.index(after: path.startIndex)] == ":" else { return nil }
+        let rest = path.dropFirst(2)
+        guard !rest.isEmpty, rest.allSatisfy({ $0 == "\\" || $0 == "/" }) else { return nil }
+        return String(first).uppercased() + ":/"
+    }
+    #endif
+
     /// The path as a walk of the folder reports it (/private/var where `standardizedFileURL` says /var).
     public static func realPath(_ path: String) -> String {
         #if os(Windows)
+        if let root = driveRoot(path) { return root }
         let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
         // Foundation's standardization drops one slash of a share's leading `//` (`\\srv\share` became `/srv/share`, a
         // path on the current drive): a share looked like a folder under C: and never indexed (upstream #181).
@@ -149,6 +163,9 @@ public struct FolderSelection: Equatable, Sendable {
     /// `standardizedFileURL`, with a UNC path's leading `//` kept: Foundation drops one slash (`\\srv\share` →
     /// `/srv/share`), which turns a share into a path on the current drive.
     static func standardized(_ path: String) -> String {
+        #if os(Windows)
+        if let root = driveRoot(path) { return root }
+        #endif
         let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
         #if os(Windows)
         if path.hasPrefix("\\\\") || path.hasPrefix("//") {

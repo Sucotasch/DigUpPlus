@@ -23,6 +23,19 @@ import Testing
         #expect(!FolderSelection.isInside("/srv/share/a.jpg", "//srv/share"))
     }
 
+    /// A drive root ("G:\", "G:/") must stay the drive root: Foundation's standardization turns it into a path
+    /// under the current directory (upstream #181).
+    @Test func aDriveRootKeepsItsSlash() {
+        #expect(FolderSelection.driveRoot("G:\\") == "G:/")
+        #expect(FolderSelection.driveRoot("g:/") == "G:/")
+        #expect(FolderSelection.driveRoot("G:\\folder") == nil)
+        #expect(FolderSelection.standardized("G:\\") == "G:/")
+        #expect(FolderSelection.standardized("g:/") == "G:/")
+        #expect(FolderSelection.realPath("G:\\") == "G:/")
+        #expect(FolderSelection.crawlPath("G:\\") == "G:/")
+        #expect(!FolderSelection.isSearched("D:/x/a.txt", folders: ["G:/"], skipped: []))
+    }
+
     /// A drive letter typed in another case still matches the index's paths (SQLite compares bytes).
     @Test func aDriveLettersCaseIsNormalisedForRanges() {
         #expect(FolderSelection.capitalisedDrive("c:/Pictures") == "C:/Pictures")

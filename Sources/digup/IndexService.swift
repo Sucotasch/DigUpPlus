@@ -486,9 +486,13 @@ final class IndexService: @unchecked Sendable {
     }
 
     /// Waits up to `linger` seconds for something to do. False: time's up, or told to stop.
+    ///
+    /// Checks for queued work before waiting as well as after each `wake`: a backfill that stopped between batches
+    /// still has pending files and the long-file pass still has unfinished ones, so the loop must go straight back
+    /// around instead of lingering out and exiting with work left over.
     private func waitForWork() -> Bool {
         let deadline = DispatchTime.now() + linger
-        while wake.wait(timeout: deadline) == .success {
+        while true {
             let (sync, codeSync, stop, backfill, reread) = lock.withLock {
                 (syncRequested, codeSyncRequested, stopRequested, backfillAllowed, rereadRequested != nil)
             }
@@ -499,8 +503,8 @@ final class IndexService: @unchecked Sendable {
                 || (try? main.store.unfinishedCount().files) ?? 0 > 0 {
                 return true
             }
+            if wake.wait(timeout: deadline) != .success { return false }
         }
-        return false
     }
 
     private func readCommands() {

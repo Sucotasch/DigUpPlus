@@ -233,9 +233,11 @@ import Compression
     #endif
 
     @Test func passwordProtectedFileIsReportedSo() throws {
-        let url = file("secret.xlsx")
-        try Data([0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1] + [UInt8](repeating: 0, count: 504)).write(to: url)
-        #expect(failure(url) == "password-protected")
+        for name in ["secret.xlsx", "secret.docx", "secret.pptx"] {
+            let url = file(name)
+            try Data([0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1] + [UInt8](repeating: 0, count: 504)).write(to: url)
+            #expect(failure(url) == "password-protected")
+        }
     }
 
     @Test func otherFilesAreUnreadable() throws {
