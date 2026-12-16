@@ -302,13 +302,12 @@
         <button id="model-change">Change Folder…</button>
         <button id="model-files">Use Model Files…</button>
         <button id="model-check">Check Files</button>
-        <button id="engine-update-check">Check for Updates</button>
+        <button id="engine-update-check" title="Check the upstream llama.cpp daily build and model files; nothing is downloaded here">Check Engine Status</button>
         <button id="model-download" hidden>Download Model…</button>
         <button class="danger-link" id="model-delete">Delete Model Files…</button>
       </div>
       <p class="note" id="model-note" hidden></p>
       <p class="note" id="engine-update-note" hidden></p>
-      <button class="link inline" id="engine-update-download" hidden>Open Releases</button>
       <div class="cleanup" id="model-cleanup" hidden>
         <span id="model-cleanup-text"></span>
         <button class="link danger" id="model-cleanup-delete">Delete Old Files</button>
@@ -321,7 +320,7 @@
           <button id="model-confirm-go"></button>
         </div>
       </div>
-      <button class="link inline" id="model-links">Copy Download Links</button>
+      <button class="link inline" id="model-links" title="Copy the two model file download links">Copy Model Download Links</button>
       <h3>Index</h3>
       <div class="card facts">
         <div class="fact"><span>Size on disk</span><span id="index-size"></span></div>

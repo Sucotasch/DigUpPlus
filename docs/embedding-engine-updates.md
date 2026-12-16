@@ -8,45 +8,55 @@
 | Часть | Где закреплено | Текущее значение |
 |---|---|---|
 | Runtime llama.cpp | `scripts/build-llama.sh` (`TAG`, `COMMIT`), `Vendor/llama/BUILD` | `b13368`, commit `7b923e60af99239b876f33c192b736623ab573cf` (2026-12-16) |
-| Модель EmbeddingGemma 2 GGUF | `Sources/DigUpKit/ModelFiles.swift` (`repository`, `revision`, `text`, `media`) | `ggml-org/embeddinggemma-2-GGUF`, revision `6ea3e3a309d12a4779cfda98b8c19800d2d5da71` (2026-11-01) |
-| Размеры для shell | `shell/src-tauri/src/models.rs` (`MODEL_FILES`, `MODEL_BYTES`) | `embeddinggemma-2-Q8_0.gguf` 309 855 456; `mmproj-embeddinggemma-2-Q8_0.gguf` 554 821 056 |
+| Модель EmbeddingGemma 2 GGUF | `Sources/DigUpKit/ModelFiles.swift` (`repository`, `revision`, `text`, `media`) | `ggml-org/embeddinggemma-2-GGUF`, revision `bfcd298762cc34d0357ece5ebdd31791a3a374d8` (2026-10-06) |
+| Размеры для shell | `shell/src-tauri/src/models.rs` (`MODEL_FILES`, `MODEL_BYTES`) | `embeddinggemma-2-Q8_0.gguf` 309 855 456; `mmproj-embeddinggemma-2-Q8_0.gguf` 554 821 024 |
 
-## Результат проверки 2026-12-16: обновление принято
+## Результат проверки 2026-12-16: обновлён движок, модель остаётся на прежней ревизии
 
 - **llama.cpp:** собрана `b13368` (Windows CUDA, `scripts/build-llama.sh`; сборка и `ReferenceVectorTests` прошли).
   В диапазоне `b12540 → b13368` 828 коммитов; из важного для нашего helper: `mtmd` возвращает ошибку вместо abort
   на коротком аудио и неверных preproc-тайлах (#34578), декодирование картинок переведено со stb на Wuffs (#34268),
-  ускорен общий аудио-FFT (#32815), исправлен cast F32 K/V перед attention-permutation (#34737), плюс много
-  CUDA/CPU-ускорений. Векторы `ReferenceVectorTests` (текст, PNG-скриншот, JPEG, аудио, батч картинок) прошли против
-  эталона `vectorVersion = 1`; `vectorVersion` не поднимался.
-- **Модель:** `ggml-org/embeddinggemma-2-GGUF` main — `6ea3e3a309d12a4779cfda98b8c19800d2d5da71` (2026-11-01).
-  - `embeddinggemma-2-Q8_0.gguf` не изменился (размер и SHA-256 те же);
-  - `mmproj-embeddinggemma-2-Q8_0.gguf` изменён: было 554 821 024 / `c4a8a52691ecef40618438928bdf9e68379b854e24166f292592353db0aab64f`,
-    стало 554 821 056 / `0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8`.
+  ускорен общий аудио-FFT (#32815), исправлен cast F32 K/V перед attention-permutation (#34737), плюс CUDA/CPU-ускорения.
+  `vectorVersion` остаётся `1`; `ReferenceVectorTests` проходят.
+  Более новые daily-сборки (`b13373`, `b13374`) отличаются только Vulkan-шейдером, MoE-кэшем экспертов, экспортом
+  Qwen4 DFlash, disk cache в llama-server и тестами — к нашему embedding-пути отношения не имеют, не догоняем.
+- **Модель:** `ggml-org/embeddinggemma-2-GGUF` main — `6ea3e3a309d12a4779cfda98b8c19800d2d5da71` (2026-11-01),
+  но **ревизия не поднимается**:
+  - `embeddinggemma-2-Q8_0.gguf` не изменился;
+  - `mmproj-embeddinggemma-2-Q8_0.gguf` в новом upload: 554 821 056 / `0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8`
+    против прежнего 554 821 024 / `c4a8a52691ecef40618438928bdf9e68379b854e24166f292592353db0aab64f`.
   - Сравнение GGUF: все 963 тензора совпадают по именам, формам, типам и SHA-256 байтов; добавлено только
-    метаданное `clip.use_gelu = true` (и `data_offset` сдвинут на 32 байта). `b12540` для `gemma4v` уже принудительно
-    ставит `FFN_GELU`, так что новые файлы дают те же векторы; `ReferenceVectorTests` с новым `mmproj` тоже прошли.
-  - `revision` входит в `WorkerInfo.vectorSource` (`google/embeddinggemma-2@bfcd298…` → `@6ea3e3a…`), поэтому старый
-    индекс с этой ревизией моделью больше не смешивается и требует переиндексации. На этапе активной разработки (нет
-    пользователей и больших реальных индексов) это приемлемо; `vectorVersion` остаётся `1`.
-- `google/embeddinggemma-2` после `914f7f8` менялся только README (вес модели не менялся).
-- **После обновления** `digup engine-updates`: `model.updateAvailable = false`; `runtime.current = b13368`,
-  `runtime.latest = b13373` (следующий дневной тег, +5 коммитов: Vulkan-шейдер snake, MoE-cache, Qwen4 convert и
-  server disk cache — к нашему embedding-пути отношения не имеют; не догоняем).
+    метаданное `clip.use_gelu = true`. `gemma4v` в llama.cpp и так принудительно ставит `FFN_GELU`, поэтому векторы
+    одинаковые. Это означает, что новый файл не даёт улучшения, а смена `revision` в `ModelFiles` меняет
+    `WorkerInfo.vectorSource` и ломает совместимость со старым индексом и установленной моделью.
+  - `ModelFiles.compatibleMedia` принимает новый `mmproj` как совместимую альтернативу (при проверке размера и SHA-256),
+    shell (`COMPATIBLE_MEDIA_BYTES`) тоже; `engine-updates` не считает его обновлением. Основные загрузка/манифест
+    остаются на ревизии `bfcd298…`; старая модель, новый `mmproj` и старый индекс работают без переиндексации.
 
 ## Как работает проверка в приложении
 
-- **Settings → Storage → Model → Check for Updates** (кнопка рядом с Check Files) или `digup engine-updates`.
+- **Settings → Storage → Model → Check Engine Status** (кнопка `engine-update-check`) или `digup engine-updates`.
 - Только по нажатию/команде; автоматических сетевых запросов нет. Ничего о файлах пользователя не отправляется.
 - Запросы: GitHub Atom-лента `github.com/ggml-org/llama.cpp/releases.atom` (ищет максимальный тег `b<число>`; обычный
   `/releases` API иногда отдаёт HTTP 403 по лимиту IP), Hugging Face `api/models/ggml-org/embeddinggemma-2-GGUF` и
-  `/tree/main` (сравнивает размеры и LFS SHA-256 двух Q8_0 файлов с закреплёнными).
-- Ответ: `runtime {current, latest, updateAvailable, url}`, `model {current, latest, updateAvailable, changedFiles, url}`, `errors`.
-  UI показывает коротко: `Update available — llama.cpp b… (here b…); model files: …` и кнопку **Open Releases**, либо
-  `Up to date: llama.cpp b…, model …`, либо ошибку сети.
-- Живой CDP-прогон 2026-12-16 до обновления: кнопка видима в Settings → Storage; после нажатия показано
-  `Update available — llama.cpp b13368 (here b12540); model files: mmproj-embeddinggemma-2-Q8_0.gguf.` и кнопка
-  Open Releases.
+  `/tree/main` (сравнивает размеры и LFS SHA-256 двух Q8_0 файлов с закреплёнными; для `mmproj` принимает и
+  `compatibleMedia`).
+- Ответ CLI: `runtime {current, latest, updateAvailable, url}`, `model {current, latest, updateAvailable, changedFiles, url}`, `errors`.
+- UI не показывает «Update available» и не открывает сторонние релизы: проверка носит справочный характер.
+  Она пишет: `This version includes llama.cpp b13368, model bfcd298. Upstream llama.cpp has a newer daily build
+  (b13374); engine updates arrive with a new DigUp Plus release.` (или `No newer engine or model changes.`).
+  Кнопки обновления/перехода в GitHub у проверки нет; обновление самого приложения — в меню/General.
+
+## Что происходит, если модель не готова при запуске
+
+- Статус больше не зависает на `Starting…`: при `missing`/`unavailable` строка говорит
+  `Model files aren't ready — open Settings → Storage` (или `Model folder unavailable — open Settings → Storage`),
+  а caveat — `Matching words only: the model isn't available`.
+- При ручном запуске (не `--at-login`, не shortcut) с неполной/несовместимой моделью открывается **Settings → Storage**
+  вместо окна с непонятным статусом.
+- Storage различает `Not installed` (файлов нет) и `Files don't match this version` (файлы есть, но не того размера),
+  показывает, какой файл найден какого размера и какой ожидается, и кнопки **Download Model…** / **Use Model Files…**.
+- Кнопка копирования ссылок называется **Copy Model Download Links** (копирует две ссылки на GGUF-файлы).
 
 ## Порядок обновления
 
@@ -60,15 +70,15 @@
 4. Прогнать `digup eval` до/после на репрезентативных запросах.
 
 ### Модель (GGUF)
-1. Скачать новые файлы из нового revision, проверить размер и SHA-256 (LFS oid).
-2. Обновить `ModelFiles.revision`, `text`/`media` размеры и SHA-256, а также `MODEL_BYTES` в `shell/src-tauri/src/models.rs`.
-3. Учесть, что `revision` входит в `WorkerInfo.vectorSource`: смена модели/ревизии обычно требует переиндексации;
-   проверить `ReferenceVectorTests`, `digup eval`, затем обновить заметки о совместимости индекса.
-4. Для пользователя обновление приходит с новым релизом DigUp Plus; старые файлы модели можно скачать/проверить кнопками
-   Storage, после чего `Delete Old Files` cleans up прежнюю папку.
+1. Скачать новые файлы из нового revision, проверить размер и SHA-256 (LFS oid) и сравнить тензоры с текущими.
+2. Если тензоры и векторы те же (как у метаданного `clip.use_gelu`), **не менять** `revision`: добавить файл в
+   `ModelFiles.compatibleMedia` / `COMPATIBLE_MEDIA_BYTES`, чтобы он принимался без переиндексации.
+3. Если веса/векторы изменились — поднять `ModelFiles.revision`, обновить `text`/`media` и `MODEL_BYTES`, проверить
+   `ReferenceVectorTests`, `digup eval` и предупредить о переиндексации; старые файлы не должны молча ломать запуск.
 
 ## История проверок
 
-- 2026-12-16: `b12540` → доступна `b13368`, модель `bfcd298…` → main `6ea3e3a…`, изменён `mmproj-embeddinggemma-2-Q8_0.gguf`.
-  Принято: `b13368` + ревизия `6ea3e3a…`; сборка Windows CUDA и `ReferenceVectorTests` прошли; модель и веса не менялись,
-  изменилось только метаданное `clip.use_gelu`; ревизия меняет `vectorSource`, нужна переиндексация.
+- 2026-12-16: `b12540` → `b13368` принято (Windows CUDA, `ReferenceVectorTests` прошли).
+  Новый `mmproj` из main `6ea3e3a…` — метаданное `clip.use_gelu`, тензоры те же; принят как `compatibleMedia`,
+  ревизия модели остаётся `bfcd298…`, переиндексация не нужна. Проверка движка/модели переделана в справочную,
+  статус и Storage объясняют несовместимые/отсутствующие файлы.

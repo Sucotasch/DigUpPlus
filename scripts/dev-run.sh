@@ -14,7 +14,7 @@ MODELS="${MODELS:-$PWD/.dev/models}"
 SUITE="${SUITE:-com.abdurrahim.DigUp.dev}"
 
 # The model, cloned from the Hugging Face cache (APFS clones take no extra space), unless MODELS points elsewhere.
-SNAPSHOT="$HOME/.cache/huggingface/hub/models--ggml-org--embeddinggemma-2-GGUF/snapshots/6ea3e3a309d12a4779cfda98b8c19800d2d5da71"
+SNAPSHOT="$HOME/.cache/huggingface/hub/models--ggml-org--embeddinggemma-2-GGUF/snapshots/bfcd298762cc34d0357ece5ebdd31791a3a374d8"
 if [[ "$MODELS" == "$PWD/.dev/models" ]]; then
   mkdir -p "$MODELS"
   for file in embeddinggemma-2-Q8_0.gguf mmproj-embeddinggemma-2-Q8_0.gguf; do

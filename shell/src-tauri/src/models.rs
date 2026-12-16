@@ -16,7 +16,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 pub const MODEL_FILES: [&str; 2] = ["embeddinggemma-2-Q8_0.gguf", "mmproj-embeddinggemma-2-Q8_0.gguf"];
-pub const MODEL_BYTES: [u64; 2] = [309_855_456, 554_821_056];
+pub const MODEL_BYTES: [u64; 2] = [309_855_456, 554_821_024];
+/// The same encoder re-uploaded with only `clip.use_gelu` metadata added; both make the same vectors (ModelFiles).
+pub const COMPATIBLE_MEDIA_BYTES: u64 = 554_821_056;
 pub const TOTAL_BYTES: u64 = MODEL_BYTES[0] + MODEL_BYTES[1];
 pub const PROFILE_ID: &str = "embeddinggemma-2";
 /// Room to download next to files that are still there, and for the drive not to fill to the last byte.
@@ -57,7 +59,8 @@ pub struct FileStatus {
 
 impl FileStatus {
     pub fn ok(&self) -> bool {
-        self.present && self.size == self.bytes
+        self.present && (self.size == self.bytes
+            || (self.name == MODEL_FILES[1] && self.size == COMPATIBLE_MEDIA_BYTES))
     }
 }
 
@@ -660,6 +663,18 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         assert_eq!(plan(&file, &current, true, None, Some(u64::MAX)).kind, Kind::Invalid);
         assert_eq!(plan(Path::new("relative"), &current, true, None, Some(u64::MAX)).kind, Kind::Invalid);
+    }
+
+    #[test]
+    fn a_compatible_metadata_only_mmproj_is_accepted() {
+        let base = folder("compatible-media");
+        sparse(&base, MODEL_FILES[0], MODEL_BYTES[0]);
+        let media = sparse(&base, MODEL_FILES[1], COMPATIBLE_MEDIA_BYTES);
+        assert!(complete(&base));
+        assert!(files(&base).iter().all(FileStatus::ok));
+        std::fs::remove_file(&media).unwrap();
+        sparse(&base, MODEL_FILES[1], MODEL_BYTES[1]);
+        assert!(complete(&base));
     }
 
     #[test]

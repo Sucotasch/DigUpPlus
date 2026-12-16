@@ -114,7 +114,9 @@ func engineUpdates(_ args: Arguments) throws -> Int32 {
             }
             let size = (entry["size"] as? NSNumber)?.int64Value
             let oid = (entry["lfs"] as? [String: Any])?["oid"] as? String
-            if size != file.bytes || oid != file.sha256 { changed.append(file.name) }
+            let accepted = file.name == ModelFiles.compatibleMedia.name
+                ? [file, ModelFiles.compatibleMedia] : [file]
+            if !accepted.contains(where: { $0.bytes == size && $0.sha256 == oid }) { changed.append(file.name) }
         }
         if let latest = info["sha"] as? String {
             model["latest"] = latest

@@ -2391,18 +2391,15 @@ fn setup(app: &mut tauri::App, options: Options) -> Result<(), Box<dyn std::erro
     // Nothing is downloaded by itself, not even on a finished install: the files are 865 MB and the folder may just be
     // empty (a fresh portable copy, a moved disk). `start_model` only tidies up and measures when both files are there;
     // Settings and setup's own Download ask before fetching anything.
-    if models::complete(&shell.models_folder()) {
+    let model_ready = models::complete(&shell.models_folder());
+    if model_ready {
         start_model(&handle, &shell);
     } else {
-        // Setup or Settings will ask where the model goes: say what's there now. The field starts as "checking", and
-        // with no check running the set-up page would wait forever.
-        let folder = shell.models_folder();
-        let state = match models::folder_state(&folder, shell.settings.lock().unwrap().models_volume) {
-            models::FolderState::Unavailable | models::FolderState::WrongVolume | models::FolderState::NotFolder =>
-                "unavailable",
-            _ => "missing",
-        };
-        set_model_state(&handle, &shell, json!({"state": state, "folder": folder.display().to_string()}));
+        // Setup or Settings will ask where the model goes: say what's there now, and why the existing files can't be
+        // used if there are some. The field starts as "checking", and with no check running the set-up page waits forever.
+        let settings = shell.settings.lock().unwrap().clone();
+        let state = incomplete_model_state(&shell.models_folder(), &settings);
+        set_model_state(&handle, &shell, state);
     }
     if !shell.folders().is_empty() || !shell.code_folders().is_empty() {
         watch_folders(&handle);
@@ -2425,10 +2422,12 @@ fn setup(app: &mut tauri::App, options: Options) -> Result<(), Box<dyn std::erro
         show_panel(&handle);
     } else if options.debug_window.is_some()
         || !first && shell.is_set_up() && !options.at_login && options.debug_query.is_none() {
-        // Opened by hand: the window, so opening DigUp never looks like nothing happened (at login it waits in the
-        // tray).
-        if let Err(error) = show_window(&handle) {
-            eprintln!("digup-shell: can't open the window: {error}");
+        // Opened by hand: a missing or incompatible model opens Storage with the explanation and the repair buttons;
+        // otherwise the window, so opening DigUp never looks like nothing happened (at login it waits in the tray).
+        let settings_first = !model_ready && !first && options.debug_window.is_none();
+        let opened = if settings_first { show_settings_at(&handle, Some("storage")) } else { show_window(&handle) };
+        if let Err(error) = opened {
+            eprintln!("digup-shell: can't open the {}: {error}", if settings_first { "settings" } else { "window" });
         }
     }
     watch_hours(&handle);
@@ -2970,13 +2969,20 @@ fn show_setup(app: &AppHandle) -> tauri::Result<()> {
 
 /// Settings: opening at login, centering the panel (where the desktop places windows), and where the shortcut is.
 fn show_settings(app: &AppHandle) -> tauri::Result<()> {
+    show_settings_at(app, None)
+}
+
+/// Opens Settings on `tab` (`storage` when the model files need attention); an open Settings window is raised as it is.
+fn show_settings_at(app: &AppHandle, tab: Option<&str>) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window("settings") {
         let _ = window.show();
         let _ = window.set_focus();
         return Ok(());
     }
     let options = &app.state::<Arc<Shell>>().options;
-    let window = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
+    let url = tab.map(|tab| format!("settings.html?tab={tab}"))
+        .unwrap_or_else(|| "settings.html".into());
+    let window = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App(url.into()))
         .title("DigUp Plus Settings")
         .inner_size(660.0, 620.0)
         .resizable(false)
@@ -4763,6 +4769,37 @@ fn clear_model_removed(shell: &Arc<Shell>) {
         settings.model_removed = false;
         let _ = settings.save(&shell.settings_path);
     }
+}
+
+/// The state and a message a person can act on when the model files aren't usable at startup (missing, the
+/// metadata-only compatible mmproj, a moved disk, or files that don't match this app version).
+fn incomplete_model_state(folder: &Path, settings: &Settings) -> Value {
+    let folder_text = folder.display().to_string();
+    match models::folder_state(folder, settings.models_volume) {
+        models::FolderState::Unavailable => return json!({"state": "unavailable", "folder": folder_text,
+            "message": format!("The model folder is unavailable: {}", folder.display())}),
+        models::FolderState::WrongVolume => return json!({"state": "unavailable", "folder": folder_text,
+            "message": format!("The model folder is on a different disk than when it was chosen: {}", folder.display())}),
+        models::FolderState::NotFolder => return json!({"state": "unavailable", "folder": folder_text,
+            "message": format!("The model path isn't a folder: {}", folder.display())}),
+        models::FolderState::Available | models::FolderState::Missing => {}
+    }
+    let files = models::files(folder);
+    let wrong: Vec<String> = files.iter().filter(|file| file.present && !file.ok())
+        .map(|file| format!("{} is {} (expected {})", file.name, models::human_bytes(file.size),
+                            models::human_bytes(file.bytes)))
+        .collect();
+    let missing: Vec<&str> = files.iter().filter(|file| !file.present).map(|file| file.name).collect();
+    let message = if !wrong.is_empty() {
+        format!("The model files in {} don't match this version: {}. Use Download Model… to replace them, or Use Model Files… to choose the right files.",
+                folder.display(), wrong.join("; "))
+    } else if settings.model_removed {
+        format!("The model files in {} were deleted. Use Download Model… to fetch them again.", folder.display())
+    } else {
+        format!("Missing {} in {}. Use Download Model… to fetch the model, or Use Model Files… to choose files you already have.",
+                missing.join(" and "), folder.display())
+    };
+    json!({"state": "missing", "folder": folder_text, "message": message})
 }
 
 /// The model at startup: use it where it is, fetch what's missing, or say why nothing can run. Never moves or deletes

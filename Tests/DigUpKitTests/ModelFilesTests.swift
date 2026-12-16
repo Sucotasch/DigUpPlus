@@ -65,6 +65,15 @@ import Testing
         #expect(checks.allSatisfy { !$0.ok && $0.problem == "missing" })
     }
 
+    @Test func aMetadataOnlyMediaRevisionIsAcceptedAsCompatible() throws {
+        _ = try sparse(ModelFiles.media.name, bytes: ModelFiles.compatibleMedia.bytes)
+        #expect(ModelFiles.check(ModelFiles.media, in: folder).ok)
+        #expect(ModelFiles.acceptedSizes(of: ModelFiles.media) == [ModelFiles.media.bytes, ModelFiles.compatibleMedia.bytes])
+        try FileManager.default.removeItem(at: folder.appendingPathComponent(ModelFiles.media.name))
+        _ = try sparse(ModelFiles.media.name, bytes: 123)
+        #expect(!ModelFiles.check(ModelFiles.media, in: folder).ok)
+    }
+
     @Test func freeSpaceIsKnownForAFolderThatExists() {
         #expect((ModelFiles.freeSpace(at: folder) ?? 0) > 0)
     }

@@ -298,7 +298,7 @@ import WinSDK
         _ = FileManager.default.createFile(atPath: text.path, contents: nil)
         try FileHandle(forWritingTo: text).truncate(atOffset: UInt64(ModelFiles.text.bytes))
         #expect(ModelFiles.missing(in: folder) == [ModelFiles.media])
-        #expect(ModelFiles.totalBytes == 864_676_512)
+        #expect(ModelFiles.totalBytes == 864_676_480)
     }
 
     @Test func modelFilesComeFromTheHuggingFaceCacheWhenThere() throws {

@@ -953,10 +953,22 @@ $("code-off-go").onclick = async () => {
 function renderStorage() {
   const storage = info.storage || {}, model = (info.state || {}).model || {};
   const transfer = info.transfer || storage.transfer || { state: "idle" };
+  const modelFiles = storage.modelFiles || [];
+  const wrongFiles = modelFiles.filter((file) => file.present && !file.ok);
+  const absentFiles = modelFiles.filter((file) => !file.present);
   const states = {
-    ready: "Downloaded", checking: "Checking…", waiting: "Waiting for the network", failed: "The download stopped",
-    missing: "Not installed", unavailable: "The model folder is unavailable", verifying: "Checking files…",
+    ready: "Installed", checking: "Checking…", waiting: "Waiting for the network", failed: "The download stopped",
+    missing: wrongFiles.length ? "Files don't match this version" : "Not installed",
+    unavailable: "The model folder is unavailable", verifying: "Checking files…",
   };
+  const missingNote = wrongFiles.length
+    ? `The files in ${shown(storage.models || "")} don't match this version: `
+      + wrongFiles.map((file) => `${file.name} is ${bytes(file.size)} (expected ${bytes(file.bytes)})`).join("; ")
+      + ". Use Download Model… to replace them, or Use Model Files… to choose the right files."
+    : storage.modelRemoved
+      ? "The model files were deleted. Use Download Model… to fetch them again."
+      : `Missing ${absentFiles.map((file) => file.name).join(" and ") || "the model files"
+        } in ${shown(storage.models || "")}. Use Download Model… to fetch them, or Use Model Files… to choose files you already have.`;
   $("model-status").textContent = model.state === "downloading"
     ? `Downloading · ${model.total ? Math.floor((100 * model.bytes) / model.total) : 0}%` : states[model.state] || "";
   pathButton($("model-path"), storage.models);
@@ -986,9 +998,14 @@ function renderStorage() {
   $("model-cleanup").hidden = !cleanup;
   $("model-cleanup-text").textContent = cleanup
     ? `Old model files: ${shown(cleanup)} · ${bytes(storage.modelCleanupBytes || 0)}` : "";
+  const modelIssue = ["missing", "unavailable"].includes(model.state)
+    ? (model.message || (model.state === "missing" ? missingNote : "The model folder is unavailable.")) : "";
   const note = transfer.state === "working" && transfer.problem ? transfer.problem
-    : model.state === "failed" ? model.message : transfer.state === "failed" ? transfer.message : modelMessage;
-  const problem = model.state === "failed" || transfer.state === "failed" || modelProblem;
+    : model.state === "failed" ? model.message : transfer.state === "failed" ? transfer.message
+    : modelIssue || modelMessage;
+  const problem = model.state === "failed" || model.state === "unavailable"
+    || (model.state === "missing" && wrongFiles.length > 0)
+    || transfer.state === "failed" || modelProblem;
   $("model-note").hidden = !note;
   $("model-note").textContent = note || "";
   $("model-note").className = "note" + (problem ? " problem" : "");
@@ -1129,38 +1146,34 @@ async function checkEngineUpdates() {
   if (engineUpdateBusy) return;
   engineUpdateBusy = true;
   const note = $("engine-update-note");
-  const link = $("engine-update-download");
   $("engine-update-check").disabled = true;
-  link.hidden = true;
   note.hidden = false;
   note.className = "note";
-  note.textContent = "Checking for updates…";
+  note.textContent = "Checking…";
   try {
     const result = await invoke("engine_updates");
     const runtime = result.runtime || {};
     const model = result.model || {};
     const errors = result.errors || [];
-    const runtimeUpdate = runtime.updateAvailable === true;
-    const modelUpdate = model.updateAvailable === true;
-    if (runtimeUpdate || modelUpdate) {
-      const parts = [];
-      if (runtimeUpdate) parts.push(`llama.cpp ${runtime.latest} (here ${runtime.current})`);
-      if (modelUpdate) {
-        const files = (model.changedFiles || []).length ? `: ${model.changedFiles.join(", ")}` : "";
-        parts.push(`model files${files}`);
-      }
-      note.textContent = `Update available — ${parts.join("; ")}.`;
-      link.hidden = false;
-    } else if (errors.length || runtime.error || model.error) {
+    if (errors.length && !runtime.latest && !model.latest) {
       note.className = "note problem";
-      note.textContent = `Couldn't check for updates: ${errors[0] || runtime.error || model.error}`;
-    } else {
-      const revision = String(model.current || "").slice(0, 7);
-      note.textContent = `Up to date: llama.cpp ${runtime.current}, model ${revision}.`;
+      note.textContent = `Couldn't check: ${errors[0]}`;
+      return;
     }
+    const revision = String(model.current || "").slice(0, 7);
+    const parts = [`This version includes llama.cpp ${runtime.current}, model ${revision}.`];
+    if (runtime.updateAvailable === true) {
+      parts.push(`Upstream llama.cpp has a newer daily build (${runtime.latest}); engine updates arrive with a new DigUp Plus release.`);
+    }
+    if (model.updateAvailable === true) {
+      const files = (model.changedFiles || []).join(", ");
+      parts.push(`Upstream model files changed${files ? ` (${files})` : ""}; model updates arrive with a new DigUp Plus release.`);
+    }
+    if (runtime.updateAvailable !== true && model.updateAvailable !== true) parts.push("No newer engine or model changes.");
+    note.textContent = parts.join(" ");
   } catch (error) {
     note.className = "note problem";
-    note.textContent = `Couldn't check for updates: ${error}`;
+    note.textContent = `Couldn't check: ${error}`;
   } finally {
     engineUpdateBusy = false;
     $("engine-update-check").disabled = false;
@@ -1168,7 +1181,6 @@ async function checkEngineUpdates() {
 }
 
 $("engine-update-check").onclick = () => checkEngineUpdates();
-$("engine-update-download").onclick = () => invoke("open_releases").catch(fail);
 
 async function checkModelFiles() {
   try {

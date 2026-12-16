@@ -230,7 +230,8 @@ impl Status {
             Some("downloading") => {
                 return Some(format!("Matching words only until the model has downloaded ({}%)", (fraction(model) * 100.0) as u64))
             }
-            Some("waiting" | "failed") => return Some("Matching words only: the model isn't downloaded".into()),
+            Some("waiting" | "failed" | "missing" | "unavailable") =>
+                return Some("Matching words only: the model isn't available".into()),
             _ => {}
         }
         if let Activity::Indexing { done, total } = self.activity {
@@ -289,6 +290,8 @@ fn download_line(model: &Value) -> Option<String> {
         "downloading" => Some(format!("Downloading the model · {}%", (fraction(model) * 100.0) as u64)),
         "checking" => Some("Checking the model download…".into()),
         "waiting" => Some("Model download: waiting for the network".into()),
+        "missing" => Some("Model files aren't ready — open Settings → Storage".into()),
+        "unavailable" => Some("Model folder unavailable — open Settings → Storage".into()),
         "failed" => Some("⚠︎ The model download stopped".into()),
         _ => None,
     }
@@ -331,6 +334,10 @@ mod tests {
         let mut status = Status::default();
         assert_eq!(status.line(false, &ready), "No folders chosen yet");
         assert_eq!(status.line(true, &ready), "Starting…");
+        assert_eq!(status.line(true, &json!({"state": "missing"})), "Model files aren't ready — open Settings → Storage");
+        assert_eq!(status.line(true, &json!({"state": "unavailable"})), "Model folder unavailable — open Settings → Storage");
+        assert_eq!(status.caveat(&json!({"state": "missing"})).as_deref(),
+                   Some("Matching words only: the model isn't available"));
         assert_eq!(status.line(true, &json!({"state": "downloading", "bytes": 432.0, "total": 865.0})),
                    "Downloading the model · 49%");
         status.apply(&json!({"event": "sync", "new": 306, "files": 306, "searchable": 0, "pending": 306}));

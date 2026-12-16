@@ -11,7 +11,7 @@ import Foundation
 /// both agree on.
 public enum ModelFiles {
     public static let repository = "ggml-org/embeddinggemma-2-GGUF"
-    public static let revision = "6ea3e3a309d12a4779cfda98b8c19800d2d5da71"
+    public static let revision = "bfcd298762cc34d0357ece5ebdd31791a3a374d8"
 
     public struct File: Sendable, Equatable {
         public let name: String
@@ -47,8 +47,13 @@ public enum ModelFiles {
     public static let text = File(name: "embeddinggemma-2-Q8_0.gguf", bytes: 309_855_456,
                                   sha256: "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135")
     /// The image and audio encoders (555 MB).
-    public static let media = File(name: "mmproj-embeddinggemma-2-Q8_0.gguf", bytes: 554_821_056,
-                                   sha256: "0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8")
+    public static let media = File(name: "mmproj-embeddinggemma-2-Q8_0.gguf", bytes: 554_821_024,
+                                   sha256: "c4a8a52691ecef40618438928bdf9e68379b854e24166f292592353db0aab64f")
+    /// A later Hugging Face upload of the same encoder with only `clip.use_gelu` metadata added: all 963 tensors
+    /// have the same bytes, and llama.cpp's gemma4v graph already forces GELU, so either file gives the same vectors.
+    /// Existing installs keep using their file, and the update check doesn't report this metadata-only revision.
+    public static let compatibleMedia = File(name: "mmproj-embeddinggemma-2-Q8_0.gguf", bytes: 554_821_056,
+                                             sha256: "0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8")
     /// In download order.
     public static let all = [text, media]
     public static let totalBytes = all.reduce(0) { $0 + $1.bytes }
@@ -71,7 +76,12 @@ public enum ModelFiles {
     public static func cachedCopy(of file: File) -> URL? {
         let url = huggingFaceSnapshot.appendingPathComponent(file.name).resolvingSymlinksInPath()
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value
-        return size == file.bytes ? url : nil
+        return size.map(acceptedSizes(of: file).contains) == true ? url : nil
+    }
+
+    /// The sizes a file may have: the pinned one, and the compatible metadata-only mmproj revision.
+    public static func acceptedSizes(of file: File) -> [Int64] {
+        file.name == compatibleMedia.name ? [media.bytes, compatibleMedia.bytes] : [file.bytes]
     }
 
     /// One file in `folder`: its size, and with `hash` the SHA-256 too. A file with the right name but the wrong size
@@ -86,12 +96,14 @@ public enum ModelFiles {
             return Check(file: file, present: true, size: 0, ok: false, problem: "not a file")
         }
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
-        guard size == file.bytes else {
+        guard acceptedSizes(of: file).contains(size) else {
             return Check(file: file, present: true, size: size, ok: false, problem: wrongSizeProblem)
         }
         if hash {
             do {
-                guard try sha256(of: url) == file.sha256 else {
+                let actual = try sha256(of: url)
+                let accepted = file.name == compatibleMedia.name ? [media, compatibleMedia] : [file]
+                guard accepted.contains(where: { $0.sha256 == actual }) else {
                     return Check(file: file, present: true, size: size, ok: false, problem: checksumProblem)
                 }
             } catch {
