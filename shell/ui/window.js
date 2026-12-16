@@ -212,9 +212,10 @@ function run(immediate = false) {
   const code = isCode();
   const text = /^code:/i.test(typed) ? typed.slice(5).trim() : typed;
   const textTagTerms = parseTagText(text).terms;
-  // A tag is an exact filter the person checked, not a guess to fold: its results stay in one list, all of them.
-  // Code search ignores tag terms, so its list stays a code ranking.
-  const flat = !code && (state.tagTerms.length > 0 || textTagTerms.length > 0);
+  const queryWords = parseTagText(text).text.trim();
+  // A tag-only list (no query words) is flat: newest first, no meaning vector, no layers. With words in the field the
+  // ordinary meaning ranking stays, including the Images cosine layers and their hidden tail; code search ignores tags.
+  const flat = !code && !queryWords && (state.tagTerms.length > 0 || textTagTerms.length > 0);
   // A rerun of what is already on screen (the index moved, the model became ready, a page found a newer generation)
   // must not throw away the person's ticks: only a different search or filter starts with nothing chosen.
   const searchKey = currentSearchKey();
@@ -427,8 +428,10 @@ function loadMore(auto = false) {
   const generation = state.generation;
   const text = state.text;
   const code = isCode();
-  // A tag's list is flat: every page joins it, none is folded as a weaker guess.
-  const flat = !code && (state.tagTerms.length > 0 || parseTagText(text || "").terms.length > 0);
+  // Only a tag-only list is flat; a query with tags keeps the ordinary strong/weaker (and Images layer) split.
+  const parsedText = parseTagText(text || "");
+  const flat = !code && !parsedText.text.trim()
+    && (state.tagTerms.length > 0 || parsedText.terms.length > 0);
   const filter = pageFilter();
   const offset = state.nextOffset;
   state.loadingMore = true;
