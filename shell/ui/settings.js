@@ -613,9 +613,8 @@ function ruleEditor(folder) {
   controls.tags.onchange = controls.content.onchange = () => {
     hint.hidden = !(controls.tags.checked && !info.tagTypes?.length);
   };
-  // Its subfolders: on, they're listed and each is read or not; below the editor's actions, so the buttons stay close.
-  const listSlot = element("div", "subfolders");
-  box.append(listSlot);
+  // Its subfolders are the first section of the editor; on, they're listed and each is read or not.
+  const listSlot = controls.listSlot;
   const fillList = () => {
     listSlot.hidden = !controls.depth.checked;
     if (controls.depth.checked) subfolderList(folder, listSlot);

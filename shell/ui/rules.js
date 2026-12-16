@@ -45,6 +45,21 @@ function ruleControls(rule, box, allowFastStart = true) {
     box.append(labelNode);
     return input;
   };
+  // Subfolders first: it decides whether the folder is walked at all and whether child rules apply, so it sits
+  // above the long list of file-kind and reading options as its own section.
+  const section = make("div", "rule-subfolders");
+  section.append(make("div", "rule-title", "Subfolders"));
+  const shallow = make("label", "choice rule-depth");
+  const depth = document.createElement("input");
+  depth.type = "checkbox";
+  depth.checked = !rule.shallow;
+  shallow.append(depth, "Scan its subfolders");
+  const listSlot = make("div", "subfolders");
+  listSlot.hidden = Boolean(rule.shallow);
+  section.append(shallow, listSlot);
+  box.append(section);
+  box.append(make("div", "rule-content-title", "What to read"));
+
   const bits = pictureBits(rule);
   const images = choice("Images", bits.images);
   // Faces are their own bit, on unless the folder says no: a folder can stay searchable and keep its people out.
@@ -133,13 +148,6 @@ function ruleControls(rule, box, allowFastStart = true) {
     label.append(fastStart, "Fast start: check only folders that changed");
     box.append(label);
   }
-  // Last, so a folder's subfolder list sits right under it: on, the subfolders are read; off, nothing below it is.
-  const shallow = make("label", "choice");
-  const depth = document.createElement("input");
-  depth.type = "checkbox";
-  depth.checked = !rule.shallow;
-  shallow.append(depth, "Scan its subfolders");
-  box.append(shallow);
 
   const values = () => {
     // The bits decide image/screenshot/pdf/doc/audio; the kind list carries only what no bit owns (video). The shell
@@ -157,6 +165,6 @@ function ruleControls(rule, box, allowFastStart = true) {
              videoSound: videoSound.checked,
              fastStart: fastStart ? fastStart.checked : false };
   };
-  return { values, hint, images, faces, ocr, documents, ocrDocuments, videos, tags, content, skip, depth,
+  return { values, hint, listSlot, images, faces, ocr, documents, ocrDocuments, videos, tags, content, skip, depth,
            videoScan, videoMaxFrames, videoSound, fastStart };
 }

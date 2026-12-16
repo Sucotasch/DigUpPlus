@@ -1184,6 +1184,14 @@ svg { display: block; }
 .hp-chip .hp-button:focus-visible,
 .hp-fallback .hp-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .hp-chip .hp-button[aria-pressed="true"] { color: var(--accent); }
+.hp-chip .hp-album {
+  font-size: 11px;
+  color: #fff;
+  padding: 3px 7px;
+  white-space: nowrap;
+  opacity: 0.9;
+}
+.hp-chip .hp-album[hidden] { display: none; }
 .hp-chip .hp-close { font-size: 15px; line-height: 1; padding: 1px 7px 3px; }
 .hp-fallback {
   position: absolute;

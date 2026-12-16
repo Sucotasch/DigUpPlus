@@ -57,6 +57,12 @@ main.settings h3:first-child { margin-top: 14px; }
 .confirm .danger { background: #c4441c; color: white; border-color: transparent; }
 /* A folder's rule (Rules…): the same in-place panel, without the warning colour. */
 .confirm.rules { background: var(--card); }
+.rule-title, .rule-content-title {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--secondary);
+  margin: 2px 0 4px;
+}
+.rule-subfolders { padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px solid var(--line); }
+.rule-depth { font-weight: 600; color: var(--text); }
 .confirm .choice { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-top: 4px; }
 .confirm .choice input { margin: 0; accent-color: var(--moss); }
 /* A folder's subfolders, inside its rule panel: read or not, and each one's own rule. */

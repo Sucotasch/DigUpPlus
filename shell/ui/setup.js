@@ -297,9 +297,8 @@ function rulePanel(folder) {
   controls.videoMaxFrames.onchange = () => store();
   controls.videoSound.onchange = () => store();
   if (controls.fastStart) controls.fastStart.onchange = () => store();
-  // Its subfolders, while it reads them at all (the rules and choices stay when it doesn't).
-  const listSlot = element("div", "subfolders");
-  panel.append(listSlot);
+  // Its subfolders are the first section of the editor, while it reads them at all (choices and rules stay when off).
+  const listSlot = controls.listSlot;
   listSlot.hidden = rule.shallow;
   if (!rule.shallow) listSlot.append(subfolderList(folder));
   controls.depth.onchange = () => { listSlot.hidden = !controls.depth.checked; store(); };

@@ -965,7 +965,13 @@ function groupBadge(hit) {
   badge.dataset.group = head;
   badge.setAttribute("aria-expanded", String(groupOpen(group)));
   badge.onmousedown = (event) => { event.stopPropagation(); event.preventDefault(); };
-  badge.onclick = (event) => { event.stopPropagation(); toggleGroup(group); };
+  badge.onclick = (event) => {
+    event.stopPropagation();
+    toggleGroup(group);
+    // Keep the keyboard on the group's result (not in the search field), so G works right after clicking the badge.
+    const head = groupHead(group) ?? group[0];
+    if (head) $content.querySelector(`[data-path="${CSS.escape(head)}"]`)?.focus({ preventScroll: true });
+  };
   decorateGroupBadge(badge, group);
   return badge;
 }
@@ -4069,7 +4075,9 @@ $hoverFrames.title = "Stills from this video, as JPEGs in a folder beside it";
 const $hoverClose = element("button", "hp-button hp-close", "×");
 $hoverClose.type = "button";
 $hoverClose.setAttribute("aria-label", "Close the player");
-$hoverChip.append($hoverPin, $hoverSave, $hoverFrames, $hoverClose);
+const $hoverAlbum = element("span", "hp-album");
+$hoverAlbum.hidden = true;
+$hoverChip.append($hoverAlbum, $hoverPin, $hoverSave, $hoverFrames, $hoverClose);
 const $hoverFallback = element("div", "hp-fallback");
 $hoverFallback.hidden = true;
 const $hoverFrame = element("img");
@@ -4086,6 +4094,9 @@ let hoverCell = null;             // its card: a pointerover on it keeps the pla
 let hoverPoint = { x: 0, y: 0 };  // where the pointer rested: the pop-up's corner
 let hoverTimer = 0;               // the 300 ms of stillness before it opens
 let hoverPinned = false;          // the Pin button's state
+let hoverAlbum = [];              // the folded group's videos, in display order
+let hoverAlbumIndex = 0;          // which of them is playing
+let hoverWheel = 0;               // wheel travel kept, so a touchpad's trickle is one video per notch
 let hoverNatural = null;          // the source's own size, so the pop-up is never stretched past it
 const hoverSaved = localStorage.getItem("hoverVolume");
 let hoverVolume = hoverSaved === null ? 0.25 : Math.min(1, Math.max(0, Number(hoverSaved) || 0));
@@ -4095,7 +4106,7 @@ const hoverFailed = new Set();    // a format Windows can't play: the frame stan
 function hoverVideoOn(cell, hit) {
   cell.addEventListener("pointermove", (event) => {
     if (event.buttons) return;                      // a drag, a selection: not a hover
-    if (hoverHit === hit) return;                   // already open, or the timer is running for this one
+    if (hoverHit && hoverCell === cell) return;     // already open for this card (also while cycling its group)
     hoverPoint = { x: event.clientX, y: event.clientY };
     clearTimeout(hoverTimer);
     hoverTimer = setTimeout(() => openHover(hit, cell), HOVER_DELAY);
@@ -4106,8 +4117,22 @@ function hoverVideoOn(cell, hit) {
 
 function openHover(hit, cell) {
   if (!hit || hit.kind !== "video" || !cell.isConnected) return;
-  hoverHit = hit;
   hoverCell = cell;
+  const group = groupingActive() ? groupOf(hit.path) : null;
+  // Only a folded group turns as an album, as with picture peek; an open group has a card per video.
+  hoverAlbum = group && !groupOpen(group)
+    ? group.map(hitForPath).filter((member) => member?.kind === "video") : [];
+  if (hoverAlbum.length < 2) hoverAlbum = [hit];
+  hoverAlbumIndex = Math.max(0, hoverAlbum.findIndex((one) => one.path === hit.path));
+  hoverWheel = 0;
+  startHover(hoverAlbum[hoverAlbumIndex] ?? hit);
+}
+
+/// Shows one member in the hover player (also after a wheel notch cycles a folded group).
+function startHover(hit) {
+  if (!hit || hit.kind !== "video" || !hoverCell || !hoverCell.isConnected) return;
+  hoverHit = hit;
+  updateHoverAlbum();
   clearTimeout(hoverTimer);
   stopPlaying();   // one decoder in the window
   for (const video of document.querySelectorAll("video")) if (video !== $hoverVideo) video.pause();
@@ -4130,6 +4155,13 @@ function openHover(hit, cell) {
   $hoverVideo.volume = hoverVolume;
   if (failed) showHoverFrame(hit);
   else startHoverVideo(hit);
+}
+
+/// The "2 of 3" chip on a folded video group's hover player; hidden for a single video.
+function updateHoverAlbum() {
+  const multiple = hoverAlbum.length > 1;
+  $hoverAlbum.hidden = !multiple;
+  $hoverAlbum.textContent = multiple ? `${hoverAlbumIndex + 1} of ${hoverAlbum.length}` : "";
 }
 
 /// The source's own pixels: what the index knows (else the video's metadata once it arrives).
@@ -4221,6 +4253,11 @@ function closeHover(force = false) {
   clearTimeout(hoverTimer);
   hoverHit = null;
   hoverCell = null;
+  hoverAlbum = [];
+  hoverAlbumIndex = 0;
+  hoverWheel = 0;
+  $hoverAlbum.hidden = true;
+  $hoverAlbum.textContent = "";
   setHoverPinned(false);
   $hoverVideo.onloadedmetadata = null;
   $hoverVideo.onerror = null;
@@ -4281,9 +4318,27 @@ $hover.addEventListener("keydown", (event) => {
   closeHover(true);
 });
 
-// The player doesn't scroll the list under it; the native volume slider's own wheel still runs (this only takes the
-// page's scroll away).
-$hover.addEventListener("wheel", (event) => event.preventDefault(), { passive: false });
+// The wheel over a folded video group turns through its videos like picture peek; over a single player it only takes
+// the page scroll away (the native controls keep their own wheel). A touchpad trickle is one turn per notch.
+document.addEventListener("wheel", (event) => {
+  if ($hover.hidden || !event.deltaY) return;
+  const target = event.target;
+  const overPopup = target instanceof Element && !!target.closest(".hover-play");
+  const overCard = target instanceof Element && hoverCell && hoverCell.contains(target);
+  if (!overPopup && !overCard) return;
+  if (hoverAlbum.length >= 2) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (Math.sign(hoverWheel) !== Math.sign(event.deltaY)) hoverWheel = 0;
+    hoverWheel += event.deltaY;
+    if (Math.abs(hoverWheel) < 60) return;
+    hoverWheel = 0;
+    hoverAlbumIndex = (hoverAlbumIndex + (event.deltaY > 0 ? 1 : -1) + hoverAlbum.length) % hoverAlbum.length;
+    startHover(hoverAlbum[hoverAlbumIndex]);
+  } else if (overPopup) {
+    event.preventDefault();
+  }
+}, { passive: false, capture: true });
 $content.addEventListener("scroll", () => { if (!hoverPinned) closeHover(true); }, { passive: true });
 window.addEventListener("resize", () => { if (!hoverPinned) closeHover(true); });
 
@@ -4750,6 +4805,9 @@ document.addEventListener("keydown", (event) => {
   if (event.isComposing) return;   // an input method is composing: its keys
   const modifier = isMac ? event.metaKey : event.ctrlKey;
   const plain = !event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey;
+  // Letter shortcuts follow the physical key (KeyG, KeyC...), so they work in a Cyrillic or any other layout; event.key
+  // is the fallback for synthetic events with no code.
+  const letter = (name) => event.code === `Key${name.toUpperCase()}` || event.key.toLowerCase() === name.toLowerCase();
   // Escape is layered: the `#` suggestions, then an open menu, the tag browser, a sheet or the big preview, and the
   // window goes last. Each layer has its own handler for keys typed into it; this order is for the rest.
   if (event.key === "Escape") {
@@ -4824,13 +4882,13 @@ document.addEventListener("keydown", (event) => {
   // field (Ctrl+F/L) and hiding the window (Ctrl+W) stay global.
   if (event.target instanceof Element && event.target !== $query
       && (event.target.matches("input, textarea, select") || event.target.isContentEditable)
-      && !((event.ctrlKey || event.metaKey) && ["f", "l", "w"].includes(event.key.toLowerCase()))) return;
+      && !((event.ctrlKey || event.metaKey) && ["f", "l", "w"].some(letter))) return;
   // A button with the keyboard answers Enter and Space itself (a checkbox's tick, a sheet's, the bar's).
   if (event.target instanceof Element && event.target.closest("button") && (event.key === "Enter" || event.key === " ")) {
     return;
   }
   // Select All: outside the field, where Ctrl+A is the text's (inside it, the field keeps its own).
-  if (modifier && !event.altKey && event.key.toLowerCase() === "a") {
+  if (modifier && !event.altKey && letter("a")) {
     if (!isWindows) return;
     // In the field Ctrl+A is the text's; Ctrl+Shift+A still clears what's chosen.
     if (document.activeElement === $query && !event.shiftKey) return;
@@ -4851,36 +4909,57 @@ document.addEventListener("keydown", (event) => {
       setFilter("code");
       return;
     }
-    switch (event.key.toLowerCase()) {
-      case ",":
-        event.preventDefault();
-        invoke("open_settings").catch(failed);
-        return;
-      case "w":
-        event.preventDefault();
-        invoke("hide_window").catch(() => {});
-        return;
-      case "c":
-        // A selection in the pane (the recognized text of a picture) is what Ctrl+C copies; the file copies only when
-        // nothing is selected.
-        if (window.getSelection()?.toString()) return;
-        copyResult(event, state.hasResults && (state.query.trim() || hasTagFilter()) ? selectedHit() : null, state.navigated);
-        return;
-      case "f":
-      case "l":
-        event.preventDefault();
-        $query.focus();
-        $query.select();
-        state.navigated = false;
-        return;
-      case "z":
-        // The last picture edited (the menu's Rotate/Flip): undone only outside the field, where Ctrl+Z is the text's.
-        if (document.activeElement instanceof HTMLElement
-            && (document.activeElement.matches("input, textarea, select") || document.activeElement.isContentEditable)) return;
-        event.preventDefault();
-        undoPicture();
-        return;
+    if (letter("w")) {
+      event.preventDefault();
+      invoke("hide_window").catch(() => {});
+      return;
     }
+    if (letter("c")) {
+      // A selection in the pane (the recognized text of a picture) is what Ctrl+C copies; the file copies only when
+      // nothing is selected.
+      if (window.getSelection()?.toString()) return;
+      copyResult(event, state.hasResults && (state.query.trim() || hasTagFilter()) ? selectedHit() : null, state.navigated);
+      return;
+    }
+    if (letter("f") || letter("l")) {
+      event.preventDefault();
+      $query.focus();
+      $query.select();
+      state.navigated = false;
+      return;
+    }
+    if (letter("z")) {
+      // The last picture edited (the menu's Rotate/Flip): undone only outside the field, where Ctrl+Z is the text's.
+      if (document.activeElement instanceof HTMLElement
+          && (document.activeElement.matches("input, textarea, select") || document.activeElement.isContentEditable)) return;
+      event.preventDefault();
+      undoPicture();
+      return;
+    }
+    if (event.code === "Comma" || event.key === ",") {
+      event.preventDefault();
+      invoke("open_settings").catch(failed);
+      return;
+    }
+  }
+  // Find similar's look-alikes under the cursor: g opens or folds that group, Shift+G does it to every group. The
+  // physical KeyG works in every layout; inside a text field G stays typed text (the guard above and below).
+  if (letter("g")) {
+    if (event.ctrlKey || event.altKey || event.metaKey) return;
+    if (!$big.hidden || !$modal.hidden || !$menu.hidden) return;
+    if (!groupingActive() || !state.hasResults || document.activeElement === $query) return;
+    if (event.shiftKey) {
+      if (!state.groups?.length) return;
+      event.preventDefault();
+      toggleAllGroups();
+      return;
+    }
+    const hit = state.hasResults && (state.query.trim() || hasTagFilter()) ? selectedHit() : null;
+    const group = hit ? groupOf(hit.path) : null;
+    if (!group) return;
+    event.preventDefault();
+    toggleGroup(group);
+    return;
   }
   switch (event.key) {
     case "Tab": {
@@ -4906,25 +4985,6 @@ document.addEventListener("keydown", (event) => {
       event.preventDefault();
       toggleBig();
       return;
-    case "g":
-    case "G": {
-      // Find similar's look-alikes under the cursor: g opens or folds that group, Shift+G does it to every group.
-      if (!$big.hidden || !$modal.hidden || !$menu.hidden) return;
-      if (!groupingActive() || !state.hasResults || document.activeElement === $query) return;
-      if (event.shiftKey) {
-        if (!state.groups?.length) return;
-        event.preventDefault();
-        toggleAllGroups();
-        return;
-      }
-      if (event.ctrlKey || event.altKey || event.metaKey) return;
-      const hit = state.hasResults && (state.query.trim() || hasTagFilter()) ? selectedHit() : null;
-      const group = hit ? groupOf(hit.path) : null;
-      if (!group) return;
-      event.preventDefault();
-      toggleGroup(group);
-      return;
-    }
     case "ArrowDown":
     case "ArrowUp": {
       // Shift takes the range from where choosing started to here (in the media list, a row at a time).

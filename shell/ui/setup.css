@@ -94,6 +94,12 @@ h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: 
 .folder button.rules-link { padding: 0 2px; font-size: 11px; flex: none; }
 .rule { border-top: 1px solid var(--line); padding: 8px 12px 10px; }
 .rule p { font-size: 12px; margin: 0 0 4px; }
+.rule-title, .rule-content-title {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--secondary);
+  margin: 2px 0 4px;
+}
+.rule-subfolders { padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px solid var(--line); }
+.rule-depth { font-weight: 600; color: var(--text); }
 .rule .choice { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-top: 4px; }
 .rule .choice input { margin: 0; accent-color: var(--moss); }
 .rule .option { display: flex; gap: 10px; align-items: center; margin-top: 6px; }
@@ -103,7 +109,7 @@ h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: 
 .rule .actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 8px; }
 .rule .actions button { padding: 3px 10px; }
 .rule .actions .danger { background: #c4441c; color: white; border-color: transparent; }
-.rule .subfolders { padding: 4px 0 0; border-top: 0; }
+.rule .subfolders { padding: 4px 0 0; border-top: 1px solid var(--line); margin-top: 4px; }
 .rule .subfolder { padding-left: 26px; }
 .rule .more { padding-left: 26px; }
 .rule .note { margin: 6px 0 0; }
