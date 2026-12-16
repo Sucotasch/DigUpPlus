@@ -160,6 +160,8 @@ public struct RootRule: Codable, Sendable, Equatable {
     public var videoMaxFrames: Int?
     /// Whether a video's soundtrack is read too; nil means yes.
     public var videoSound: Bool?
+    /// This folder's rule is its own even when every value is the default: it overrides the folders above it.
+    public var explicit: Bool?
 
     /// The two bits, with the "not stored yet" default of yes.
     public var readsAudioByTags: Bool { audioTags ?? true }
@@ -205,7 +207,7 @@ public struct RootRule: Codable, Sendable, Equatable {
                 audioContent: Bool? = nil, skipTypes: [String]? = nil, ocrPictures: PictureText? = nil,
                 looksPictures: Bool? = nil, looksDocuments: Bool? = nil, ocrScans: Bool? = nil,
                 facesPictures: Bool? = nil, videoScan: VideoScan? = nil, videoMaxFrames: Int? = nil,
-                videoSound: Bool? = nil) {
+                videoSound: Bool? = nil, explicit: Bool? = nil) {
         self.root = root
         self.kinds = kinds
         self.shallow = shallow
@@ -220,6 +222,7 @@ public struct RootRule: Codable, Sendable, Equatable {
         self.videoScan = videoScan
         self.videoMaxFrames = videoMaxFrames
         self.videoSound = videoSound
+        self.explicit = explicit
     }
 }
 

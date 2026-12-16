@@ -169,3 +169,53 @@ footer {
 .model { font-size: 11px; color: var(--secondary); white-space: nowrap; }
 .summary { flex: 1; text-align: right; font-size: 12px; color: var(--secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .buttons { display: flex; gap: 8px; }
+
+/* The subfolder tree inside a rule panel: lazy, paged, and with inherited and explicit states. */
+.folder-tree { margin-top: 6px; }
+.tree-filter { margin-bottom: 4px; }
+.tree-filter input {
+  width: 100%; font: inherit; font-size: 12px; color: var(--text); background: var(--card);
+  border: 1px solid var(--line); border-radius: 7px; padding: 4px 8px;
+}
+.tree-body {
+  max-height: 230px; overflow-y: auto; border: 1px solid var(--line); border-radius: 7px;
+  background: color-mix(in srgb, var(--card) 75%, var(--surface));
+  padding: 3px 0;
+}
+.tree-row, .tree-note, .tree-more {
+  padding-left: calc(4px + var(--depth, 0) * 14px);
+}
+.tree-row { display: flex; align-items: center; gap: 6px; min-height: 24px; padding-right: 6px; font-size: 12px; }
+.tree-row:hover { background: color-mix(in srgb, var(--line) 55%, transparent); }
+.tree-row.off .tree-name, .tree-row.off .tree-badge { opacity: 0.62; }
+.tree-toggle {
+  flex: none; width: 18px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: none;
+  color: var(--secondary); font: inherit; font-size: 12px; line-height: 20px; cursor: pointer;
+}
+.tree-toggle:hover:not(:disabled) { background: var(--line); color: var(--text); }
+.tree-toggle:disabled { cursor: default; }
+.tree-check { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--moss); }
+.tree-check.inherited { opacity: 0.72; }
+.tree-name {
+  min-width: 0; max-width: 44%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  cursor: pointer; font-weight: 500;
+}
+.tree-badge {
+  flex: none; font-size: 10px; padding: 1px 5px; border-radius: 99px; max-width: 190px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tree-badge.own { background: color-mix(in srgb, var(--moss) 16%, transparent); color: var(--moss); }
+.tree-badge.on { background: color-mix(in srgb, var(--moss) 12%, transparent); color: var(--moss); }
+.tree-badge.off { background: rgba(217, 123, 26, 0.18); color: var(--ember); }
+.tree-rules, .tree-reset, .tree-note .link {
+  flex: none; background: none; border: 0; padding: 0; font: inherit; font-size: 11px; color: var(--ember);
+  cursor: pointer; white-space: nowrap;
+}
+.tree-rules { margin-left: auto; }
+.tree-reset { color: var(--secondary); }
+.tree-rules:hover, .tree-reset:hover, .tree-note .link:hover { text-decoration: underline; }
+.tree-note { font-size: 11px; color: var(--secondary); padding-top: 3px; padding-bottom: 3px; }
+.tree-error { color: #c4441c; }
+.tree-more { display: block; border: 0; background: none; color: var(--ember); font: inherit; font-size: 11px; padding-top: 4px; cursor: pointer; }
+.tree-children { display: block; }
+.tree-hint { margin: 2px 0 4px; font-size: 11px; color: var(--secondary); }

@@ -214,6 +214,32 @@ import Testing
         #expect(report.leftOut[folder.path]?["folders beyond the top level"] == 1)
     }
 
+    /// A rule on a folder takes priority over a top-level-only ancestor: the folder's branch is read whole (the shell
+    /// passes a rule folder inside a shallow/skipped ancestor as a search root of its own).
+    @Test func aRuleFolderUnderATopLevelOnlyAncestorReadsItsBranch() throws {
+        try write("photo.jpg")
+        try write("Screens/one.jpg")
+        try write("Screens/deep/two.jpg")
+        let screens = folder.appendingPathComponent("Screens", isDirectory: true)
+        let rules = [RootRule(root: folder.path, shallow: true),
+                     RootRule(root: screens.path, kinds: [.image, .screenshot])]
+        let report = Crawler.crawl([folder, screens], options: options(rules), chosenRoots: [folder, screens])
+        #expect(names(report) == ["Screens/deep/two.jpg", "Screens/one.jpg", "photo.jpg"])
+    }
+
+    /// A rule of its own with all defaults reopens a subfolder under a restricted parent (the explicit flag keeps it in
+    /// the argument list; the crawler reads the default values at that folder).
+    @Test func aDefaultOwnRuleReopensASubfolder() throws {
+        try write("A/photo.jpg")
+        try write("A/clip.mp4")
+        let inner = folder.appendingPathComponent("A", isDirectory: true)
+        let report = Crawler.crawl([folder], options: options([
+            RootRule(root: folder.path, kinds: [.image, .screenshot]),
+            RootRule(root: inner.path, explicit: true),
+        ]))
+        #expect(names(report) == ["A/clip.mp4", "A/photo.jpg"])
+    }
+
     @Test func aSubfolderRuleNarrowsAndWidensOnlyItsOwnRows() throws {
         let photo = try write("photo.jpg")
         let innerPhoto = try write("Screens/one.jpg")

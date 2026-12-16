@@ -182,7 +182,7 @@ impl Shell {
         if !self.options.roots.is_empty() {
             return self.options.roots.iter().map(|root| root.display().to_string()).collect();
         }
-        self.settings.lock().unwrap().folders.clone()
+        effective_folders(&self.settings.lock().unwrap())
     }
 
     /// Code search's folders: the launch arguments' in dev runs, else the settings'.
@@ -404,6 +404,24 @@ fn helper_env_for(settings: &Settings, models: &Path) -> Vec<(String, String)> {
     env
 }
 
+/// A folder's own rule makes it a search root of its own when an ancestor is skipped or shallow: an explicit rule
+/// on a folder beats every choice above it. A folder itself left out (`skipped`) keeps its rule dormant.
+fn effective_folders(settings: &Settings) -> Vec<String> {
+    let mut out = settings.folders.clone();
+    for rule_root in settings.root_rules.keys() {
+        if settings.skipped.iter().any(|skip| models::same_path(Path::new(skip), Path::new(rule_root))) {
+            continue;
+        }
+        if out.iter().any(|root| models::same_path(Path::new(root), Path::new(rule_root))) {
+            continue;
+        }
+        if out.iter().any(|root| inside(rule_root, root)) {
+            out.push(rule_root.clone());
+        }
+    }
+    out
+}
+
 /// What both helpers are told besides the folders: what's skipped in them, and code search's folders.
 fn folder_arguments(settings: &Settings, code_folders: &[String]) -> Vec<String> {
     let mut args = Vec::new();
@@ -511,7 +529,7 @@ fn clean_rule_with_video(kinds: Vec<String>, shallow: bool, audio_tags: bool, au
         Some(settings::RootRule { kinds: if all_kinds { Vec::new() } else { kinds }, shallow,
                                   audio_tags: Some(audio_tags), audio_content: Some(audio_content), skip_types,
                                   ocr_pictures, looks_pictures, looks_documents, ocr_scans, faces_pictures,
-                                  fast_start, video_scan, video_max_frames, video_sound })
+                                  fast_start, video_scan, video_max_frames, video_sound, explicit: false })
     }
 }
 
@@ -530,10 +548,21 @@ fn rules_for(folders: &[String], sent: BTreeMap<String, settings::RootRule>) -> 
         let scans = rule.ocr_scans.unwrap_or(false);
         let video_scan = rule.video_scan.clone();
         let video_max_frames = rule.video_max_frames;
-        if let Some(rule) = clean_rule_with_video(rule.kinds, rule.shallow, tags, content, rule.skip_types,
-                                       rule.ocr_pictures, rule.looks_pictures, rule.looks_documents, scans,
-                                       rule.faces_pictures, rule.fast_start, video_scan, video_max_frames,
-                                       rule.video_sound) {
+        let kept = if rule.explicit {
+            // An explicit rule of its own stays even when every value is the default: it overrides the folders above.
+            let mut cleaned = clean_rule_with_video(rule.kinds, rule.shallow, tags, content, rule.skip_types,
+                                                    rule.ocr_pictures, rule.looks_pictures, rule.looks_documents, scans,
+                                                    rule.faces_pictures, rule.fast_start, video_scan, video_max_frames,
+                                                    rule.video_sound).unwrap_or_default();
+            cleaned.explicit = true;
+            Some(cleaned)
+        } else {
+            clean_rule_with_video(rule.kinds, rule.shallow, tags, content, rule.skip_types, rule.ocr_pictures,
+                                  rule.looks_pictures, rule.looks_documents, scans, rule.faces_pictures,
+                                  rule.fast_start, video_scan, video_max_frames, rule.video_sound)
+                .map(|mut cleaned| { cleaned.explicit = true; cleaned })
+        };
+        if let Some(rule) = kept {
             out.insert(key, rule);
         }
     }
@@ -575,12 +604,16 @@ fn rules_to_arguments(rules: &BTreeMap<String, settings::RootRule>) -> Vec<Strin
         let video_scan = rule.video_scan.as_deref().filter(|value| *value == "keyframes");
         let video_max_frames = rule.video_max_frames.filter(|frames| *frames != 1200);
         let video_sound = rule.video_sound == Some(false);
-        if kinds.is_empty() && !rule.shallow && skip_types.is_empty() && pictures.is_none() && looks && faces
-            && looks_documents && !scans && video_scan.is_none() && video_max_frames.is_none() && !video_sound {
+        if !rule.explicit && kinds.is_empty() && !rule.shallow && skip_types.is_empty() && pictures.is_none()
+            && looks && faces && looks_documents && !scans && video_scan.is_none()
+            && video_max_frames.is_none() && !video_sound {
             continue;
         }
         let mut payload = json!({ "root": root, "shallow": rule.shallow,
                                   "audioTags": rule.tags_bit(), "audioContent": rule.content_bit() });
+        if rule.explicit {
+            payload["explicit"] = json!(true);
+        }
         if !kinds.is_empty() {
             payload["kinds"] = json!(kinds);
         }
@@ -901,6 +934,7 @@ fn setup_info(app: AppHandle, shell: State<'_, Arc<Shell>>) -> Value {
     json!({
         "offered": offered.iter().map(|folder| folder.display().to_string()).collect::<Vec<_>>(),
         "chosen": shell.folders(),
+        "storedFolders": shell.settings.lock().unwrap().folders.clone(),
         "skipped": shell.settings.lock().unwrap().skipped.clone(),
         // The rules the folders already have, so reopening this window shows them and saving keeps them.
         "rootRules": shell.settings.lock().unwrap().root_rules.clone(),
@@ -1079,21 +1113,30 @@ fn repoint_folder(app: &AppHandle, shell: &Arc<Shell>, folder: &str, target: &st
 }
 
 /// The folders right inside `folder`, skipped or not: Settings' subfolder list. The estimate omits skipped folders, so
-/// a folder left out could never be read again from a list built from it.
+/// a folder left out could never be read again from a list built from it. Directories are read off the UI thread
+/// (network disks and huge folders can take a while); links are left out so a lazy tree cannot loop.
 #[tauri::command]
-fn list_subfolders(shell: State<'_, Arc<Shell>>, folder: String) -> Result<Vec<String>, String> {
+async fn list_subfolders(shell: State<'_, Arc<Shell>>, folder: String) -> Result<Vec<String>, String> {
+    let shell = shell.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || list_subfolders_in(&shell, &folder))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn list_subfolders_in(shell: &Shell, folder: &str) -> Result<Vec<String>, String> {
     let folders = shell.folders();
     let searched = folders.iter()
-        .any(|root| models::same_path(Path::new(root), Path::new(&folder)) || inside(&folder, root));
+        .any(|root| models::same_path(Path::new(root), Path::new(folder)) || inside(folder, root));
     if !searched {
         return Err("That folder isn't inside a searched folder any more.".into());
     }
     let mut out = Vec::new();
-    for entry in std::fs::read_dir(&folder).map_err(|error| format!("can't look inside it: {error}"))?.flatten() {
+    for entry in std::fs::read_dir(folder).map_err(|error| format!("can't look inside it: {error}"))?.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        // Hidden folders aren't searched anyway.
-        if name.starts_with('.') || !path.is_dir() { continue; }
+        let is_real_folder = entry.file_type().map(|kind| kind.is_dir() && !kind.is_symlink()).unwrap_or(false);
+        // Hidden folders and links aren't searched anyway (a link could lead back into the same tree).
+        if name.starts_with('.') || !is_real_folder { continue; }
         out.push(path.display().to_string());
     }
     out.sort_by_key(|path| path.to_lowercase());
@@ -3071,6 +3114,7 @@ fn settings_info(app: AppHandle, shell: State<'_, Arc<Shell>>) -> Value {
         "hotkey": shell.hotkey_text(),
         "shortcut": {"method": shell.shortcut.name(), "command": hotkey::toggle_command()},
         "folders": shell.folders(),
+        "storedFolders": settings.folders,
         "skipped": settings.skipped,
         "skipTypes": settings.skip_types,
         "tagTypes": settings.tag_types,
@@ -4022,7 +4066,7 @@ fn remove_folder(app: AppHandle, shell: State<'_, Arc<Shell>>, folder: String) -
     {
         let mut settings = shell.settings.lock().unwrap();
         let inside = |path: &str| inside(path, &folder);
-        settings.folders.retain(|path| path != &folder);
+        settings.folders.retain(|path| !inside(path));
         settings.skipped.retain(|path| !inside(path));
         settings.root_rules.retain(|root, _| !inside(root));
         settings.save(&shell.settings_path).map_err(|error| format!("can't save the settings: {error}"))?;
@@ -4172,16 +4216,38 @@ fn set_search_settings(shell: State<'_, Arc<Shell>>, zgate: f64, image_tiers: St
     Ok(json!({"zgate": zgate, "imageTiers": image_tiers}))
 }
 
-/// Settings → Folders: the folders skipped inside the ones searched.
+/// Settings → Folders: the folders skipped inside the ones searched. A subfolder explicitly read under an excluded
+/// or top-level-only ancestor is stored among the chosen folders as a nested root; `folders` lets the tree update that
+/// list with the same write. Top-level roots cannot be dropped here (Remove does that).
 #[tauri::command]
-fn set_skipped(app: AppHandle, shell: State<'_, Arc<Shell>>, skipped: Vec<String>) -> Result<(), String> {
+fn set_skipped(app: AppHandle, shell: State<'_, Arc<Shell>>, skipped: Vec<String>,
+               folders: Option<Vec<String>>) -> Result<Value, String> {
     {
         let mut settings = shell.settings.lock().unwrap();
+        if let Some(folders) = folders {
+            let old = effective_folders(&settings);
+            let top: Vec<&String> = old.iter().filter(|folder| {
+                !old.iter().any(|other| !models::same_path(Path::new(other), Path::new(folder))
+                    && inside(folder, other))
+            }).collect();
+            for root in &top {
+                if !folders.iter().any(|folder| models::same_path(Path::new(folder), Path::new(root))) {
+                    return Err("A searched folder can only be removed with Remove.".into());
+                }
+            }
+            for folder in &folders {
+                if !top.iter().any(|root| inside(folder, root)) {
+                    return Err("That folder isn't inside a searched folder any more.".into());
+                }
+            }
+            settings.folders = folders;
+        }
         settings.skipped = skipped;
         settings.save(&shell.settings_path).map_err(|error| format!("can't save the settings: {error}"))?;
     }
     apply_folders(&app);
-    Ok(())
+    let stored = shell.settings.lock().unwrap().folders.clone();
+    Ok(json!({"folders": shell.folders(), "storedFolders": stored}))
 }
 
 /// Settings → Folders → Rules: what a searched folder holds (the kinds; none sent: every kind), whether its subfolders
@@ -4192,8 +4258,8 @@ fn set_root_rule(app: AppHandle, shell: State<'_, Arc<Shell>>, folder: String, k
                  audio_tags: bool, audio_content: bool, skip_types: Vec<String>,
                  ocr_pictures: Option<String>, looks_pictures: Option<bool>, looks_documents: Option<bool>,
                  ocr_scans: bool, faces_pictures: Option<bool>, fast_start: Option<bool>,
-                 video_scan: Option<String>, video_max_frames: Option<i64>, video_sound: Option<bool>)
-    -> Result<(), String> {
+                 video_scan: Option<String>, video_max_frames: Option<i64>, video_sound: Option<bool>,
+                 remove: Option<bool>) -> Result<(), String> {
     // The folders actually searched: the launch arguments' in a dev run, else the settings'.
     let searched = shell.folders();
     {
@@ -4212,11 +4278,16 @@ fn set_root_rule(app: AppHandle, shell: State<'_, Arc<Shell>>, folder: String, k
             .find(|path| models::same_path(Path::new(path), Path::new(&key))).cloned() {
             settings.root_rules.remove(&existing);
         }
-        // The engine's order, without repeats, and nothing it doesn't know.
-        if let Some(rule) = clean_rule_with_video(kinds, shallow, audio_tags, audio_content, skip_types,
-                                                       ocr_pictures, looks_pictures, looks_documents, ocr_scans,
-                                                       faces_pictures, fast_start, video_scan, video_max_frames,
-                                                       video_sound) {
+        // The engine's order, without repeats, and nothing it doesn't know. A saved rule is always explicit: even all
+        // defaults are an own rule that overrides the folders above. Remove drops it instead.
+        if remove.unwrap_or(false) {
+            // The old entry was already removed above.
+        } else {
+            let mut rule = clean_rule_with_video(kinds, shallow, audio_tags, audio_content, skip_types,
+                                                 ocr_pictures, looks_pictures, looks_documents, ocr_scans,
+                                                 faces_pictures, fast_start, video_scan, video_max_frames,
+                                                 video_sound).unwrap_or_default();
+            rule.explicit = true;
             settings.root_rules.insert(key, rule);
         }
         settings.save(&shell.settings_path).map_err(|error| format!("can't save the settings: {error}"))?;
@@ -5175,6 +5246,25 @@ mod tests {
     }
 
     #[test]
+    fn an_own_rule_folder_inside_skipped_or_shallow_is_a_search_root_but_an_exact_skip_wins() {
+        let mut settings = Settings::default();
+        settings.folders = vec!["C:\\Ref".into()];
+        settings.skipped = vec!["C:\\Ref\\Skip".into()];
+        settings.root_rules.insert("C:\\Ref\\Shallow\\Shots".into(), RootRule::default());
+        settings.root_rules.insert("C:\\Ref\\Skip\\Keep".into(), RootRule::default());
+        settings.root_rules.insert("C:\\Ref\\Skip\\Off".into(), RootRule::default());
+        settings.skipped.push("C:\\Ref\\Skip\\Off".into());
+        let roots = super::effective_folders(&settings);
+        assert!(roots.contains(&"C:\\Ref".to_string()));
+        assert!(roots.contains(&"C:\\Ref\\Shallow\\Shots".to_string()));
+        assert!(roots.contains(&"C:\\Ref\\Skip\\Keep".to_string()));
+        assert!(!roots.contains(&"C:\\Ref\\Skip\\Off".to_string()));
+        // A rule path outside the chosen roots is not turned into a root of its own.
+        settings.root_rules.insert("D:\\Elsewhere".into(), RootRule::default());
+        assert!(!super::effective_folders(&settings).contains(&"D:\\Elsewhere".to_string()));
+    }
+
+    #[test]
     fn fast_start_is_for_a_chosen_folder_only() {
         let mut settings = Settings::default();
         settings.folders = vec!["C:\\Ref".into()];
@@ -5276,6 +5366,26 @@ mod tests {
         assert!(!rules["C:\\Photos"].shallow);
         assert_eq!(rules["D:/Music"].kinds, Vec::<String>::new());
         assert!(rules["D:/Music"].shallow);
+    }
+
+    #[test]
+    fn an_explicit_default_rule_is_kept_and_sent_as_a_rule_of_its_own() {
+        let mut settings = Settings::default();
+        settings.root_rules.insert("C:/Parent/Child".into(),
+                                   RootRule { explicit: true, ..RootRule::default() });
+        let args = super::rules_to_arguments(&settings.root_rules);
+        assert_eq!(args.len(), 2);
+        let payload: serde_json::Value = serde_json::from_str(&args[1]).unwrap();
+        assert_eq!(payload["root"], "C:/Parent/Child");
+        assert_eq!(payload["explicit"], serde_json::json!(true));
+        // Setup keeps an explicit default rule too, while an old empty non-explicit one stays no rule.
+        let folders = vec!["C:/Parent".to_string()];
+        let mut sent = std::collections::BTreeMap::new();
+        sent.insert("C:/Parent/Child".to_string(), RootRule { explicit: true, ..RootRule::default() });
+        sent.insert("C:/Parent/Old".to_string(), RootRule::default());
+        let rules = super::rules_for(&folders, sent);
+        assert!(rules.get("C:/Parent/Child").is_some_and(|rule| rule.explicit));
+        assert!(!rules.contains_key("C:/Parent/Old"));
     }
 
     #[test]

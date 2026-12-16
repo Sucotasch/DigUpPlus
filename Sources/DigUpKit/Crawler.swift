@@ -117,10 +117,10 @@ public enum Crawler {
             for rule in options.rootRules { rules[FolderSelection.crawlPath(rule.root)] = rule }
         }
         // A rule may sit on any folder inside a chosen one (a subfolder of an image store that holds screenshots, a
-        // folder of recordings read by tags). It changes how files are read, not what is searched: the chosen roots
-        // stay the search roots.
+        // folder of recordings read by tags). An explicit rule on a folder beats every rule above it; choices on a
+        // folder (checked, own rule) beat the defaults above them too.
         let rulePaths = Set(rules.keys)
-        let containers = Array(Set(chosen).union(rulePaths))
+        let rulePathList = Array(rulePaths)
         // A folder's own skipped types, on top of the ones skipped everywhere (Settings → Folders → Skip these types).
         let extraTypes: [String: Set<String>] = rules.compactMapValues { rule in
             let types = rule.skippedTypes
@@ -133,11 +133,11 @@ public enum Crawler {
             copy.excludedExtensions.formUnion(types)
             return copy
         }
-        // The chosen folder a path is searched as: the nearest one that contains it. A nested chosen folder keeps its
-        // own rule, and a partial sync's walk scope (a changed folder) never becomes one. Cached by folder: a file
-        // asks for its folder's owner, so the answer costs one pass over the chosen folders per folder walked.
+        // The chosen folder a path is searched as: the nearest one that contains it (a nested chosen root is its own).
+        // Cached by folder: a file asks for its folder's owner, so the answer costs one pass over the folders per
+        // folder walked.
         var owners: [String: String] = [:]        // folder → nearest chosen root
-        var ruleOwners: [String: String] = [:]    // folder → nearest chosen root or rule folder
+        var ruleOwners: [String: String] = [:]    // folder → nearest folder with an own rule
         func nearest(_ paths: [String], _ path: String, cache: inout [String: String]) -> String? {
             let found: String
             if let known = cache[path] {
@@ -150,9 +150,19 @@ public enum Crawler {
             return found.isEmpty ? nil : found
         }
         func owner(of path: String) -> String? { nearest(chosen, path, cache: &owners) }
-        /// The folder whose rule applies: the nearest chosen root or rule folder. A chosen folder deeper than a rule
-        /// folder is a boundary of its own (a rule saved before subfolder rules: the chosen folder's default applies).
-        func ruleOwner(of path: String) -> String? { nearest(containers, path, cache: &ruleOwners) }
+        /// The folder whose rule applies: the nearest folder with its own rule (chosen folders inherit the rule above
+        /// them unless they have one of their own).
+        func ruleOwner(of path: String) -> String? { nearest(rulePathList, path, cache: &ruleOwners) }
+        /// A top-level-only folder stops at its own files, unless an explicitly chosen folder below it starts a branch
+        /// of its own (its rule is skipped or its checkbox is read under the shallow one).
+        func shallowStops(_ container: String) -> Bool {
+            guard let owner = ruleOwner(of: container), let rule = rules[owner], rule.shallow,
+                  FolderSelection.isInside(container, owner) else { return false }
+            return !chosen.contains { boundary in
+                FolderSelection.isInside(boundary, owner)
+                    && (container == boundary || FolderSelection.isInside(container, boundary))
+            }
+        }
         var checked = 0
         let clock = ContinuousClock()
         var lastUpdate = clock.now
@@ -231,10 +241,10 @@ public enum Crawler {
                 let ruleOwner = ruleOwner(of: container) ?? reportOwner
                 // "Top level only": a folder's own files are read, nothing below it — not while walking it, and not
                 // when a partial sync walks a folder deeper inside it on its own.
-                if let rule = rules[ruleOwner], rule.shallow,
-                   FolderSelection.isInside(container, ruleOwner) {
-                    // Nothing below a "top level only" folder is read: a subfolder stops where it is, and a partial
-                    // sync's scope (a folder deeper inside) reads none of its files.
+                if shallowStops(container) {
+                    // Nothing below a "top level only" folder is read unless a branch below was explicitly chosen:
+                    // a subfolder stops where it is, and a partial sync's scope (a folder deeper inside) reads none
+                    // of its files.
                     walker.skipDescendants()
                     if isDirectory, !isPackage {
                         report.skippedFolders["beyond the top level", default: 0] += 1

@@ -90,8 +90,7 @@ public final class IndexStore {
         if scopeReady { return Self.scopeJoinSQL }
         try db.execute("CREATE TEMP TABLE IF NOT EXISTS digup_scope(lo TEXT NOT NULL, hi TEXT NOT NULL)")
         try db.run("DELETE FROM digup_scope")
-        let ranges = Self.subtracting(scopeSkipped.flatMap(Self.pathRanges(under:)),
-                                      from: scope.flatMap(Self.pathRanges(under:)))
+        let ranges = Self.scopeRanges(roots: scope, skipped: scopeSkipped)
         try db.transaction {
             for range in ranges {
                 try db.run("INSERT INTO digup_scope(lo, hi) VALUES(?, ?)", [.text(range.from), .text(range.to)])
@@ -113,6 +112,20 @@ public final class IndexStore {
             }
         }
         return out
+    }
+
+    /// The scope's ranges: each chosen root with the skipped folders inside it cut out, then all roots merged. A
+    /// folder chosen inside a skipped one (an explicit choice under an excluded ancestor) keeps its own range, so the
+    /// skip of the ancestor does not cut the branch that was chosen back in.
+    static func scopeRanges(roots: [String], skipped: [String]) -> [(from: String, to: String)] {
+        var out: [(from: String, to: String)] = []
+        for root in roots {
+            let cut = skipped.filter { FolderSelection.isInside($0, root) }.flatMap(Self.pathRanges(under:))
+            let ranges = cut.isEmpty ? Self.pathRanges(under: root)
+                                     : Self.subtracting(cut, from: Self.pathRanges(under: root))
+            out.append(contentsOf: ranges)
+        }
+        return mergedRanges(out)
     }
 
     /// The scope's ranges with the skipped folders' ranges cut out: a file under a skipped subfolder is outside the

@@ -141,14 +141,21 @@ pub struct RootRule {
     /// Read the video's soundtrack too; absent (or true) means yes, only false is stored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video_sound: Option<bool>,
+    /// This folder was given a rule of its own, even if every value is the default: it overrides the rule above it
+    /// (a subfolder can be opened back up under a restricted parent). Old rules saved before the flag keep working:
+    /// their non-default fields make them a rule of their own anyway.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub explicit: bool,
 }
+
+fn is_false(value: &bool) -> bool { !*value }
 
 impl Default for RootRule {
     fn default() -> Self {
         RootRule { kinds: Vec::new(), shallow: false, audio_tags: None, audio_content: None, skip_types: Vec::new(),
                    ocr_pictures: None, looks_pictures: None, looks_documents: None, ocr_scans: None,
                    faces_pictures: None, fast_start: None, video_scan: None, video_max_frames: None,
-                   video_sound: None }
+                   video_sound: None, explicit: false }
     }
 }
 

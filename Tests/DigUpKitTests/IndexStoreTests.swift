@@ -81,6 +81,18 @@ import WinSDK
         #expect(try store.pendingCount() == 2)
     }
 
+    /// A folder chosen explicitly inside a skipped ancestor keeps its rows: the skip covers the parent's ranges, not
+    /// the nested chosen root.
+    @Test func aChosenRootInsideASkippedFolderIsNotCutOutOfTheScope() throws {
+        let store = try IndexStore(directory: folder)
+        try store.insert(file("/a/skip/keep/x.png", inode: 1))
+        try store.insert(file("/a/skip/y.png", inode: 2))
+        store.scope = ["/a", "/a/skip/keep"]
+        store.scopeSkipped = ["/a/skip"]
+        #expect(try store.pendingCount() == 1)
+        #expect(try store.pending(limit: nil).map(\.path) == ["/a/skip/keep/x.png"])
+    }
+
     /// One chosen folder is two path ranges; an expression of about a thousand terms makes SQLite refuse every query
     /// ("Expression tree is too large", upstream #166), so a few hundred folders used to stop indexing. The ranges
     /// live in a temporary table now.

@@ -13,11 +13,11 @@ const isMac = /Mac/.test(navigator.platform);
 const isWindows = /Win/.test(navigator.platform);
 // A first launch that finds code in the home folder also asks about code search, after the folders (`code`).
 let PAGES = ["welcome", "folders", "shortcut", "ready"];
-const SHORT_LIST = 6;   // subfolders shown before "Show N more"
-
 const $ = (id) => document.getElementById(id);
 let page = 0;
 let firstTime = true;
+let setupCtxCache = null;   // maps/deductions for the current selection and draft rules
+const setupTreeUi = { expanded: new Set(), children: new Map(), shown: new Map(), filters: new Map() };
 // Each step's estimates start when its page shows, so a first launch looks at nothing before the Welcome page said
 // it would (Choose Folders… later opens on the folders page, and starts at once).
 let estimatesStarted = false;
@@ -51,42 +51,63 @@ function unique(paths) { return paths.filter((path, index) => paths.findIndex((o
 const selection = {
   chosen: [],
   skipped: [],
+  /// A path is searched when its effective choice is on: explicit checks and own rules on a folder beat the choices
+  /// and rules above it; otherwise it inherits the parent (top-level-only parents exclude their children by default).
   isSearched(path) {
-    return this.chosen.some((folder) => (same(path, folder) || inside(path, folder))
-      && !this.skipped.some((skip) => inside(skip, folder) && (same(path, skip) || inside(path, skip))));
+    return setupEffectiveIncluded(canon(path));
   },
-  /// A folder's checkbox: mixed when some of its subfolders are skipped (it's searched) or chosen (it isn't).
+  /// A folder's checkbox: mixed when some direct child is skipped or chosen on its own.
   mark(folder) {
-    if (this.isSearched(folder)) {
-      return this.skipped.some((skip) => same(parentOf(skip), folder) && !this.isSearched(skip)) ? "mixed" : "on";
+    const canonical = canon(folder);
+    if (this.isSearched(canonical)) {
+      return this.skipped.some((skip) => same(parentOf(skip), canonical) && !setupEffectiveIncluded(skip)) ? "mixed" : "on";
     }
-    return this.chosen.some((chosen) => same(parentOf(chosen), folder)) ? "mixed" : "off";
+    return this.chosen.some((chosen) => same(parentOf(chosen), canonical)) ? "mixed" : "off";
   },
-  /// A folder and its subfolders: all of it, or none of it.
+  /// A top-level folder row: chosen or not. Unchecking drops its nested explicit choices too; descendant skips stay
+  /// dormant, and rules are kept (they can still include a subfolder only if explicitly set, not by a deleted root).
   setFolder(folder, on) {
-    this.skipped = this.skipped.filter((skip) => !same(parentOf(skip), folder));
-    this.chosen = this.chosen.filter((chosen) => !same(parentOf(chosen), folder));
-    this.setSubfolder(folder, on);
-  },
-  setSubfolder(folder, on) {
+    const canonical = canon(folder);
     if (on) {
-      this.skipped = this.skipped.filter((skip) => !same(skip, folder));
-      if (!this.isSearched(folder)) this.chosen.push(folder);
+      // A click on a mixed root: all of it, clearing the explicit skips and nested choices below it.
+      this.skipped = this.skipped.filter((skip) => !(same(skip, canonical) || inside(skip, canonical)));
+      this.chosen = this.chosen.filter((chosen) => !inside(chosen, canonical));
+      if (!this.chosen.some((chosen) => same(chosen, canonical))) this.chosen.push(canonical);
     } else {
-      this.chosen = this.chosen.filter((chosen) => !same(chosen, folder));
-      if (this.isSearched(folder)) this.skipped.push(folder);
+      this.chosen = this.chosen.filter((chosen) => !(same(chosen, canonical) || inside(chosen, canonical)));
+      setupCtxCache = null;
+      if (setupEffectiveIncluded(canonical)) {
+        this.skipped = this.skipped.filter((skip) => !same(skip, canonical));
+        this.skipped.push(canonical);
+      } else {
+        this.skipped = this.skipped.filter((skip) => !same(skip, canonical));
+      }
     }
+    setupCtxCache = null;
   },
-  /// What the indexer gets: the chosen folders, without those another one already searches whole.
+  /// One folder: check it (explicitly under an excluded or shallow parent) or leave it out (an exact skip).
+  setSubfolder(folder, on) {
+    const canonical = canon(folder);
+    if (on) {
+      this.skipped = this.skipped.filter((skip) => !same(skip, canonical));
+      setupCtxCache = null;
+      this.chosen = this.chosen.filter((chosen) => !same(chosen, canonical));
+      if (!setupEffectiveIncluded(canonical)) this.chosen.push(canonical);
+    } else {
+      this.chosen = this.chosen.filter((chosen) => !same(chosen, canonical));
+      setupCtxCache = null;
+      if (!this.skipped.some((skip) => same(skip, canonical))) this.skipped.push(canonical);
+    }
+    setupCtxCache = null;
+  },
+  /// What the indexer gets: every chosen root (including a subfolder checked explicitly under a skipped or shallow
+  /// parent, which a parent root cannot cover).
   folders() {
-    const all = unique(this.chosen);
-    return all.filter((folder) => !all.some((other) => !same(other, folder) && inside(folder, other)
-      && !this.skipped.some((skip) => inside(skip, other) && (same(folder, skip) || inside(folder, skip)))));
+    return unique(this.chosen);
   },
-  /// The skips that leave something out (inside a folder that's searched).
+  /// Every explicit skip: choices inside a folder not chosen now stay for when it is chosen again.
   skips() {
-    const folders = this.folders();
-    return unique(this.skipped).filter((skip) => folders.some((folder) => inside(skip, folder)));
+    return unique(this.skipped);
   },
 };
 
@@ -94,7 +115,6 @@ const selection = {
 
 const rows = [];                 // the folders listed, as the helper spells them
 const estimates = new Map();     // key(folder) → the helper's estimate of it
-const showAll = new Set();       // key(folder) of rows showing all their subfolders
 let calibrated = false;          // the times are this computer's (timed with the model, or measured by indexing)
 let estimating = 0;
 
@@ -251,7 +271,7 @@ function rulesObject() {
                       videoScan: rule.videoScan === "keyframes" ? "keyframes" : "full",
                       videoMaxFrames: Number(rule.videoMaxFrames) || 1200,
                       videoSound: rule.videoSound !== false,
-                      fastStart: rule.fastStart === true };
+                      fastStart: rule.fastStart === true, explicit: true };
     if ((rule.skipTypes || []).length) outRule.skipTypes = rule.skipTypes;
     // The chosen root's stored spelling, or the subfolder's own path.
     const root = roots.filter((one) => same(one, folder) || inside(folder, one))
@@ -261,23 +281,165 @@ function rulesObject() {
   return out;
 }
 
-/// The editor under a row: the kinds, how its recordings are read, the types it skips, how deep it's read, and the
+/// Maps/deductions for the setup tree: selection choices plus the rules drafted here (folderRules), with the same
+/// priority as Settings: an explicit checkmark or own rule on a folder beats everything above it.
+function setupCtx() {
+  if (setupCtxCache) return setupCtxCache;
+  const chosen = new Set();
+  for (const path of selection.chosen) chosen.add(key(path));
+  const skipped = new Set();
+  for (const path of selection.skipped) skipped.add(key(path));
+  const rules = new Map();
+  for (const [k, rule] of folderRules) rules.set(k, { path: rulePaths.get(k) || k, rule });
+  setupCtxCache = { chosen, skipped, rules, included: new Map(), ruleMemo: new Map() };
+  return setupCtxCache;
+}
+
+function setupEffectiveRule(folder, skipOwn = false, ctx = setupCtx()) {
+  const start = key(folder);
+  const memoKey = (skipOwn ? "!" : "") + start;
+  if (ctx.ruleMemo.has(memoKey)) return ctx.ruleMemo.get(memoKey);
+  let cur = canon(folder);
+  let found = null;
+  let guard = 0;
+  while (cur && guard++ < 512) {
+    const k = key(cur);
+    if (ctx.rules.has(k) && !(skipOwn && k === start)) {
+      const entry = ctx.rules.get(k);
+      found = { rule: entry.rule, owner: entry.path, own: k === start };
+      break;
+    }
+    const parent = parentOf(cur);
+    if (!parent || same(parent, cur)) break;
+    cur = parent;
+  }
+  ctx.ruleMemo.set(memoKey, found);
+  return found;
+}
+
+function setupShallowStops(ruleInfo, parent, ctx) {
+  if (!ruleInfo?.rule.shallow) return false;
+  const owner = ruleInfo.owner;
+  const branch = [...ctx.chosen].some((path) =>
+    !same(path, owner) && inside(path, owner) && (same(parent, path) || inside(parent, path)));
+  return !branch;
+}
+
+function setupEffectiveIncluded(folder, ctx = setupCtx()) {
+  const k = key(folder);
+  if (ctx.included.has(k)) return ctx.included.get(k);
+  let answer;
+  if (ctx.chosen.has(k)) answer = true;
+  else if (ctx.skipped.has(k)) answer = false;
+  else if (ctx.rules.has(k)) answer = true;
+  else {
+    const parent = parentOf(canon(folder));
+    if (!parent || same(parent, folder)) answer = false;
+    else if (!setupEffectiveIncluded(parent, ctx)) answer = false;
+    else {
+      const parentRule = setupEffectiveRule(parent, false, ctx);
+      answer = !setupShallowStops(parentRule, parent, ctx);
+    }
+  }
+  ctx.included.set(k, answer);
+  return answer;
+}
+
+function describeSetupFolder(folder) {
+  const ctx = setupCtx();
+  const k = key(folder);
+  const included = setupEffectiveIncluded(folder, ctx);
+  const ownRule = folderRules.get(k) || null;
+  const explicitSkipped = ctx.skipped.has(k);
+  const chosenHere = ctx.chosen.has(k);
+  const root = rows.some((row) => same(row, folder));
+  const explicitIncluded = chosenHere && !root;
+  const canResetChoice = explicitSkipped || explicitIncluded;
+  const inherited = !ownRule && !explicitSkipped && !chosenHere;
+  const parent = parentOf(canon(folder));
+  const parentName = parent && !same(parent, folder) ? nameOf(parent) : "";
+  let sourceText;
+  if (explicitSkipped) sourceText = ownRule ? "excluded here; its rule is kept for later" : "excluded here";
+  else if (ownRule) sourceText = "own rule on this folder";
+  else if (explicitIncluded) sourceText = "explicit checkmark on this folder";
+  else if (chosenHere && !root) sourceText = "own rule makes it a search root";
+  else if (!parentName) sourceText = "read";
+  else if (!included) {
+    const parentIncluded = setupEffectiveIncluded(parent, ctx);
+    const parentRule = setupEffectiveRule(parent, false, ctx);
+    sourceText = setupShallowStops(parentRule, parent, ctx)
+      ? `not read by default: ${parentName} reads top level only`
+      : `inherited from ${parentName}: not read`;
+  } else sourceText = `inherited from ${parentName}: read`;
+  return { included, ownRule, explicitSkipped, explicitIncluded, canResetChoice, inherited, sourceText };
+}
+
+function setupSetFolderRead(folder, read) {
+  const canonical = canon(folder);
+  if (read) {
+    selection.skipped = selection.skipped.filter((path) => !same(path, canonical));
+    setupCtxCache = null;
+    const ctx = setupCtx();
+    const k = key(canonical);
+    const ownRule = folderRules.has(k);
+    const parent = parentOf(canonical);
+    const parentIncluded = !!parent && !same(parent, canonical) && setupEffectiveIncluded(parent, ctx);
+    const parentRule = parent && !same(parent, canonical) ? setupEffectiveRule(parent, false, ctx) : null;
+    const natural = ownRule || (parentIncluded && !setupShallowStops(parentRule, parent, ctx));
+    selection.chosen = selection.chosen.filter((path) => !same(path, canonical));
+    if (!natural) selection.chosen.push(canonical);
+  } else {
+    selection.chosen = selection.chosen.filter((path) => !same(path, canonical));
+    if (!selection.skipped.some((path) => same(path, canonical))) selection.skipped.push(canonical);
+  }
+  setupCtxCache = null;
+  renderFolders();
+}
+
+function setupResetFolderRead(folder) {
+  const canonical = canon(folder);
+  selection.skipped = selection.skipped.filter((path) => !same(path, canonical));
+  selection.chosen = selection.chosen.filter((path) => !same(path, canonical));
+  setupCtxCache = null;
+  renderFolders();
+}
+
+function setupTreeOptions() {
+  return {
+    key,
+    nameOf,
+    describe: describeSetupFolder,
+    setRead: setupSetFolderRead,
+    resetRead: setupResetFolderRead,
+    loadFolder: (folder) => invoke("list_subfolders", { folder }),
+    openRule: (folder) => { ruling = folder; renderFolders(); },
+    ruleText,
+    fail: (error) => { $("summary").textContent = String(error); },
+    ui: setupTreeUi,
+  };
+}
+
+/// The editor under a row: the kinds, how its recordings are read, the types it skips, how deep it is read, and the
 /// text on its pictures and scans. Every change is kept as it is made: nothing is sent until Save/Start indexing.
 ///
-/// "Scan subfolders" lists the folder's own subfolders, each read or left out, and each one's Rules… opens this same
-/// editor for it with a way back. Turning it off keeps their choices and rules for when it's turned on again.
+/// Its subfolders are the first section (the shared lazy tree): a subfolder without its own rule opens these controls
+/// filled with the rule it inherits, and saving gives it its own rule. An own rule always wins over the folders above.
 function rulePanel(folder) {
-  const rule = ruleOf(folder) || { kinds: [], shallow: false };
+  const saved = ruleOf(folder);
+  const inherited = setupEffectiveRule(folder, true);
+  const rule = saved || inherited?.rule || { kinds: [], shallow: false };
   const panel = element("div", "rule");
-  // A subfolder's rule is edited under its chosen root: one level up goes back to the folder it is in.
   const parent = parentOf(folder);
-  if (!selection.folders().some((root) => same(root, folder)) && parent && !same(parent, folder)) {
+  if (!rows.some((row) => same(row, folder)) && parent && !same(parent, folder)) {
     const back = element("button", "link", `← ${nameOf(parent)}`);
     back.onclick = () => { ruling = parent; renderFolders(); };
     panel.append(back);
   }
+  if (saved) panel.append(element("p", "note", `Own rule for “${nameOf(folder)}” — it overrides the folders above.`));
+  else if (inherited) panel.append(element("p", "note", `Using the rule of “${nameOf(inherited.owner)}”. Saving here makes a rule of its own.`));
+  else panel.append(element("p", "note", "Using the default settings. Saving here makes a rule of its own."));
   panel.append(element("p", "", `What “${nameOf(folder)}” holds:`));
-  const isRoot = selection.folders().some((root) => same(root, folder));
+  const isRoot = rows.some((row) => same(row, folder)) && selection.folders().some((root) => same(root, folder));
   const controls = ruleControls(rule, panel, isRoot);
   const hint = controls.hint;
   const onAudio = () => {
@@ -297,11 +459,9 @@ function rulePanel(folder) {
   controls.videoMaxFrames.onchange = () => store();
   controls.videoSound.onchange = () => store();
   if (controls.fastStart) controls.fastStart.onchange = () => store();
-  // Its subfolders are the first section of the editor, while it reads them at all (choices and rules stay when off).
-  const listSlot = controls.listSlot;
-  listSlot.hidden = rule.shallow;
-  if (!rule.shallow) listSlot.append(subfolderList(folder));
-  controls.depth.onchange = () => { listSlot.hidden = !controls.depth.checked; store(); };
+  const tree = subfolderTree(folder, setupTreeOptions());
+  controls.listSlot.append(tree);
+  controls.depth.onchange = () => { store(); tree.refreshTree?.(); };
   function store() {
     const values = controls.values();
     if (values.empty) {
@@ -312,20 +472,21 @@ function rulePanel(folder) {
     onAudio();
     folderRules.set(key(folder), values);
     rulePaths.set(key(folder), folder);
-    // The panel stays as it is: rebuilding it here (inside the change of a box that is still being clicked) loses the
-    // click and moves the rows under the pointer, so the wrong boxes get ticked. The folder's line and the estimate are
-    // drawn again when the panel closes.
+    setupCtxCache = null;
     renderFooter();
   }
   const done = element("button", "link", "Done");
   done.onclick = () => { ruling = null; renderFolders(); };
   const actions = element("div", "actions");
   if (ruleOf(folder)) {
-    const remove = element("button", "danger", "Remove rule");
-    remove.title = "Read this folder by the folder's defaults again";
+    const remove = element("button", "danger", inherited ? "Use parent's rule" : "Use default settings");
+    remove.title = inherited
+      ? `Drop this folder's own rule and use the rule of “${nameOf(inherited.owner)}”`
+      : "Drop this folder's own rule and use the default settings";
     remove.onclick = () => {
       folderRules.delete(key(folder));
       rulePaths.delete(key(folder));
+      setupCtxCache = null;
       renderFolders();
     };
     actions.append(remove);
@@ -333,45 +494,6 @@ function rulePanel(folder) {
   actions.append(done);
   panel.append(actions);
   return panel;
-}
-
-// A folder's immediate subfolders, read from the folder itself (the estimate leaves out skipped ones; a folder left out
-// must stay in the list so it can be read again), with the estimate's counts where they exist.
-const subfolderPaths = new Map();   // key(folder) → [child paths]
-const subfolderLooking = new Set();
-
-/// A folder's subfolders, each read (checked) or left out, inside the rule panel.
-function subfolderList(row) {
-  const list = element("div", "subfolders");
-  const paths = subfolderPaths.get(key(row));
-  if (paths === undefined) {
-    list.append(element("p", "note", "Looking inside it…"));
-    if (!subfolderLooking.has(key(row))) {
-      subfolderLooking.add(key(row));
-      invoke("list_subfolders", { folder: row }).then((found) => {
-        subfolderPaths.set(key(row), found || []);
-      }).catch(() => subfolderPaths.set(key(row), [])).finally(() => {
-        subfolderLooking.delete(key(row));
-        renderFolders();
-      });
-    }
-    return list;
-  }
-  if (!paths.length) {
-    list.append(element("p", "note", "No subfolders to choose here."));
-    return list;
-  }
-  const counts = new Map((estimates.get(key(row))?.subfolders || []).map((sub) => [key(sub.folder), sub]));
-  const all = showAll.has(key(row));
-  for (const path of all ? paths : paths.slice(0, SHORT_LIST)) {
-    list.append(subfolderRow({ folder: path, ...(counts.get(key(path)) || {}) }));
-  }
-  if (!all && paths.length > SHORT_LIST) {
-    const more = element("button", "more", `Show ${paths.length - SHORT_LIST} more`);
-    more.onclick = () => { showAll.add(key(row)); renderFolders(); };
-    list.append(more);
-  }
-  return list;
 }
 
 function folderBox(row) {
@@ -391,8 +513,7 @@ function folderBox(row) {
   else if (answer?.readable === false) text.append(element("div", "counts problem", "Can't read it"));
   else if (part && Object.values(part.files).some((count) => count > 0)) text.append(element("div", "counts", countsText(part.files)));
   else text.append(element("div", "path", answer ? (Object.keys(answer.files || {}).length ? "Nothing to search in the subfolders checked" : codeMode ? "No code here" : "Nothing DigUp Plus searches in it") : native(row)));
-  // What this folder will be searched for (Rules…): said on its line, so the first pass has no surprises. Only a row
-  // that is itself a chosen root takes a rule (a rule belongs to the nearest chosen folder).
+  // What this folder will be searched for (Rules…): said on its line, so the first pass has no surprises.
   const chosenHere = mark !== "off" && selection.folders().some((folder) => same(folder, row));
   const rule = chosenHere ? ruleOf(row) : null;
   if (rule) text.append(element("div", "counts", ruleText(rule)));
@@ -423,38 +544,6 @@ function folderBox(row) {
 function wholePart(answer) {
   return answer ? { seconds: answer.seconds || 0, later: answer.later_seconds || 0, bytes: answer.bytes || 0,
                     files: answer.files || {} } : null;
-}
-
-function subfolderRow(subfolder) {
-  const on = selection.isSearched(subfolder.folder);
-  const item = element("div", "subfolder" + (on ? "" : " off"));
-  const toggle = () => {
-    selection.setSubfolder(subfolder.folder, !on);
-    renderFolders();
-  };
-  const files = subfolder.files || {};
-  const counts = Object.values(files).some((count) => count > 0)
-    ? countsText(files) + (codeMode && subfolder.bytes ? ` · ${roughBytes(subfolder.bytes)}` : "") : "";
-  item.append(checkbox(on ? "on" : "off", toggle), element("span", "name", nameOf(subfolder.folder)));
-  if (counts) item.append(element("span", "counts", counts));
-  // Its own rule, if it has one, and the way to open it (read or not: a left-out folder keeps its rule for later).
-  const rule = codeMode ? null : ruleOf(subfolder.folder);
-  if (rule) item.append(element("span", "counts", ruleText(rule)));
-  if (calibrated && subfolder.seconds != null) {
-    item.append(timeOf({ seconds: subfolder.seconds, later: subfolder.later_seconds }, !on, true));
-  }
-  if (!codeMode) {
-    const rules = element("button", "link", rule ? "Rules ✓" : "Rules…");
-    rules.title = "This subfolder's own rule";
-    rules.onclick = (event) => {
-      event.stopPropagation();
-      ruling = subfolder.folder;
-      renderFolders();
-    };
-    item.append(rules);
-  }
-  item.onclick = (event) => { if (!event.target.closest("input, button")) toggle(); };
-  return item;
 }
 
 function checkbox(mark, action) {
@@ -1103,8 +1192,9 @@ async function start() {
   // chosen for the person: they pick what to index, or skip it for now (a debug run takes everything).
   for (const path of info.offered) addRow(path);
   for (const path of info.chosen) if (!rows.some((row) => same(row, path) || same(row, parentOf(path)))) addRow(path);
-  selection.chosen = info.auto ? info.offered.map(canon) : info.chosen.map(canon);
+  selection.chosen = info.auto ? info.offered.map(canon) : (info.storedFolders || info.chosen).map(canon);
   selection.skipped = (info.skipped || []).map(canon);
+  setupCtxCache = null;
   // The rules the folders already have (Settings → Folders): shown here, and kept when this window saves.
   for (const [path, rule] of Object.entries(info.rootRules || {})) {
     // The picture bits a rule saved before them implies: its kinds said whether pictures were read, and how.

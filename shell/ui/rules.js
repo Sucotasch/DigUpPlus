@@ -45,18 +45,17 @@ function ruleControls(rule, box, allowFastStart = true) {
     box.append(labelNode);
     return input;
   };
-  // Subfolders first: it decides whether the folder is walked at all and whether child rules apply, so it sits
-  // above the long list of file-kind and reading options as its own section.
+  // Subfolders first: the folder's own depth default and the explicit choices/rules below it.
   const section = make("div", "rule-subfolders");
   section.append(make("div", "rule-title", "Subfolders"));
   const shallow = make("label", "choice rule-depth");
   const depth = document.createElement("input");
   depth.type = "checkbox";
   depth.checked = !rule.shallow;
-  shallow.append(depth, "Scan its subfolders");
+  shallow.append(depth, "Read subfolders by default");
+  shallow.title = "Off: only this folder's own files are read by default. A subfolder checked here or given its own rule is still read.";
   const listSlot = make("div", "subfolders");
-  listSlot.hidden = Boolean(rule.shallow);
-  section.append(shallow, listSlot);
+  section.append(shallow, make("p", "note tree-hint", "A checkmark or rule on a folder overrides the choices above it; folders without one inherit."), listSlot);
   box.append(section);
   box.append(make("div", "rule-content-title", "What to read"));
 
@@ -167,4 +166,269 @@ function ruleControls(rule, box, allowFastStart = true) {
   };
   return { values, hint, listSlot, images, faces, ocr, documents, ocrDocuments, videos, tags, content, skip, depth,
            videoScan, videoMaxFrames, videoSound, fastStart };
+}
+
+// MARK: Subfolder tree
+// One lazy tree for a folder's subfolders, shared by Settings and Setup. Each row shows the folder's effective state:
+// an explicit checkbox or own rule on a folder beats every choice and rule above it; anything else inherits from the
+// folder it sits in. Children load only when their folder is opened, and rows are drawn a page at a time.
+
+/// Builds the tree under `rootFolder`. `options`: key/same/inside/nameOf, describe(folder), setRead(folder, read),
+/// resetRead(folder), openRule(folder), loadFolder(folder), fail(error), ruleText(rule), and `ui` (persistent state:
+/// expanded Set, children Map key→{status, paths, error}, shown Map key→number, filters Map key→string).
+function subfolderTree(rootFolder, options) {
+  const { ui, key, nameOf } = options;
+  const PAGE = 25;
+  const rootKey = key(rootFolder);
+  const wrap = document.createElement("div");
+  wrap.className = "folder-tree";
+  const filterRow = document.createElement("div");
+  filterRow.className = "tree-filter";
+  const filterInput = document.createElement("input");
+  filterInput.type = "search";
+  filterInput.placeholder = "Filter subfolders by name";
+  filterInput.setAttribute("aria-label", "Filter subfolders by name");
+  filterInput.value = ui.filters.get(rootKey) || "";
+  filterInput.oninput = () => {
+    ui.filters.set(rootKey, filterInput.value);
+    renderBody();
+  };
+  filterRow.append(filterInput);
+  const body = document.createElement("div");
+  body.className = "tree-body";
+  wrap.append(filterRow, body);
+
+  function filterTerm() { return (ui.filters.get(rootKey) || "").trim().toLowerCase(); }
+  function startLoad(folder) {
+    const k = key(folder);
+    const at = ui.children.get(k);
+    if (at && (at.status === "loading" || at.status === "ready")) return;
+    const entry = { status: "loading", paths: [], error: "" };
+    ui.children.set(k, entry);
+    Promise.resolve().then(() => options.loadFolder(folder)).then((paths) => {
+      entry.status = "ready";
+      entry.paths = paths || [];
+    }).catch((error) => {
+      entry.status = "error";
+      entry.error = String(error?.message || error);
+    }).finally(() => {
+      if (wrap.isConnected) renderBody();
+    });
+  }
+
+  function allReadyCount() {
+    let big = false;
+    for (const entry of ui.children.values()) if (entry.status === "ready" && entry.paths.length > 8) big = true;
+    return big || !!filterTerm();
+  }
+
+  function renderBody() {
+    const scroll = body.scrollTop;
+    const active = document.activeElement instanceof HTMLElement
+      ? (document.activeElement.dataset.treeFocus || "") : "";
+    const nodes = [];
+    drawChildren(rootFolder, nodes, 0, "");
+    body.replaceChildren(...nodes);
+    body.scrollTop = scroll;
+    filterRow.hidden = !allReadyCount();
+    if (active && body.isConnected) {
+      body.querySelector(`[data-tree-focus="${CSS.escape(active)}"]`)?.focus({ preventScroll: true });
+    }
+  }
+
+  function drawChildren(folder, out, depth, trail) {
+    const entry = ui.children.get(key(folder));
+    if (!entry) {
+      startLoad(folder);
+      out.push(note("Looking inside it…", depth));
+      return;
+    }
+    if (entry.status === "loading") {
+      out.push(note("Looking inside it…", depth));
+      return;
+    }
+    if (entry.status === "error") {
+      const box = document.createElement("div");
+      box.className = "tree-note tree-error";
+      box.style.setProperty("--depth", String(depth));
+      box.append(document.createTextNode(`Can't look inside: ${entry.error} `));
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "link";
+      retry.textContent = "Try again";
+      retry.dataset.treeFocus = `retry:${key(folder)}`;
+      retry.onclick = () => {
+        ui.children.delete(key(folder));
+        startLoad(folder);
+        renderBody();
+      };
+      box.append(retry);
+      out.push(box);
+      return;
+    }
+    const term = filterTerm();
+    const paths = entry.paths.filter((path) => !term || nameOf(path).toLowerCase().includes(term));
+    if (!paths.length) {
+      if (term) return;
+      out.push(note(depth === 0 ? "No subfolders." : "No subfolders here.", depth));
+      return;
+    }
+    const k = key(folder);
+    const shown = ui.shown.get(k) || PAGE;
+    const visible = paths.slice(0, shown);
+    for (const path of visible) drawNode(path, out, depth, trail);
+    if (paths.length > visible.length) {
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "more tree-more";
+      more.style.setProperty("--depth", String(depth));
+      const left = paths.length - visible.length;
+      more.textContent = `Show ${Math.min(PAGE, left)} more (${left} left)`;
+      more.dataset.treeFocus = `more:${k}`;
+      more.onclick = () => {
+        ui.shown.set(k, visible.length + PAGE);
+        renderBody();
+      };
+      out.push(more);
+    }
+  }
+
+  function note(text, depth) {
+    const node = document.createElement("div");
+    node.className = "tree-note";
+    node.style.setProperty("--depth", String(depth));
+    node.textContent = text;
+    return node;
+  }
+
+  function drawNode(folder, out, depth, trail) {
+    const k = key(folder);
+    const desc = options.describe(folder);
+    const item = document.createElement("div");
+    item.className = "tree-item" + (desc.included ? "" : " off");
+    const row = document.createElement("div");
+    row.className = "tree-row" + (desc.included ? "" : " off") + (desc.inherited ? " inherited" : "");
+    row.style.setProperty("--depth", String(depth));
+    row.dataset.path = folder;
+
+    const expanded = ui.expanded.has(k);
+    const childEntry = ui.children.get(k);
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "tree-toggle";
+    toggle.dataset.treeFocus = `toggle:${k}`;
+    const knownEmpty = childEntry?.status === "ready" && childEntry.paths.length === 0;
+    toggle.disabled = knownEmpty;
+    toggle.textContent = knownEmpty ? "" : expanded ? "▾" : "▸";
+    toggle.setAttribute("aria-expanded", String(expanded && !knownEmpty));
+    toggle.setAttribute("aria-label", `${expanded ? "Collapse" : "Expand"} ${nameOf(folder)}`);
+    toggle.title = `${desc.included ? "Read" : "Not read"} · ${desc.sourceText}`;
+    toggle.onclick = () => {
+      if (ui.expanded.has(k)) ui.expanded.delete(k);
+      else {
+        ui.expanded.add(k);
+        startLoad(folder);
+      }
+      renderBody();
+    };
+    row.append(toggle);
+
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.className = "tree-check" + (desc.inherited ? " inherited" : "");
+    check.checked = desc.included;
+    check.dataset.treeFocus = `check:${k}`;
+    check.title = desc.included
+      ? `Read · ${desc.sourceText}`
+      : `Not read · ${desc.sourceText}`;
+    check.setAttribute("aria-label", `Read ${nameOf(folder)}`);
+    check.onchange = async () => {
+      check.disabled = true;
+      try {
+        await options.setRead(folder, check.checked);
+      } catch (error) {
+        check.checked = !check.checked;
+        options.fail(error);
+      }
+      if (wrap.isConnected) renderBody();
+    };
+    row.append(check);
+
+    const name = document.createElement("span");
+    name.className = "tree-name";
+    name.textContent = nameOf(folder);
+    name.title = `${folder}\n${desc.included ? "Read" : "Not read"} · ${desc.sourceText}`;
+    name.onclick = () => toggle.click();
+    row.append(name);
+
+    if (desc.ownRule) {
+      const rule = document.createElement("span");
+      rule.className = "tree-badge own";
+      const summary = options.ruleText(desc.ownRule);
+      rule.textContent = summary ? `own rule: ${summary}` : "own rule";
+      rule.title = summary || "Own rule";
+      row.append(rule);
+    }
+    if (desc.explicitSkipped) {
+      const badge = document.createElement("span");
+      badge.className = "tree-badge off";
+      badge.textContent = "excluded here";
+      row.append(badge);
+    } else if (desc.explicitIncluded) {
+      const badge = document.createElement("span");
+      badge.className = "tree-badge on";
+      badge.textContent = "chosen here";
+      row.append(badge);
+    }
+    if (desc.canResetChoice) {
+      const reset = document.createElement("button");
+      reset.type = "button";
+      reset.className = "link tree-reset";
+      reset.textContent = "use parent";
+      reset.title = "Drop this folder's own checkmark and inherit the choice above";
+      reset.dataset.treeFocus = `reset:${k}`;
+      reset.onclick = async () => {
+        reset.disabled = true;
+        try {
+          await options.resetRead(folder);
+        } catch (error) {
+          reset.disabled = false;
+          options.fail(error);
+        }
+        if (wrap.isConnected) renderBody();
+      };
+      row.append(reset);
+    }
+    const rules = document.createElement("button");
+    rules.type = "button";
+    rules.className = "link tree-rules";
+    rules.textContent = desc.ownRule ? "Rules ✓" : "Rules…";
+    rules.title = desc.ownRule ? "Edit this folder's own rule" : "Give this folder its own rule";
+    rules.dataset.treeFocus = `rules:${k}`;
+    rules.onclick = () => options.openRule(folder);
+    row.append(rules);
+    item.append(row);
+    out.push(...placeNode(item, folder, expanded, depth, row));
+  }
+
+  // Append the row and, when open, its child list (which may be loading or a retry note).
+  function placeNode(item, folder, expanded, depth, row) {
+    item.replaceChildren(row);
+    const out = [item];
+    if (expanded) {
+      const children = [];
+      drawChildren(folder, children, depth + 1, "");
+      if (children.length) {
+        const box = document.createElement("div");
+        box.className = "tree-children";
+        box.append(...children);
+        item.append(box);
+      }
+    }
+    return out;
+  }
+
+  renderBody();
+  wrap.refreshTree = renderBody;
+  return wrap;
 }
